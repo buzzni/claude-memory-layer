@@ -156,6 +156,18 @@ describe('repair redact-credentials on tool_observation rows (#290)', () => {
     expect((await apply(store, storagePath)).rowChanges).toEqual([]);
   });
 
+  it('leaves a hook-stored CLI option whose value is already [REDACTED] as it is (#315)', async () => {
+    const { store } = await openStore();
+    await legacyRow(store, 'tool_observation', JSON.stringify({
+      toolName: 'Bash',
+      toolInput: { command: 'npm test -- --token=[REDACTED]' },
+      toolOutput: 'ok',
+      success: true
+    }));
+
+    expect(planSqliteRedaction(store.getDatabase()).rowChanges).toEqual([]);
+  });
+
   it('keeps the marker a credential value runs into in a text row, and a second run changes nothing (#304)', () => {
     const once = redactText('deploy token=abc<private>x</private> done');
 

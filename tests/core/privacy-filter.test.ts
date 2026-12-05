@@ -479,6 +479,29 @@ describe('a credential right before a private tag', () => {
     expect(applyPrivacyFilter(input, privacy).content).toBe(expected);
   });
 
+  // #315: the CLI rule keeps the option, so a value that is only a
+  // [REDACTED] marker leaves nothing for it to hide.
+  it.each([
+    ['an equals sign', 'npm test -- --token=[REDACTED]'],
+    ['a space', 'npm test -- --token [REDACTED] next']
+  ])('adds no marker after a CLI option with %s whose value is only [REDACTED]', (_label, input) => {
+    expect(applyPrivacyFilter(input, privacy, { collapseMarkers: false }).content).toBe(input);
+    expect(maskSensitiveInput({ command: input }, privacy).command).toBe(input);
+    expect(maskSensitiveInput({ command: input }).command).toBe(input);
+  });
+
+  it('still masks a CLI value once without collapsing, and leaves it as it is the second time', () => {
+    const once = applyPrivacyFilter('npm test -- --token=abc123', privacy, { collapseMarkers: false }).content;
+
+    expect(once).toBe('npm test -- --token=[REDACTED]');
+    expect(applyPrivacyFilter(once, privacy, { collapseMarkers: false }).content).toBe(once);
+  });
+
+  it('counts no match for a CLI option whose value is only [REDACTED]', () => {
+    expect(applyPrivacyFilter('npm test -- --token=[REDACTED]', privacy).metadata.patternMatchCount).toBe(0);
+    expect(applyPrivacyFilter('npm test -- --token=abc123', privacy).metadata.patternMatchCount).toBe(1);
+  });
+
   it('keeps the marker where a character the value cannot hold follows it', () => {
     expect(applyPrivacyFilter('db postgres://u:pw@db<private>x</private><br>', privacy).content)
       .toBe('db [REDACTED] [PRIVATE]\n<br>');
