@@ -196,10 +196,40 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
 
     const [blank, ts, id, type] = formatMirrorEntry(events[0]).split('\n');
     expect(first).toBe(
-      [blank, ts, id, type, '  session: [PRIVATE]', '[PRIVATE]', '  content: |', '    entry', ''].join('\n')
+      [blank, ts, id, type, '  session: [PRIVATE]', '  category: [PRIVATE]', '  content: |', '    entry', ''].join('\n')
         + formatMirrorEntry(events[1])
     );
     expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+  });
+
+  it('masks header lines whose filtering makes a content header the next run would read as starting a block', () => {
+    // Removing the assembled tag turns the line into `  content: |`, with indented lines after it.
+    const events = [withCategory('x\n  <pri<private></private>vate></private>content: |\n    [PRIVATE]\n    [PRIVATE]\n    visible'), event('second entry')];
+    const storagePath = writeMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+    const first = mirrorOf(storagePath);
+
+    const [blank, ts, id, type, session] = formatMirrorEntry(events[0]).split('\n');
+    expect(first).toBe(
+      [blank, ts, id, type, session, '  category: x', '[PRIVATE]', '[PRIVATE]', '[PRIVATE]', '[PRIVATE]', '  content: |', '    entry', ''].join('\n')
+        + formatMirrorEntry(events[1])
+    );
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+    expect(mirrorOf(storagePath)).toBe(first);
+  });
+
+  it('masks a header line whose filtering indents it after a content block, which the next run would add to that block', () => {
+    // The category holds a content block of its own, so the line after it starts the next header text.
+    const events = [withCategory('x\n  content: |\n    forged\n<private></private>    joined'), event('second entry')];
+    const storagePath = writeMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+    const first = mirrorOf(storagePath);
+
+    expect(first).toContain('\n    forged\n[PRIVATE]\n  content: |\n');
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+    expect(mirrorOf(storagePath)).toBe(first);
   });
 
   it('adds an entry whose header did not settle only once when a re-run recovers an old file, finding it by its id', () => {
@@ -248,7 +278,32 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     const first = mirrorOf(storagePath);
 
     expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+    expect(mirrorOf(storagePath)).toBe(first);
     expect(ids(first)).toEqual(ids(events.map(formatMirrorEntry).join('')));
     expect([...first].filter((char) => char >= '\u4e00' && char <= '\u9fff' && !onePass.includes(char))).toEqual([]);
+  });
+
+  it('leaves the file as it is on a second run over random headers holding the lines the mirror parsing reads as structure', () => {
+    const fragments: Array<() => string> = [
+      () => 'word', () => ' ', () => '\n', () => '\n', () => '    ', () => '  content: |', () => '  content: |\n    ',
+      () => '- ts: ', () => '  id: ', () => '  session: ', () => '  category: ',
+      () => '<private></private>', () => '<pri<private></private>vate>', () => '<private>', () => '</private>',
+      () => assembledTag(1 + Math.floor(random() * 14)), () => (random() < 0.1 ? assembledTag(100 + Math.floor(random() * 20)) : '`'),
+      () => '```', () => '--token ', () => 'token=', () => 'api_key: ', () => '[PRIVATE]', () => '[REDACTED]'
+    ];
+    const randomText = (max: number) => Array.from({ length: Math.floor(random() * max) }, () => pick(fragments)()).join('');
+    const events = Array.from({ length: 2000 }, () =>
+      ({ ...withCategory(randomText(12)), sessionId: random() < 0.3 ? randomText(6) : 's1' }) as MemoryEvent);
+    const storagePath = writeMirror(events);
+    /** The ids formatMirrorEntry wrote, in the order kept-file recovery reads them. */
+    const eventIds = (text: string) =>
+      [...text.matchAll(/(?<=\n)- ts: .*\n {2}id: (e\d+)$/gm)].map((match) => match[1]);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+    const first = mirrorOf(storagePath);
+
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+    expect(mirrorOf(storagePath)).toBe(first);
+    expect(eventIds(first)).toEqual(events.map((e) => e.id));
   });
 });

@@ -640,41 +640,78 @@ function redactMirrorText(text: string): string {
 
 /** The header keys formatMirrorEntry writes, kept on a masked line. */
 const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
+/** How many masked header texts keeping fewer lines are tried before every line is masked. */
+const HEADER_MASK_TRIES = 4;
 
 /**
  * The lines outside content blocks, filtered until nothing changes, so that
  * running the repair again finds nothing to redact (#312): as in a content
  * block, masking can change what the next pass matches. They are filtered as
  * a row's string value is, keeping the newline after a marker.
+ *
+ * The result must also parse as the text did, or the next run splits the
+ * file differently: removing a tag can turn a line into `  content: |` with
+ * indented lines after it, which the next run reads as a content block. Such
+ * a result is not used; the text is masked line by line instead.
  */
 function redactMirrorHeaderText(text: string): string {
-  return filterUntilSettled(text, redactValueText, (last) => maskUnsettledHeaderLines(text, last));
+  const redacted = filterUntilSettled(text, redactValueText, (last) => maskHeaderLines(text, last));
+  return keepsMirrorStructure(text, redacted) ? redacted : maskHeaderLines(text, redacted);
 }
 
 /**
- * Header text still changing after the last pass is masked line by line
- * rather than whole, which would take the `- ts:` and `id:` lines that
- * mirrorEntries and mirrorEntryId rely on: kept-file recovery looks an entry
- * up by the id of its old text. The lines before the first one the passes
- * changed stay as they are; every other line keeps only its header key, and
- * an empty line stays empty. A kept line can still change next to a masked
- * one (`--token` at its end takes the next line as its value), so the lines
- * are kept only as far as the result stays as it is on the next run. With
- * none kept, only header keys and markers are left, which it always does.
+ * Whether `redacted` parses as `text` does in a mirror file: the same header
+ * keys and content headers in the same order, no content header the next run
+ * would read as starting a block, and no first line it would add to the
+ * content block before it.
  */
-function maskUnsettledHeaderLines(text: string, last: string): string {
-  const before = text.split('\n');
-  const lines = last.split('\n');
-  const changed = lines.findIndex((line, i) => line !== before[i]);
-  const mask = (kept: number) =>
-    lines
-      .map((line, i) => (i < kept || line === '' ? line : `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]`))
+function keepsMirrorStructure(text: string, redacted: string): boolean {
+  if (redacted === text) return true;
+  const structure = (value: string) => {
+    const lines = value.split('\n');
+    return lines
+      .map((line, i) => {
+        if (line === MIRROR_CONTENT_HEADER) return lines[i + 1]?.startsWith(MIRROR_CONTENT_INDENT) ? `${line} block` : line;
+        return MIRROR_HEADER_KEY.exec(line)?.[0];
+      })
+      .filter((kind) => kind !== undefined)
       .join('\n');
-  for (let kept = changed === -1 ? lines.length : changed; kept > 0; kept--) {
-    const masked = mask(kept);
-    if (redactValueText(masked) === masked) return masked;
+  };
+  const indented = (value: string) => value.startsWith(MIRROR_CONTENT_INDENT);
+  return structure(redacted) === structure(text) && (indented(text) || !indented(redacted));
+}
+
+/**
+ * Header text whose filtered result cannot be used, because it still changes
+ * after the last pass or no longer parses as the text did, is masked line by
+ * line rather than whole, which would take the `- ts:` and `id:` lines that
+ * mirrorEntries and mirrorEntryId rely on: kept-file recovery looks an entry
+ * up by the id of its old text. The lines before the first one `filtered`
+ * changed stay as they are, and so does a content header; every other line
+ * keeps only its header key, and an empty line stays empty. No masked line
+ * is indented, so the text parses as before.
+ *
+ * A kept line can still change next to a masked one (`--token` at its end
+ * takes the next line as its value), so lines are kept only as far as the
+ * result stays as it is on the next run. Keeping one line fewer changes the
+ * result only where that line masks to something else, so the others are
+ * skipped, and after a few tries every line is masked: header keys, content
+ * headers and markers alone always stay as they are.
+ */
+function maskHeaderLines(text: string, filtered: string): string {
+  const lines = text.split('\n');
+  const after = filtered.split('\n');
+  const masked = lines.map((line) =>
+    line === '' || line === MIRROR_CONTENT_HEADER ? line : `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]`);
+  const keeping = (kept: number) => [...lines.slice(0, kept), ...masked.slice(kept)].join('\n');
+  const changed = lines.findIndex((line, i) => line !== after[i]);
+  let kept = changed === -1 ? lines.length : changed;
+  for (let tries = 0; tries < HEADER_MASK_TRIES && kept > 0; tries++) {
+    const candidate = keeping(kept);
+    if (redactValueText(candidate) === candidate) return candidate;
+    do kept--; while (kept > 0 && lines[kept] === masked[kept]);
   }
-  return mask(0);
+  return keeping(0);
 }
 
 /**
