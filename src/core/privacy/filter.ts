@@ -372,15 +372,58 @@ export function applyPrivacyFilter(
   };
 }
 
+/** Each pass takes one level of a tag split by tags apart, so this allows tags split that deep, as the repair does (#308). */
+const SETTLE_PASSES = 100;
+
+/**
+ * applyPrivacyFilter, repeated until its output stops changing: what every
+ * storage path stores. Masking one part can uncover another. Masking a token
+ * gives a credential URL glued to it the word boundary its rule needs, and a
+ * credential match that takes a code fence makes the private section the
+ * fence hid live, so one pass stored them in the clear (#311). Most text is
+ * settled by the first pass: a pass that changes nothing proves it.
+ *
+ * The metadata adds up every pass that changed the text, so what one pass
+ * flagged stays flagged. Text still changing after the last pass is masked
+ * whole, as the repair masks it (#308), and counts as a private section.
+ */
+export function applyPrivacyFilterUntilSettled(
+  content: string,
+  config: Config['privacy'],
+  options: { collapseMarkers?: boolean; maskUnclosed?: boolean; nestTags?: boolean } = {}
+): FilterResult {
+  const first = applyPrivacyFilter(content, config, options);
+  let { content: current, metadata } = first;
+  if (current === content) return first;
+  for (let pass = 1; pass < SETTLE_PASSES; pass++) {
+    const next = applyPrivacyFilter(current, config, options);
+    if (next.content === current) return { content: current, metadata };
+    metadata = {
+      hasPrivateTags: metadata.hasPrivateTags || next.metadata.hasPrivateTags,
+      privateTagCount: metadata.privateTagCount + next.metadata.privateTagCount,
+      patternMatchCount: metadata.patternMatchCount + next.metadata.patternMatchCount,
+      originalLength: metadata.originalLength,
+      filteredLength: next.metadata.filteredLength,
+      hasUnmatchedTags: metadata.hasUnmatchedTags || next.metadata.hasUnmatchedTags
+    };
+    current = next.content;
+  }
+  const masked = `${config.privateTags?.marker || '[PRIVATE]'}\n`;
+  return {
+    content: masked,
+    metadata: { ...metadata, hasPrivateTags: true, privateTagCount: metadata.privateTagCount + 1, filteredLength: masked.length }
+  };
+}
+
 /**
  * Mask sensitive data in tool input (recursively)
  *
  * With a privacy config, every string value goes through the full
- * `applyPrivacyFilter` (`<private>` tags included) instead of the credential
- * patterns alone, so stored tool input is masked the way tool output is. The
- * markers are not collapsed: tool input is often code (an Edit's
- * `new_string`), and merging a marker with the newline after it would pull
- * the next line of code onto a redacted comment.
+ * `applyPrivacyFilterUntilSettled` (`<private>` tags included) instead of the
+ * credential patterns alone, so stored tool input is masked the way tool
+ * output is. The markers are not collapsed: tool input is often code (an
+ * Edit's `new_string`), and merging a marker with the newline after it would
+ * pull the next line of code onto a redacted comment.
  */
 export function maskSensitiveInput(
   input: Record<string, unknown>,
@@ -389,7 +432,7 @@ export function maskSensitiveInput(
   const result: Record<string, unknown> = {};
   const maskString = (value: string): string =>
     privacyConfig
-      ? applyPrivacyFilter(value, privacyConfig, { collapseMarkers: false }).content
+      ? applyPrivacyFilterUntilSettled(value, privacyConfig, { collapseMarkers: false }).content
       : maskSensitiveString(value);
 
   for (const [key, value] of Object.entries(input)) {

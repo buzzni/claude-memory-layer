@@ -11,7 +11,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { createDatabase, type Database } from '../core/db-wrapper.js';
-import { applyPrivacyFilter, showsAllTextOf, truncateOutput } from '../core/privacy/index.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, showsAllTextOf, truncateOutput } from '../core/privacy/index.js';
 import { registerTerminalSession } from '../core/registry/session-registry.js';
 import type { Config } from '../core/types.js';
 import { MemoryService } from './memory-service.js';
@@ -280,8 +280,20 @@ function normalizeHermesMessage(
   };
 }
 
-function sanitizeForMemory(content: string, options: { maskUnclosed?: boolean; nestTags?: boolean } = {}): string {
-  const filtered = applyPrivacyFilter(content, DEFAULT_PRIVACY_CONFIG, options).content;
+function sanitizeForMemory(content: string): string {
+  return truncateForMemory(applyPrivacyFilterUntilSettled(content, DEFAULT_PRIVACY_CONFIG).content);
+}
+
+/**
+ * What sanitizeForMemory stored before #311: one pass of the filter.
+ * `maskUnclosed: false` and `nestTags: false` give what was stored before #269
+ * and #288. Only to recognize those rows.
+ */
+function sanitizedBefore(content: string, options: { maskUnclosed?: boolean; nestTags?: boolean } = {}): string {
+  return truncateForMemory(applyPrivacyFilter(content, DEFAULT_PRIVACY_CONFIG, options).content);
+}
+
+function truncateForMemory(filtered: string): string {
   return truncateOutput(filtered, { maxLength: HERMES_VALIDATION_DEFAULT_MAX_CONTENT_CHARS, maxLines: 200 });
 }
 
@@ -780,14 +792,14 @@ export class HermesSessionHistoryImporter {
         currentTurnId = randomUUID();
         currentTurnTrigger = 'user';
         const storedText = sanitizeForMemory(normalized.content);
-        // Rows stored before #269 kept the text after an unclosed tag, and
-        // before #288 a nested section ended at its first closing tag. A form
-        // that hides text storedText shows proves nothing (see planPromptStorage).
+        // Rows stored before #311 had one pass of the filter, before #269 kept
+        // the text after an unclosed tag, and before #288 a nested section
+        // ended at its first closing tag. A form that hides text storedText
+        // shows proves nothing (see planPromptStorage).
         const legacySources = normalized.legacyContent !== undefined ? [normalized.legacyContent] : [];
-        const legacyContents = [...new Set([
-          ...legacySources.map((content) => sanitizeForMemory(content)),
-          ...[normalized.content, ...legacySources].map((content) => sanitizeForMemory(content, { maskUnclosed: false, nestTags: false }))
-        ])].filter((content) => content !== storedText && showsAllTextOf(content, storedText));
+        const legacyContents = [...new Set(
+          [normalized.content, ...legacySources].flatMap((content) => [sanitizedBefore(content), sanitizedBefore(content, { maskUnclosed: false, nestTags: false })])
+        )].filter((content) => content !== storedText && showsAllTextOf(content, storedText));
         if (legacyContents.length > 0 && await this.memoryService.hasSessionUserPrompt(memorySessionId, legacyContents)) {
           result.skippedDuplicates++;
           setStoredCount(getStoredCount() + 1);

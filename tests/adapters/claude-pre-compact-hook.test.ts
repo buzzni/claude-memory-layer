@@ -185,6 +185,22 @@ describe('PreCompact hook', () => {
     expect(output).toContain('Deploy with');
   });
 
+  it('filters a legacy row until it settles, so a credential URL glued to a token does not reach the store (#311)', async () => {
+    // One pass masks the token; only then does the URL rule see a word boundary.
+    const glued = `see ghp_${'a1'.repeat(18)}postgres://admin:pw-orchid@db.internal/app`;
+    await seed('session-a', [
+      { eventType: 'user_prompt', content: glued, turnId: 't1', secondsAgo: 120 },
+      { eventType: 'agent_response', content: glued, turnId: 't1', secondsAgo: 110 }
+    ]);
+
+    await runPreCompact({ session_id: 'session-a', cwd: project, trigger: 'manual' });
+
+    const checkpoint = await checkpointFor('session-a');
+    expect(checkpoint?.recentPrompts).toEqual(['see [REDACTED] ']);
+    expect(await storedCheckpointText()).not.toContain('pw-orchid');
+    expect(JSON.stringify(checkpoint)).not.toContain('pw-orchid');
+  });
+
   it('clips long prompts and responses', async () => {
     await seed('session-a', [
       { eventType: 'user_prompt', content: `start ${'p'.repeat(2000)}`, turnId: 't1', secondsAgo: 60 },

@@ -61,7 +61,7 @@ exports[`PostToolUse stored payload > stores an edit and a Bash failure exactly 
         },
         "success": true,
         "toolInput": {
-          "command": "npm test -- --token=[REDACTED]",
+          "command": "npm test -- --token=[REDACTED][REDACTED]",
         },
         "toolName": "Bash",
         "toolOutput": "line of output

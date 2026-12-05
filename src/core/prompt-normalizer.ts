@@ -15,7 +15,7 @@
  * input and the number of strip passes is bounded.
  */
 
-import { applyPrivacyFilter, showsAllTextOf } from './privacy/index.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, showsAllTextOf } from './privacy/index.js';
 import type { Config } from './types.js';
 
 export const PROMPT_CLASSIFIER_VERSION = 2;
@@ -75,6 +75,15 @@ export const PROMPT_PRIVACY_CONFIG: Config['privacy'] = {
 };
 
 export function redactPromptForStorage(text: string): string {
+  return applyPrivacyFilterUntilSettled(text, PROMPT_PRIVACY_CONFIG).content;
+}
+
+/**
+ * What redactPromptForStorage stored before #311: one pass of the filter,
+ * which can leave what a second pass masks. Only for recognizing those rows
+ * on re-import; never stored.
+ */
+export function redactPromptAsStoredBeforeSettling(text: string): string {
   return applyPrivacyFilter(text, PROMPT_PRIVACY_CONFIG).content;
 }
 
@@ -107,9 +116,11 @@ export function planPromptStorage(raw: string): PromptStoragePlan {
   const storedText = normalized.kind === 'user' ? redactPromptForStorage(normalized.requestText) : '';
   const legacy = new Set([
     raw,
-    redactPromptForStorage(raw),
+    redactPromptAsStoredBeforeSettling(raw),
     redactPromptAsStoredBeforeUnclosedMasking(raw),
-    ...(normalized.kind === 'user' ? [redactPromptAsStoredBeforeUnclosedMasking(normalized.requestText)] : [])
+    ...(normalized.kind === 'user'
+      ? [redactPromptAsStoredBeforeSettling(normalized.requestText), redactPromptAsStoredBeforeUnclosedMasking(normalized.requestText)]
+      : [])
   ]);
   legacy.delete(storedText);
   legacy.delete('');

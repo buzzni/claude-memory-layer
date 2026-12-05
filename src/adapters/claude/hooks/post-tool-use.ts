@@ -12,7 +12,7 @@
  */
 
 import { getLightweightMemoryService } from '../../../services/memory-service.js';
-import { applyPrivacyFilter, maskSensitiveInput, truncateOutput } from '../../../core/privacy/index.js';
+import { applyPrivacyFilterUntilSettled, maskSensitiveInput, truncateOutput } from '../../../core/privacy/index.js';
 import { extractMetadata } from '../../../core/metadata-extractor.js';
 import { readTurnState } from '../../../core/turn-state.js';
 import { decideCapture, loadCapturePolicy } from './capture-policy.js';
@@ -69,7 +69,7 @@ export async function captureToolFailure(input: PostToolUseFailureInput): Promis
  */
 function maskToolOutput(text: string): string {
   // 6. Apply privacy filter to output
-  const filterResult = applyPrivacyFilter(text, DEFAULT_PRIVACY_CONFIG);
+  const filterResult = applyPrivacyFilterUntilSettled(text, DEFAULT_PRIVACY_CONFIG);
   const maskedOutput = filterResult.content;
 
   // 7. Truncate output

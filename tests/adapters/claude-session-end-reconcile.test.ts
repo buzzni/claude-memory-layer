@@ -273,6 +273,26 @@ describe('SessionEnd transcript reconcile', () => {
     expect(readResponses().map((row) => row.content)).toEqual([longText(storedThen)]);
   });
 
+  // #311: one pass of the filter left a private section a credential match
+  // made live by taking the code fence that hid it.
+  it('recognizes a message stored with one pass of the filter, before #311', async () => {
+    const storedThen = longText('Deployed [REDACTED] <private>secret-orchid</private>``` done');
+    await submitPrompt('first request', 'turn-1');
+    answer(longText('Deployed api_key: ``` <private>secret-orchid</private>``` done'));
+    await (await service()).storeAgentResponse(SESSION, storedThen, { turnId: 'turn-1' });
+
+    expect(await reconcile()).toMatchObject({ recovered: 0, alreadyStored: 1 });
+    expect(readResponses().map((row) => row.content)).toEqual([storedThen]);
+  });
+
+  it('recovers a message with what a second pass of the filter masks masked', async () => {
+    await submitPrompt('first request', 'turn-1');
+    answer(longText('Deployed api_key: ``` <private>secret-orchid</private>``` done'));
+
+    expect(await reconcile()).toMatchObject({ recovered: 1, alreadyStored: 0 });
+    expect(readResponses().map((row) => row.content)).toEqual([longText('Deployed [REDACTED] [PRIVATE]\n``` done')]);
+  });
+
   it.each([
     ['another session', 'other-session', 'response'],
     ['a prompt', SESSION, 'prompt']

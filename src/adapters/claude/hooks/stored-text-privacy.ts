@@ -4,7 +4,7 @@
  * private tags, so every tag format is removed here.
  */
 
-import { applyPrivacyFilter } from '../../../core/privacy/index.js';
+import { applyPrivacyFilterUntilSettled } from '../../../core/privacy/index.js';
 import type { Config } from '../../../core/types.js';
 
 const STORED_TEXT_PRIVACY_CONFIG: Config['privacy'] = {
@@ -21,9 +21,12 @@ const STORED_TEXT_PRIVACY_CONFIG: Config['privacy'] = {
 /** An opening tag left after filtering: unclosed, or cut off by a read window. */
 const PRIVATE_TAG_OPENING = /<private>|\[private\]|<!--\s*private\s*-->/i;
 
-/** Private sections removed, then anything from an opening tag left without its end. */
+/**
+ * Private sections removed, then anything from an opening tag left without its
+ * end. Until settled (#311): a compaction checkpoint stores this text.
+ */
 export function privateSafeText(text: string): string {
-  const filtered = applyPrivacyFilter(text, STORED_TEXT_PRIVACY_CONFIG).content;
+  const filtered = applyPrivacyFilterUntilSettled(text, STORED_TEXT_PRIVACY_CONFIG).content;
   const opening = filtered.search(PRIVATE_TAG_OPENING);
   return opening === -1 ? filtered : `${filtered.slice(0, opening)}[REDACTED]`;
 }

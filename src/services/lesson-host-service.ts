@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'path';
 import { z } from 'zod';
 
 import { rankCuratedLessonsHybrid } from '../extensions/mcp/hybrid-lesson-ranking.js';
-import { applyPrivacyFilter } from '../core/privacy/index.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled } from '../core/privacy/index.js';
 import { CanonicalMemoryAccessService } from '../core/operations/canonical-memory-access-service.js';
 import { CanonicalMemoryInjectionService } from '../core/operations/canonical-memory-injection-service.js';
 import { LessonRepository } from '../core/operations/lesson-repository.js';
@@ -269,7 +269,7 @@ export class LessonHostService {
     if (request.version !== 1) return { outcome: 'unsupported_version' as const };
     const binding = await this.writeBinding(request.binding, request.generation, 'lesson.review');
     if (!this.options.eventStore || request.sessionId !== binding.sessionId || !binding.normalEndSessionIds?.includes(request.sessionId)) throw new Error('verified normal session completion is required');
-    const filtered = applyPrivacyFilter(request.content, { excludePatterns: [], anonymize: false, privateTags: { enabled: true, marker: '[PRIVATE]', preserveLineCount: false, supportedFormats: ['xml'] } });
+    const filtered = applyPrivacyFilterUntilSettled(request.content, { excludePatterns: [], anonymize: false, privateTags: { enabled: true, marker: '[PRIVATE]', preserveLineCount: false, supportedFormats: ['xml'] } });
     if (filtered.metadata.hasPrivateTags || filtered.metadata.hasUnmatchedTags || /\[PRIVATE\]/.test(filtered.content) || Buffer.byteLength(filtered.content, 'utf8') > 8_000 || filtered.content.length === 0) throw new Error('evidence is not safely appendable');
     const fingerprint = requestFingerprint({ ...request, content: filtered.content });
     const replay = this.idempotent(request.requestId, binding, 'append-normal-end-evidence', fingerprint); if (replay) return replay;

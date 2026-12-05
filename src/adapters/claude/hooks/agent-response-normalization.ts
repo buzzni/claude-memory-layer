@@ -7,7 +7,7 @@
  * same message to the same bytes or it stores it a second time.
  */
 
-import { applyPrivacyFilter } from '../../../core/privacy/index.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled } from '../../../core/privacy/index.js';
 import type { Config } from '../../../core/types.js';
 import { readNumberEnv } from './hook-runtime.js';
 
@@ -30,21 +30,24 @@ export interface NormalizedAgentResponse {
   privacy: ReturnType<typeof applyPrivacyFilter>['metadata'];
 }
 
+/** Apply the privacy filter until it settles (#311), then truncate very long responses. */
+export function normalizeAgentResponse(text: string): NormalizedAgentResponse {
+  const filterResult = applyPrivacyFilterUntilSettled(text, DEFAULT_PRIVACY_CONFIG);
+  return { content: truncate(filterResult.content), privacy: filterResult.metadata };
+}
+
 /**
- * Apply the privacy filter, then truncate very long responses.
+ * What normalizeAgentResponse stored before #311: one pass of the filter.
  * `maskUnclosed: false` and `nestTags: false` give what was stored before #269
- * and #288, only to recognize those rows; see applyPrivacyFilter.
+ * and #288. Only to recognize those rows; see applyPrivacyFilter.
  */
-export function normalizeAgentResponse(text: string, options: { maskUnclosed?: boolean; nestTags?: boolean } = {}): NormalizedAgentResponse {
-  const filterResult = applyPrivacyFilter(text, DEFAULT_PRIVACY_CONFIG, options);
-  let content = filterResult.content;
+export function agentResponseAsStoredBefore(text: string, options: { maskUnclosed?: boolean; nestTags?: boolean } = {}): string {
+  return truncate(applyPrivacyFilter(text, DEFAULT_PRIVACY_CONFIG, options).content);
+}
 
-  // Truncate very long responses
-  if (content.length > MAX_AGENT_RESPONSE_LEN) {
-    content = content.slice(0, MAX_AGENT_RESPONSE_LEN) + '...[truncated]';
-  }
-
-  return { content, privacy: filterResult.metadata };
+/** Truncate very long responses. */
+function truncate(content: string): string {
+  return content.length > MAX_AGENT_RESPONSE_LEN ? content.slice(0, MAX_AGENT_RESPONSE_LEN) + '...[truncated]' : content;
 }
 
 export function readMinAgentResponseLength(): number {

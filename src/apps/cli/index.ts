@@ -35,7 +35,7 @@ import { startServer, stopServer, isServerRunning } from '../server/index.js';
 import { SQLiteEventStore } from '../../core/sqlite-event-store.js';
 import { createSQLiteDatabase, sqliteAll, sqliteClose, sqliteGet, type SQLiteDatabase } from '../../core/sqlite-wrapper.js';
 import { MongoSyncWorker, type MongoSyncDirection } from '../../core/mongo-sync-worker.js';
-import { applyPrivacyFilter, maskSensitiveInput } from '../../core/privacy/filter.js';
+import { applyPrivacyFilterUntilSettled, maskSensitiveInput } from '../../core/privacy/filter.js';
 import { EventTypeSchema, type Config } from '../../core/types.js';
 import {
   ActionRepository,
@@ -850,7 +850,8 @@ function sanitizeOperationKey(key: string): string {
 function sanitizeOperationString(value: string, maxLength: number): string {
   const masked = maskSensitiveInput({ value }).value;
   const asString = typeof masked === 'string' ? masked : String(value);
-  const privacyFiltered = applyPrivacyFilter(asString, OPERATION_PRIVACY_CONFIG).content;
+  // Until settled (#311): every value an operation command stores ends here.
+  const privacyFiltered = applyPrivacyFilterUntilSettled(asString, OPERATION_PRIVACY_CONFIG).content;
   const scrubbed = privacyFiltered
     .replace(/[A-Za-z]:[\\/][^\s'"`<>)]*/g, '[path]')
     .replace(/~[\\/][^\s'"`<>)]*/g, '[path]')

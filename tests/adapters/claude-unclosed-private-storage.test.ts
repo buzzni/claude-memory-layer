@@ -104,3 +104,32 @@ describe('nested <private> tags in stored copies', () => {
     }
   });
 });
+
+// #311: masking one part can uncover another, and one pass stored it. Masking
+// the token gives the credential URL glued to it the word boundary its rule
+// needs; a credential match that takes the code fence makes the private
+// section the fence hid live.
+const TOKEN_THEN_URL = `Connect with ghp_${'a1'.repeat(18)}postgres://admin:pw-orchid@db.internal/app now.`;
+const FENCE_THEN_TAGS = 'Use api_key: ``` <private>secret-orchid</private>``` here.';
+
+describe('what a second pass of the filter masks in stored copies', () => {
+  it.each([
+    ['UserPromptSubmit', redactForStorage],
+    ['session-history importer', (text: string) => planPromptStorage(text).storedText],
+    ['Stop', (text: string) => normalizeAgentResponse(text).content]
+  ])('keeps it out of the row, the index and the mirror (%s)', async (_writer, store) => {
+    const url = await storedCopies(event('user_prompt', store(TOKEN_THEN_URL)));
+    const fence = await storedCopies(event('user_prompt', store(FENCE_THEN_TAGS)));
+
+    expect(url.row).toBe('Connect with [REDACTED] now.');
+    expect(fence.row).toBe('Use [REDACTED] [PRIVATE]\n``` here.');
+    for (const copy of [...Object.values(url), ...Object.values(fence)]) {
+      expect(copy).not.toContain('pw-orchid');
+      expect(copy).not.toContain('secret-orchid');
+    }
+  });
+
+  it('flags the private section a second pass found in the response metadata', () => {
+    expect(normalizeAgentResponse(FENCE_THEN_TAGS).privacy).toMatchObject({ hasPrivateTags: true, privateTagCount: 1 });
+  });
+});

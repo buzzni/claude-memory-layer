@@ -18,7 +18,7 @@ import type { AppendResult, MemoryEvent } from '../../../core/types.js';
 import type { TurnTrigger } from '../../../core/turn-state.js';
 import { showsAllTextOf } from '../../../core/privacy/index.js';
 import { readTranscriptTurns } from '../transcript/transcript-turns.js';
-import { isStorableAgentResponse, normalizeAgentResponse, readMinAgentResponseLength } from './agent-response-normalization.js';
+import { agentResponseAsStoredBefore, isStorableAgentResponse, normalizeAgentResponse, readMinAgentResponseLength } from './agent-response-normalization.js';
 
 export interface ReconcileMemoryService {
   getSessionHistory(sessionId: string): Promise<MemoryEvent[]>;
@@ -119,11 +119,12 @@ export async function reconcileSessionTranscript(
       const { content, privacy } = normalizeAgentResponse(text);
       const isLast = keepLastMessage && i === turn.messages.length - 1;
       if (!isStorableAgentResponse(content, isLast, minResponseLength)) continue;
-      // A row stored before #269 kept the text after an unclosed tag, and one
-      // stored before #288 ended a nested section at its first closing tag.
-      // Only a row that shows all the text this message shows is this message.
-      const storedBefore = normalizeAgentResponse(text, { maskUnclosed: false, nestTags: false }).content;
-      if (storedContents.has(content) || (storedContents.has(storedBefore) && showsAllTextOf(storedBefore, content))) {
+      // A row stored before #311 had one pass of the filter, one stored before
+      // #269 kept the text after an unclosed tag, and one stored before #288
+      // ended a nested section at its first closing tag. Only a row that shows
+      // all the text this message shows is this message.
+      const storedBefore = [agentResponseAsStoredBefore(text), agentResponseAsStoredBefore(text, { maskUnclosed: false, nestTags: false })];
+      if (storedContents.has(content) || storedBefore.some((form) => storedContents.has(form) && showsAllTextOf(form, content))) {
         result.alreadyStored++;
         continue;
       }
