@@ -112,6 +112,21 @@ describe('planMarkdownRedaction on mirror entries', () => {
     expect(mirror).toContain('    second entry\n');
   });
 
+  it('keeps the category header when the session ends in a credential option', () => {
+    const events = [
+      { ...event('token=fake-value-1234567890'), sessionId: 's1 --token' } as MemoryEvent,
+      { ...event('second entry'), sessionId: 's2 --password' } as MemoryEvent
+    ];
+    const storagePath = writeMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const mirror = mirrorOf(storagePath);
+    expect(mirror).toBe(redactedRows(events));
+    expect(mirror.match(/^ {2}category: user_prompt$/gm)).toHaveLength(2);
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+  });
+
   it('keeps a forged entry inside its header when a session or category holds line breaks', () => {
     const events = [
       {

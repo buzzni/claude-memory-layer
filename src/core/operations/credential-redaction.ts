@@ -581,6 +581,15 @@ function walkMarkdown(dir: string, found: string[], kept: string[]): void {
 /** The lines formatMirrorEntry writes around an event's content. */
 const MIRROR_CONTENT_HEADER = '  content: |';
 const MIRROR_CONTENT_INDENT = '    ';
+/** The header lines formatMirrorEntry writes before `content: |`, in order. */
+const MIRROR_HEADER_PREFIXES = ['- ts: ', '  id: ', '  type: ', '  session: ', '  category: '];
+
+const isMirrorHeader = (lines: string[], at: number): boolean =>
+  MIRROR_HEADER_PREFIXES.every((prefix, k) => lines[at + k]?.startsWith(prefix)) &&
+  lines[at + MIRROR_HEADER_PREFIXES.length] === MIRROR_CONTENT_HEADER;
+
+const filterMirrorLines = (text: string): string =>
+  applyPrivacyFilter(text, REDACTION_PRIVACY_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content;
 
 /**
  * Redact a mirror file entry by entry. Run over the whole file, the marker
@@ -597,12 +606,20 @@ function redactMirrorText(text: string): string {
   let other: string[] = [];
   const flushOther = () => {
     if (other.length === 0) return;
-    out.push(applyPrivacyFilter(other.join('\n'), REDACTION_PRIVACY_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content);
+    out.push(filterMirrorLines(other.join('\n')));
     other = [];
   };
 
   let i = 0;
   while (i < lines.length) {
+    if (isMirrorHeader(lines, i)) {
+      // Each header line on its own: a credential option ending the session
+      // line would take the category line as its value (#318).
+      flushOther();
+      for (const header of lines.slice(i, i + MIRROR_HEADER_PREFIXES.length)) out.push(filterMirrorLines(header));
+      i += MIRROR_HEADER_PREFIXES.length;
+      continue;
+    }
     const line = lines[i++];
     other.push(line);
     if (line !== MIRROR_CONTENT_HEADER) continue;
@@ -610,8 +627,8 @@ function redactMirrorText(text: string): string {
     while (i < lines.length && lines[i].startsWith(MIRROR_CONTENT_INDENT)) i++;
     if (i === start) continue;
     // The header line stays out of the filter: an unclosed tag in a line
-    // before it (formatMirrorEntry writes the category unescaped) masks to
-    // the end of that text, and would take the header with it.
+    // before it (formatMirrorEntry writes the category's tags as they are)
+    // masks to the end of that text, and would take the header with it.
     other.pop();
     flushOther();
     out.push(MIRROR_CONTENT_HEADER);
