@@ -41,7 +41,7 @@ import { fenceRecallBlock, sanitizeRecallText } from '../../core/recall-sanitize
 import { eventOrigin, memoryOriginLabelSuffix, type MemoryOrigin } from '../../core/memory-origin.js';
 import { getProjectStoragePath, hashProjectPath, resolveMemoryRootMarkerPath } from '../../core/registry/project-path.js';
 import { ExistingStoreReadError, withExistingStoreReadSnapshot } from '../../core/registry/existing-store.js';
-import { applyPrivacyFilter, maskSensitiveInput } from '../../core/privacy/filter.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, maskSensitiveInput } from '../../core/privacy/filter.js';
 import {
   ActionRepository,
   ActorCardRepository,
@@ -3889,8 +3889,9 @@ function truncateTextAtLineBoundary(text: string, maxChars: number): string {
   return `${candidate.trimEnd()}...`;
 }
 
+// Until settled (#311): every value an operation tool stores ends here.
 function safeInline(content: string, maxLength: number): string {
-  const filtered = applyPrivacyFilter(content, MCP_PRIVACY_CONFIG).content;
+  const filtered = applyPrivacyFilterUntilSettled(content, MCP_PRIVACY_CONFIG).content;
   const normalized = filtered.replace(/\s+/g, ' ').trim();
   if (normalized.length <= maxLength) return normalized;
   return `${normalized.slice(0, Math.max(0, maxLength - 3))}...`;
