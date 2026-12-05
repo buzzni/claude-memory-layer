@@ -590,6 +590,11 @@ const MIRROR_CONTENT_INDENT = '    ';
  * block is redacted on its own, as text (a tool_observation row is redacted
  * value by value, see redactToolObservation), and everything outside
  * one (headers, or a file not in the mirror format) keeps its whitespace.
+ *
+ * A file an outside tool changed to CRLF line ends, all or some, is split the
+ * same way, and keeps its line ends: a content block whose header and lines
+ * all end with CR is redacted without them, and each line it gives gets one
+ * back. An LF file is redacted as before, CRs in its content included.
  */
 function redactMirrorText(text: string): string {
   const lines = text.split('\n');
@@ -605,7 +610,7 @@ function redactMirrorText(text: string): string {
   while (i < lines.length) {
     const line = lines[i++];
     other.push(line);
-    if (line !== MIRROR_CONTENT_HEADER) continue;
+    if (line !== MIRROR_CONTENT_HEADER && line !== `${MIRROR_CONTENT_HEADER}\r`) continue;
     const start = i;
     while (i < lines.length && lines[i].startsWith(MIRROR_CONTENT_INDENT)) i++;
     if (i === start) continue;
@@ -614,9 +619,11 @@ function redactMirrorText(text: string): string {
     // the end of that text, and would take the header with it.
     other.pop();
     flushOther();
-    out.push(MIRROR_CONTENT_HEADER);
-    const content = lines.slice(start, i).map((l) => l.slice(MIRROR_CONTENT_INDENT.length)).join('\n');
-    out.push(redactText(content).split('\n').map((l) => `${MIRROR_CONTENT_INDENT}${l}`).join('\n'));
+    out.push(line);
+    const block = lines.slice(start, i).map((l) => l.slice(MIRROR_CONTENT_INDENT.length));
+    const cr = line.endsWith('\r') && block.every((l) => l.endsWith('\r')) ? '\r' : '';
+    const content = block.map((l) => l.slice(0, l.length - cr.length)).join('\n');
+    out.push(redactText(content).split('\n').map((l) => `${MIRROR_CONTENT_INDENT}${l}${cr}`).join('\n'));
   }
   flushOther();
   return out.join('\n');
@@ -780,18 +787,24 @@ function recoverKeptFile(keptPath: string, filePath: string, old: string): void 
   fs.rmSync(keptPath);
 }
 
-/** `text` cut before each entry header; the first piece may be text before any entry. */
+/**
+ * `text` cut before each entry header, and before the CR of a CRLF line end
+ * ahead of it; the first piece may be text before any entry.
+ */
 function mirrorEntries(text: string): string[] {
   const starts = [0];
-  for (let i = text.indexOf(MIRROR_ENTRY_START, 1); i !== -1; i = text.indexOf(MIRROR_ENTRY_START, i + 1)) starts.push(i);
+  for (let i = text.indexOf(MIRROR_ENTRY_START, 1); i !== -1; i = text.indexOf(MIRROR_ENTRY_START, i + 1)) {
+    const start = text[i - 1] === '\r' ? i - 1 : i;
+    if (start > 0) starts.push(start);
+  }
   return starts.map((start, k) => text.slice(start, starts[k + 1] ?? text.length));
 }
 
 /** The event id formatMirrorEntry writes on the line right after the entry's `- ts:` header. */
 function mirrorEntryId(entry: string): string | undefined {
   const [blank, header, idLine] = entry.split('\n', 3);
-  if (blank !== '' || !header?.startsWith('- ts: ')) return undefined;
-  return /^ {2}id: (\S+)$/.exec(idLine ?? '')?.[1];
+  if ((blank !== '' && blank !== '\r') || !header?.startsWith('- ts: ')) return undefined;
+  return /^ {2}id: (\S+)\r?$/.exec(idLine ?? '')?.[1];
 }
 
 /**
