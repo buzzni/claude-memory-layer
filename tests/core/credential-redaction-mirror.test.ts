@@ -351,6 +351,42 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     expect(redacted).toContain('\r    SENTINEL-first\r');
   });
 
+  it.each([
+    ['CRLF', 'its id', '\r\n', { id: 'second<private>-suffix</private>', content: 'plain content```' }],
+    ['CR', 'its id', '\r', { id: 'second<private>-suffix</private>', content: 'plain content```' }],
+    ['CRLF', 'its content', '\r\n', { id: 'second', content: '<private>INNOCENT</private>```' }],
+    ['CR', 'its content', '\r', { id: 'second', content: '<private>INNOCENT</private>```' }]
+  ])('leaves the next entry in a file with %s line ends as one pass leaves it, though settling would change %s', (_, __, lineEnd, second) => {
+    // The split sees no content block, so the whole file is one text, and a further pass would mask a private
+    // section of the next entry that the code span the first entry opened hid from the first pass.
+    const events = [withCategory('api_key: ```'), { ...event(second.content), id: second.id } as MemoryEvent];
+    const storagePath = writeMirror([]);
+    const filePath = path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md');
+    const original = events.map(formatMirrorEntry).join('').replace(/\n/g, lineEnd);
+    writeFileSync(filePath, original, 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    expect(mirrorOf(storagePath)).toBe(redactedOnce(original));
+  });
+
+  it('filters header text once when settling would change a line like an id, which kept-file recovery looks entries up by', () => {
+    // The empty content block makes both headers one text, and the closing code fence in the next category lets a
+    // further pass mask the private section in the next id that the first pass left inside a code span.
+    const first = withCategory('api_key: ```');
+    const second = { ...withCategory('x```', 'SENTINEL-second'), id: 'second<private>-suffix</private>' } as MemoryEvent;
+    const storagePath = writeMirror([]);
+    const filePath = path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md');
+    const original = formatMirrorEntry(first).replace('\n  content: |\n    entry\n', '\n  content: |\n') + formatMirrorEntry(second);
+    writeFileSync(filePath, original, 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const redacted = mirrorOf(storagePath);
+    expect(redacted).toBe(redactedOnce(original));
+    expect(redacted).toContain('\n  id: second<private>-suffix</private>\n');
+  });
+
   it('adds an entry whose header did not settle only once when a re-run recovers an old file, finding it by its id', () => {
     const category = `x ${assembledTag(150)} hidden`;
     const [a, b] = [withCategory(category), withCategory(category)];

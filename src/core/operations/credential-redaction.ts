@@ -647,36 +647,55 @@ const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
  * block, masking can change what the next pass matches. They are filtered as
  * a row's string value is, keeping the newline after a marker.
  *
- * The settled result is used only when it parses as the text did, or the
- * next run splits the file differently: removing a tag can turn a line into
- * `  content: |` with indented lines after it, which the next run reads as a
- * content block. Nor can the text be masked line by line instead: it may run
- * on into other entries, past an entry whose content block is empty or
- * damaged, or through a whole file whose line ends a tool changed to CRLF or
- * CR, where the split above sees no content header, and nothing in the text
- * shows where its own entry ends. So text that does not settle, or settles
- * into another structure, is filtered once, as before #312, and the next run
- * may change it again. Either way nothing one pass masks is shown: the
- * settled result is that pass's output, filtered further.
+ * The text may hold other entries than its own: past an entry whose content
+ * block is empty or damaged, or through a whole file whose line ends a tool
+ * changed to CRLF or CR, where the split above sees no content header, and
+ * nothing in the text shows where its own entry ends. So against what one
+ * pass makes of the text, as before #312, the result never shows text that
+ * pass masked, never loses text outside a private section or a credential
+ * match, and leaves the id lines that kept-file recovery looks entries up by
+ * as that pass leaves them. Masking a private section or a credential match
+ * that pass missed is what settling is for.
+ *
+ * The settled result is that pass's output filtered further, so it shows
+ * nothing that pass masked, and keeps that invariant when:
+ * - it settles within the passes allowed;
+ * - the text has `\n` line ends only: with CRLF or CR, the text is the whole
+ *   file, and a code span one entry opens can hide a private section of the
+ *   next one from the first pass (#321);
+ * - it parses as the text did, or the next run splits the file differently:
+ *   removing a tag can turn a line into `  content: |` with indented lines
+ *   after it, which the next run reads as a content block;
+ * - its lines like an id are those of that pass.
+ * Otherwise the text is filtered once, as before #312, and the next run may
+ * change it again.
  */
 function redactMirrorHeaderText(text: string): string {
+  if (text.includes('\r')) return redactValueText(text);
   const settled = filterUntilSettled(text, redactValueText, () => undefined);
-  return settled !== undefined && keepsMirrorStructure(text, settled) ? settled : redactValueText(text);
+  if (settled === text) return text;
+  const once = redactValueText(text);
+  return settled !== undefined && keepsMirrorStructure(text, settled) && sameIdLines(once, settled) ? settled : once;
 }
 
-/** The line ends a mirror file can hold once a tool rewrote it; the split above cuts only at `\n`. */
-const MIRROR_LINE_END = /\r\n|\r|\n/;
+/** A line like an id, in any case and with any spacing, such as `  id:` or `  i d:`. */
+const LIKE_ID = /^\s*i\s*d\s*:/i;
+
+const sameIdLines = (once: string, settled: string) => {
+  const idLines = (value: string) => value.split('\n').filter((line) => LIKE_ID.test(line)).join('\n');
+  return idLines(settled) === idLines(once);
+};
 
 /**
- * Whether `redacted` parses as `text` does in a mirror file, whatever its
- * line ends: the same header keys and content headers in the same order, no
- * content header the next run would read as starting a block, and no first
- * line it would add to the content block before it.
+ * Whether `redacted` parses as `text` does in a mirror file: the same header
+ * keys and content headers in the same order, no content header the next
+ * run would read as starting a block, and no first line it would add to the
+ * content block before it.
  */
 function keepsMirrorStructure(text: string, redacted: string): boolean {
   if (redacted === text) return true;
   const structure = (value: string) => {
-    const lines = value.split(MIRROR_LINE_END);
+    const lines = value.split('\n');
     return lines
       .map((line, i) => {
         if (line === MIRROR_CONTENT_HEADER) return lines[i + 1]?.startsWith(MIRROR_CONTENT_INDENT) ? 'block' : 'header';
