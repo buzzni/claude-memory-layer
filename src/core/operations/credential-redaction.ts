@@ -645,18 +645,36 @@ const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
  * The lines outside content blocks, filtered until nothing changes, so that
  * running the repair again finds nothing to redact (#312): as in a content
  * block, masking can change what the next pass matches. They are filtered as
- * a row's string value is, keeping the newline after a marker. Text still
- * changing after the last pass is masked line by line rather than whole,
- * which would take the `- ts:` and `id:` lines that mirrorEntries and
- * mirrorEntryId rely on: each line keeps only its header key, and an empty
- * line stays empty.
+ * a row's string value is, keeping the newline after a marker.
  */
 function redactMirrorHeaderText(text: string): string {
-  return filterUntilSettled(text, redactValueText, (last) =>
-    last
-      .split('\n')
-      .map((line) => (line === '' ? line : `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]`))
-      .join('\n'));
+  return filterUntilSettled(text, redactValueText, (last) => maskUnsettledHeaderLines(text, last));
+}
+
+/**
+ * Header text still changing after the last pass is masked line by line
+ * rather than whole, which would take the `- ts:` and `id:` lines that
+ * mirrorEntries and mirrorEntryId rely on: kept-file recovery looks an entry
+ * up by the id of its old text. The lines before the first one the passes
+ * changed stay as they are; every other line keeps only its header key, and
+ * an empty line stays empty. A kept line can still change next to a masked
+ * one (`--token` at its end takes the next line as its value), so the lines
+ * are kept only as far as the result stays as it is on the next run. With
+ * none kept, only header keys and markers are left, which it always does.
+ */
+function maskUnsettledHeaderLines(text: string, last: string): string {
+  const before = text.split('\n');
+  const lines = last.split('\n');
+  const changed = lines.findIndex((line, i) => line !== before[i]);
+  const mask = (kept: number) =>
+    lines
+      .map((line, i) => (i < kept || line === '' ? line : `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]`))
+      .join('\n');
+  for (let kept = changed === -1 ? lines.length : changed; kept > 0; kept--) {
+    const masked = mask(kept);
+    if (redactValueText(masked) === masked) return masked;
+  }
+  return mask(0);
 }
 
 /**

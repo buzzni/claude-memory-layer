@@ -296,6 +296,32 @@ describe('planMarkdownRedaction while hooks append to the mirror', () => {
     expect(fs.readdirSync(path.dirname(filePath))).toEqual([path.basename(filePath)]);
   });
 
+  it('settles the headers of the entries a re-run adds from an old file, each entry once under its id (#312)', async () => {
+    let tag = '<private>';
+    for (let i = 0; i < 150; i++) tag = tag.replace('<private>', '<pri<private></private>vate>');
+    const withCategory = (ev: MemoryEvent, category: string) => ({ ...ev, metadata: { category } }) as MemoryEvent;
+    const first = withCategory(event('first entry'), 'api_key: ``` <private>secret-orchid</private>```');
+    const hook = withCategory(event('hook entry'), `x ${tag} secret-lily`);
+    const later = withCategory(event('later hook entry'), `x ${tag} secret-iris`);
+    const { storagePath, filePath } = await mirrorWith(first);
+    mocks.beforeWrite = () => hookAppends(filePath, hook);
+    mocks.afterRename = () => {
+      mocks.appendError = errnoError('ENOSPC');
+      mocks.renameError = errnoError('EIO');
+    };
+
+    planMarkdownRedaction(storagePath, { apply: true });
+    keptFileIn(path.dirname(filePath));
+    hookAppends(filePath, later);
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const mirror = fs.readFileSync(filePath, 'utf8');
+    expect([...mirror.matchAll(/(?<=\n)- ts: .*\n {2}id: (.*)/g)].map((match) => match[1])).toEqual([first.id, later.id, hook.id]);
+    expect(mirror).not.toMatch(/secret-(orchid|lily|iris)/);
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+    expect(fs.readdirSync(path.dirname(filePath))).toEqual([path.basename(filePath)]);
+  });
+
   it('drops the second name a run killed before the swap left on the mirror file', async () => {
     const first = event(`call 0 with ${SECRET}`);
     const { storagePath, filePath } = await mirrorWith(first);
