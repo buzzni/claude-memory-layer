@@ -119,19 +119,35 @@ export interface CredentialRedactionPlan {
  * is left to show it would not change again.
  */
 export function redactText(value: string): string {
-  let current = value;
-  for (let pass = 0; pass < TEXT_PASSES; pass++) {
-    const next = applyPrivacyFilter(current, REDACTION_PRIVACY_CONFIG, { maskUnclosed: false }).content;
-    if (next === current) return current;
-    current = next;
-  }
-  return MASKED_TEXT;
+  return filterUntilSettled(
+    value,
+    (text) => applyPrivacyFilter(text, REDACTION_PRIVACY_CONFIG, { maskUnclosed: false }).content,
+    () => MASKED_TEXT
+  );
 }
 
 /** Each pass takes one level of a tag split by tags apart, so this allows tags split that deep. */
 const TEXT_PASSES = 100;
 /** What the filter leaves of a `[PRIVATE]` marker, so masked text stays as it is on the next run. */
 const MASKED_TEXT = '[PRIVATE]\n';
+
+/**
+ * `filter` applied until its output stops changing. Text still changing on
+ * the last pass is replaced by what `unsettled` makes of that pass's output.
+ */
+function filterUntilSettled(
+  text: string,
+  filter: (text: string) => string,
+  unsettled: (last: string) => string
+): string {
+  let current = text;
+  for (let pass = 0; pass < TEXT_PASSES; pass++) {
+    const next = filter(current);
+    if (next === current) return current;
+    current = next;
+  }
+  return unsettled(current);
+}
 
 /** How a string value of a row is filtered: as the hook masks tool input, keeping the lines around a marker. */
 function redactValueText(value: string): string {
@@ -622,33 +638,25 @@ function redactMirrorText(text: string): string {
   return out.join('\n');
 }
 
-const filterMirrorHeaderText = (text: string) =>
-  applyPrivacyFilter(text, REDACTION_PRIVACY_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content;
-
-/** Each pass takes one level of a tag split by tags apart, as for a content block. */
-const MIRROR_HEADER_PASSES = 100;
 /** The header keys formatMirrorEntry writes, kept on a masked line. */
 const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
 
 /**
  * The lines outside content blocks, filtered until nothing changes, so that
  * running the repair again finds nothing to redact (#312): as in a content
- * block, masking can change what the next pass matches. Text still changing
- * after the last pass is masked line by line rather than whole, which would
- * take the `- ts:` and `id:` lines that mirrorEntries and mirrorEntryId rely
- * on: each line keeps only its header key, and an empty line stays empty.
+ * block, masking can change what the next pass matches. They are filtered as
+ * a row's string value is, keeping the newline after a marker. Text still
+ * changing after the last pass is masked line by line rather than whole,
+ * which would take the `- ts:` and `id:` lines that mirrorEntries and
+ * mirrorEntryId rely on: each line keeps only its header key, and an empty
+ * line stays empty.
  */
 function redactMirrorHeaderText(text: string): string {
-  let current = text;
-  for (let pass = 0; pass < MIRROR_HEADER_PASSES; pass++) {
-    const next = filterMirrorHeaderText(current);
-    if (next === current) return current;
-    current = next;
-  }
-  return current
-    .split('\n')
-    .map((line) => (line === '' ? line : `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]`))
-    .join('\n');
+  return filterUntilSettled(text, redactValueText, (last) =>
+    last
+      .split('\n')
+      .map((line) => (line === '' ? line : `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]`))
+      .join('\n'));
 }
 
 /**
