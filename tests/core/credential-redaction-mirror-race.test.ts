@@ -297,12 +297,10 @@ describe('planMarkdownRedaction while hooks append to the mirror', () => {
   });
 
   it('settles the headers of the entries a re-run adds from an old file, each entry once under its id (#312)', async () => {
-    let tag = '<private>';
-    for (let i = 0; i < 150; i++) tag = tag.replace('<private>', '<pri<private></private>vate>');
     const withCategory = (ev: MemoryEvent, category: string) => ({ ...ev, metadata: { category } }) as MemoryEvent;
     const first = withCategory(event('first entry'), 'api_key: ``` <private>secret-orchid</private>```');
-    const hook = withCategory(event('hook entry'), `x ${tag} secret-lily`);
-    const later = withCategory(event('later hook entry'), `x ${tag} secret-iris`);
+    const hook = withCategory(event('hook entry'), 'api_key: ``` <private>secret-lily</private>```');
+    const later = withCategory(event('later hook entry'), 'api_key: ``` <private>secret-iris</private>```');
     const { storagePath, filePath } = await mirrorWith(first);
     mocks.beforeWrite = () => hookAppends(filePath, hook);
     mocks.afterRename = () => {

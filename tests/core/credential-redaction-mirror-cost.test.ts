@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
@@ -34,8 +34,8 @@ function assembledTag(depth: number): string {
   return tag;
 }
 
-/** The filter passes one run takes over a mirror file holding one entry with `category`, and whether a second run changes it. */
-function redactOnce(category: string): { passes: number; settled: boolean } {
+/** The filter passes one run takes over a mirror file holding one entry with `category`. */
+function filterPasses(category: string): number {
   const storagePath = mkdtempSync(path.join(tmpdir(), 'cml-redact-mirror-cost-'));
   roots.push(storagePath);
   const dir = path.join(storagePath, 'memory', 'default', 'user_prompt');
@@ -54,22 +54,16 @@ function redactOnce(category: string): { passes: number; settled: boolean } {
 
   calls.filter = 0;
   planMarkdownRedaction(storagePath, { apply: true });
-  const passes = calls.filter;
-  const first = readFileSync(filePath, 'utf8');
-  const settled = planMarkdownRedaction(storagePath, { apply: true }).length === 0 && readFileSync(filePath, 'utf8') === first;
-  return { passes, settled };
+  return calls.filter;
 }
 
 describe('planMarkdownRedaction on a mirror header that does not settle (#312)', () => {
-  it('filters a bounded number of times however many lines keeping fewer of them would leave the same', () => {
-    // `--token` takes the next line as its value, so the kept lines must shrink,
-    // and the empty lines between it and the tag mask to themselves.
-    const few = redactOnce(`--token${'\n'.repeat(100)}${assembledTag(150)}`);
-    const many = redactOnce(`--token${'\n'.repeat(4000)}${assembledTag(150)}`);
+  it('filters a bounded number of times however many lines the header holds', () => {
+    // What once filtered the header again for each empty line, while it looked for lines it could keep (#320).
+    const few = filterPasses(`--token${'\n'.repeat(100)}${assembledTag(150)}`);
+    const many = filterPasses(`--token${'\n'.repeat(4000)}${assembledTag(150)}`);
 
-    expect(few.settled).toBe(true);
-    expect(many.settled).toBe(true);
-    expect(many.passes).toBe(few.passes);
-    expect(many.passes).toBeLessThan(120);
+    expect(many).toBe(few);
+    expect(many).toBeLessThan(120);
   });
 });

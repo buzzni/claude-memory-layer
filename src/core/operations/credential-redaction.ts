@@ -638,10 +638,8 @@ function redactMirrorText(text: string): string {
   return out.join('\n');
 }
 
-/** The header keys formatMirrorEntry writes, kept on a masked line. */
+/** The header keys formatMirrorEntry writes. */
 const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
-/** How many masked header texts keeping fewer lines are tried before every line is masked. */
-const HEADER_MASK_TRIES = 4;
 
 /**
  * The lines outside content blocks, filtered until nothing changes, so that
@@ -649,58 +647,25 @@ const HEADER_MASK_TRIES = 4;
  * block, masking can change what the next pass matches. They are filtered as
  * a row's string value is, keeping the newline after a marker.
  *
- * The result must also parse as the text did, or the next run splits the
- * file differently: removing a tag can turn a line into `  content: |` with
- * indented lines after it, which the next run reads as a content block. Such
- * a result is not used; the text is masked line by line instead.
- *
- * That masking reaches every line from the first one the filter changed, so
- * it is used only on text shown to be the header lines of one entry. Other
- * text may run on into the entries after it: past an entry whose content
- * block is empty or damaged, or through a whole file whose line ends a tool
- * changed to CRLF or CR, where the split above sees no content header. When
- * its settled result cannot be used, it is filtered once, as before #312,
- * and the next run may change it again.
+ * The settled result is used only when it parses as the text did, or the
+ * next run splits the file differently: removing a tag can turn a line into
+ * `  content: |` with indented lines after it, which the next run reads as a
+ * content block. Nor can the text be masked line by line instead: it may run
+ * on into other entries, past an entry whose content block is empty or
+ * damaged, or through a whole file whose line ends a tool changed to CRLF or
+ * CR, where the split above sees no content header, and nothing in the text
+ * shows where its own entry ends. So text that does not settle, or settles
+ * into another structure, is filtered once, as before #312, and the next run
+ * may change it again. Either way nothing one pass masks is shown: the
+ * settled result is that pass's output, filtered further.
  */
 function redactMirrorHeaderText(text: string): string {
-  const settled = filterUntilSettled(text, redactValueText, (last) => ({ last }));
-  if (typeof settled === 'string' && keepsMirrorStructure(text, settled)) return settled;
-  if (!isOneEntryHeader(text)) return redactValueText(text);
-  return maskHeaderLines(text, typeof settled === 'string' ? settled : settled.last);
+  const settled = filterUntilSettled(text, redactValueText, () => undefined);
+  return settled !== undefined && keepsMirrorStructure(text, settled) ? settled : redactValueText(text);
 }
 
 /** The line ends a mirror file can hold once a tool rewrote it; the split above cuts only at `\n`. */
 const MIRROR_LINE_END = /\r\n|\r|\n/;
-
-/**
- * Lines like the structure formatMirrorEntry writes, in any case and with
- * any spacing: more than any parser reads as such, so that a damaged or
- * hand-edited entry still counts.
- */
-const LIKE_ENTRY_HEADER = /^\s*-?\s*ts\s*:/i;
-const LIKE_HEADER_FIELDS = [/^\s*id\s*:/i, /^\s*type\s*:/i, /^\s*session\s*:/i, /^\s*category\s*:/i];
-const LIKE_CONTENT_HEADER = /^\s*content\s*:/i;
-
-/**
- * Whether `text` is shown to be the header lines of one entry and nothing
- * else: `\n` line ends only, its first line that is not empty the one line
- * like an entry header, at most one line like each header field, and no
- * line like a content header. Text that is not may hold other entries: an
- * entry whose content block is empty or damaged runs on into the next one,
- * whatever its header looks like, and with other line ends the split above
- * sees no content header at all.
- */
-function isOneEntryHeader(text: string): boolean {
-  if (text.includes('\r')) return false;
-  const lines = text.split('\n');
-  const count = (like: RegExp) => lines.filter((line) => like.test(line)).length;
-  const first = lines.find((line) => line !== '');
-  return (
-    first !== undefined && LIKE_ENTRY_HEADER.test(first) && count(LIKE_ENTRY_HEADER) === 1
-    && LIKE_HEADER_FIELDS.every((like) => count(like) <= 1)
-    && count(LIKE_CONTENT_HEADER) === 0
-  );
-}
 
 /**
  * Whether `redacted` parses as `text` does in a mirror file, whatever its
@@ -722,38 +687,6 @@ function keepsMirrorStructure(text: string, redacted: string): boolean {
   };
   const indented = (value: string) => value.startsWith(MIRROR_CONTENT_INDENT);
   return structure(redacted) === structure(text) && (indented(text) || !indented(redacted));
-}
-
-/**
- * The header lines of one entry whose filtered result cannot be used,
- * because it still changes after the last pass or no longer parses as the
- * text did, masked line by line rather than whole, which would take the
- * `- ts:` and `id:` lines that mirrorEntries and mirrorEntryId rely on:
- * kept-file recovery looks an entry up by the id of its old text. The lines
- * before the first one `filtered` changed stay as they are; every other line
- * keeps only its header key, and an empty line stays empty. No masked line
- * is indented, so the text parses as before.
- *
- * A kept line can still change next to a masked one (`--token` at its end
- * takes the next line as its value), so lines are kept only as far as the
- * result stays as it is on the next run. Keeping one line fewer changes the
- * result only where that line masks to something else, so the others are
- * skipped, and after a few tries every line is masked: header keys and
- * markers alone always stay as they are.
- */
-function maskHeaderLines(text: string, filtered: string): string {
-  const lines = text.split('\n');
-  const after = filtered.split('\n');
-  const masked = lines.map((line) => (line === '' ? line : `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]`));
-  const keeping = (kept: number) => [...lines.slice(0, kept), ...masked.slice(kept)].join('\n');
-  const changed = lines.findIndex((line, i) => line !== after[i]);
-  let kept = changed === -1 ? lines.length : changed;
-  for (let tries = 0; tries < HEADER_MASK_TRIES && kept > 0; tries++) {
-    const candidate = keeping(kept);
-    if (redactValueText(candidate) === candidate) return candidate;
-    do kept--; while (kept > 0 && lines[kept] === masked[kept]);
-  }
-  return keeping(0);
 }
 
 /**
