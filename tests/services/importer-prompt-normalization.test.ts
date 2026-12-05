@@ -273,6 +273,61 @@ describe('importer prompt normalization', () => {
       .toEqual([storedBefore, 'Release [PRIVATE]\nPUBLIC_NEW']);
   });
 
+  // #311: one pass of the filter left what a second pass masks, here a
+  // private section a credential match made live by taking the code fence
+  // that hid it. Rows stored then hold that pass.
+  const FENCED_REQUEST = 'Deploy notes api_key: ``` <private>secret-orchid</private>``` done';
+  const STORED_ONE_PASS = 'Deploy notes [REDACTED] <private>secret-orchid</private>``` done';
+  const STORED_SETTLED = 'Deploy notes [REDACTED] [PRIVATE]\n``` done';
+
+  it.each(['claude', 'codex', 'hermes'] as const)('%s: a prompt is stored with what a second pass of the filter masks masked', async (source) => {
+    const service = realService();
+    const memorySessionId = source === 'hermes' ? 'hermes:settled' : 'settled';
+
+    await importPrompt(service, source, 'settled', `${WRAPPER}\n\n${FENCED_REQUEST}`);
+
+    expect((await sessionEvents(service, memorySessionId)).prompts.map((event) => event.content)).toEqual([STORED_SETTLED]);
+  });
+
+  it.each(['claude', 'codex', 'hermes'] as const)('%s: a prompt stored with one pass of the filter before #311 is not imported again', async (source) => {
+    const service = realService();
+    const memorySessionId = source === 'hermes' ? 'hermes:one-pass' : 'one-pass';
+    await service.storeUserPrompt(memorySessionId, STORED_ONE_PASS, { turnId: 'old-turn' });
+
+    await importPrompt(service, source, 'one-pass', `${WRAPPER}\n\n${FENCED_REQUEST}`);
+
+    expect((await sessionEvents(service, memorySessionId)).prompts.map((event) => event.content)).toEqual([STORED_ONE_PASS]);
+  });
+
+  it('Claude: a response stored with one pass of the filter before #311 is not imported again', async () => {
+    const service = realService();
+    const file = join(tempDir(), 'one-pass-response.jsonl');
+    writeJsonl(file, [
+      { type: 'user', timestamp: '2026-10-01T00:00:00.000Z', message: { role: 'user', content: REQUEST } },
+      { type: 'assistant', timestamp: '2026-10-01T00:00:01.000Z', message: { role: 'assistant', content: [{ type: 'text', text: `${LONG_REPLY('answer')} ${FENCED_REQUEST}` }] } }
+    ]);
+    await service.storeAgentResponse('one-pass-response', `${LONG_REPLY('answer')} ${STORED_ONE_PASS}`, { turnId: 'old-turn' });
+
+    await new SessionHistoryImporter(service).importSessionFile(file);
+
+    expect((await sessionEvents(service, 'one-pass-response')).responses.map((event) => event.content))
+      .toEqual([`${LONG_REPLY('answer')} ${STORED_ONE_PASS}`]);
+  });
+
+  it('Claude: a response is stored with what a second pass of the filter masks masked', async () => {
+    const service = realService();
+    const file = join(tempDir(), 'settled-response.jsonl');
+    writeJsonl(file, [
+      { type: 'user', timestamp: '2026-10-01T00:00:00.000Z', message: { role: 'user', content: REQUEST } },
+      { type: 'assistant', timestamp: '2026-10-01T00:00:01.000Z', message: { role: 'assistant', content: [{ type: 'text', text: `${LONG_REPLY('answer')} ${FENCED_REQUEST}` }] } }
+    ]);
+
+    await new SessionHistoryImporter(service).importSessionFile(file);
+
+    expect((await sessionEvents(service, 'settled-response')).responses.map((event) => event.content))
+      .toEqual([`${LONG_REPLY('answer')} ${STORED_SETTLED}`]);
+  });
+
   it('Claude: a banner-wrapped notification in an explicit subagent transcript opens a task_notification turn', async () => {
     const service = realService();
     const file = join(tempDir(), 'agent-banner.jsonl');

@@ -17,6 +17,7 @@ import { mergeAgentResponseBlocks, truncateAgentResponse } from './turn-bufferin
 import {
   planPromptStorage,
   promptClassifierMetadata,
+  redactPromptAsStoredBeforeSettling,
   redactPromptAsStoredBeforeUnclosedMasking,
   redactPromptForStorage
 } from '../core/prompt-normalizer.js';
@@ -443,11 +444,13 @@ export class SessionHistoryImporter {
       const truncated = truncateAgentResponse(redactPromptForStorage(merged));
 
       // Earlier imports stored the merged response without the privacy
-      // filter, or before #269 with the text after an unclosed tag kept; a
-      // re-import must not add the filtered copy beside it. A force re-import
-      // deletes that row first (unless a lesson cites it), so it replaces it.
-      // A form that hides text the filtered copy shows proves nothing.
-      const earlierForms = [truncateAgentResponse(merged), truncateAgentResponse(redactPromptAsStoredBeforeUnclosedMasking(merged))];
+      // filter, before #311 with one pass of it, or before #269 with the text
+      // after an unclosed tag kept; a re-import must not add the filtered copy
+      // beside it. A force re-import deletes that row first (unless a lesson
+      // cites it), so it replaces it. A form that hides text the filtered copy
+      // shows proves nothing.
+      const earlierForms = [merged, redactPromptAsStoredBeforeSettling(merged), redactPromptAsStoredBeforeUnclosedMasking(merged)]
+        .map((form) => truncateAgentResponse(form));
       if (earlierForms.some((form) => form !== truncated && storedResponses.has(form) && showsAllTextOf(form, truncated))) {
         result.skippedDuplicates++;
         lineCount++;

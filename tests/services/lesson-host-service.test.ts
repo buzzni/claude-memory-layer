@@ -117,6 +117,17 @@ describe('authenticated lesson host service', () => {
     expect(result).toMatchObject({ outcome: 'persisted', evidenceKey: 'turn-end-1' });
     expect(events.some((event) => event.id === result.eventId && event.content.includes('bounded turn'))).toBe(true);
   });
+  it('masks in normal-end evidence what a second pass of the filter masks (#311)', async () => {
+    const { store, service, cleanup } = fixture();
+    await store.initialize();
+    // Masking the token gives the credential URL glued to it the word boundary its rule needs.
+    const content = `Connected with ghp_${'a1'.repeat(18)}postgres://admin:pw-orchid@db.internal/app as planned.`;
+    const result = await service.appendNormalEndEvidence({ version: 1, requestId: 'normal-end-settle', binding: 'reviewer', generation: 3, evidenceKey: 'turn-end-settle', sessionId: 'session-a', content });
+    const events = store.getDatabase().prepare('SELECT id, content FROM events WHERE session_id=?').all('session-a') as Array<{ id: string; content: string }>;
+    await cleanup();
+    expect(result).toMatchObject({ outcome: 'persisted', redacted: true });
+    expect(events.find((event) => event.id === result.eventId)?.content).toBe('Connected with [REDACTED] as planned.');
+  });
   it('rejects forged request identity and unsupported contract versions', async () => {
     const { store, service, cleanup } = fixture();
     await store.initialize();

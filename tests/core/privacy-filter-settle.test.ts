@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyPrivacyFilter, applyPrivacyFilterUntilSettled } from '../../src/core/privacy/index.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, maskSensitiveInput } from '../../src/core/privacy/index.js';
 import type { Config } from '../../src/core/types.js';
 
 /**
@@ -82,6 +82,12 @@ describe('applyPrivacyFilterUntilSettled (#311)', () => {
 
     expect(applyPrivacyFilterUntilSettled(text(98), privacy, keepUnclosed).content).toBe('PUBLIC head [PRIVATE]\nPUBLIC tail');
     expect(applyPrivacyFilterUntilSettled(text(99), privacy, keepUnclosed).content).toBe('[PRIVATE]\n');
+  });
+
+  it('settles tool input string values, keeping the lines around a marker', () => {
+    const masked = maskSensitiveInput({ command: TOKEN_THEN_URL, note: `${FENCE_THEN_TAGS}\nnext line` }, privacy);
+
+    expect(masked).toEqual({ command: 'see [REDACTED][REDACTED]', note: '[REDACTED] [PRIVATE]```\nnext line' });
   });
 });
 

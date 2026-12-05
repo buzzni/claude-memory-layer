@@ -84,9 +84,10 @@ async function storedObservation(): Promise<StoredObservation> {
 
 /**
  * The stored observation's other copies, read after storedObservation: its
- * full-text index entry and the Markdown mirror the store appends to.
+ * full-text index entry and the Markdown mirror the store appends to, once the
+ * mirror holds `marker`.
  */
-async function indexAndMirrorCopies(): Promise<string> {
+async function indexAndMirrorCopies(marker = '[PRIVATE: unclosed]'): Promise<string> {
   const storagePath = join(home, '.claude-code', 'memory');
   const db = new Database(join(storagePath, 'events.sqlite'), { readonly: true });
   let fts: string[];
@@ -104,7 +105,7 @@ async function indexAndMirrorCopies(): Promise<string> {
       : [];
     expect(files).toHaveLength(1);
     const text = readFileSync(join(mirrorRoot, files[0]), 'utf8');
-    expect(text).toContain('[PRIVATE: unclosed]');
+    expect(text).toContain(marker);
     return text;
   }, { timeout: 10_000 });
   return [...fts, mirror].join('\n');
@@ -312,5 +313,40 @@ describe('PostToolUseFailure privacy filtering', () => {
       expect(text).toContain('[PRIVATE]');
       expect(text).toContain(`${unit}s truncated`);
     }
+  });
+});
+
+// #311: masking one part can uncover another, and one pass stored it. Masking
+// the token gives the credential URL glued to it the word boundary its rule
+// needs; a credential match that takes the code fence makes the private
+// section the fence hid live.
+const TOKEN_THEN_URL = `connect ${GITHUB_TOKEN}postgres://admin:pw-orchid@db.internal/app`;
+const FENCE_THEN_TAGS = 'use api_key: ``` <private>secret-orchid</private>``` here';
+
+describe('what a second pass of the filter masks in a stored tool call', () => {
+  // The output holds stderr too, so each case is in only one of them: two
+  // fenced cases in one text leave fences that pair up around the second.
+  it.each([
+    ['PostToolUse', () => runPostToolUse({
+      tool_name: 'Bash',
+      tool_input: { command: TOKEN_THEN_URL, description: FENCE_THEN_TAGS },
+      tool_response: { stdout: FENCE_THEN_TAGS, stderr: TOKEN_THEN_URL }
+    }), 'connect [REDACTED] '],
+    ['PostToolUseFailure', () => runPostToolUseFailure({
+      tool_name: 'Bash',
+      tool_input: { command: TOKEN_THEN_URL, description: FENCE_THEN_TAGS },
+      error: `${TOKEN_THEN_URL}\n${FENCE_THEN_TAGS}`
+    }), 'connect [REDACTED] use [REDACTED] [PRIVATE]\n``` here']
+  ])('keeps it out of the input, output, error, index and mirror (%s)', async (_hook, run, errorMessage) => {
+    const stored = await run();
+    const copies = await indexAndMirrorCopies('[PRIVATE]');
+
+    for (const copy of [JSON.stringify(stored), copies]) {
+      expect(copy).not.toContain('pw-orchid');
+      expect(copy).not.toContain('secret-orchid');
+    }
+    // Tool input keeps the markers as they are, so the lines around them stay.
+    expect(stored.toolInput).toEqual({ command: 'connect [REDACTED][REDACTED]', description: 'use [REDACTED] [PRIVATE]``` here' });
+    expect(stored.errorMessage).toBe(errorMessage);
   });
 });

@@ -419,11 +419,11 @@ export function applyPrivacyFilterUntilSettled(
  * Mask sensitive data in tool input (recursively)
  *
  * With a privacy config, every string value goes through the full
- * `applyPrivacyFilter` (`<private>` tags included) instead of the credential
- * patterns alone, so stored tool input is masked the way tool output is. The
- * markers are not collapsed: tool input is often code (an Edit's
- * `new_string`), and merging a marker with the newline after it would pull
- * the next line of code onto a redacted comment.
+ * `applyPrivacyFilterUntilSettled` (`<private>` tags included) instead of the
+ * credential patterns alone, so stored tool input is masked the way tool
+ * output is. The markers are not collapsed: tool input is often code (an
+ * Edit's `new_string`), and merging a marker with the newline after it would
+ * pull the next line of code onto a redacted comment.
  */
 export function maskSensitiveInput(
   input: Record<string, unknown>,
@@ -432,7 +432,7 @@ export function maskSensitiveInput(
   const result: Record<string, unknown> = {};
   const maskString = (value: string): string =>
     privacyConfig
-      ? applyPrivacyFilter(value, privacyConfig, { collapseMarkers: false }).content
+      ? applyPrivacyFilterUntilSettled(value, privacyConfig, { collapseMarkers: false }).content
       : maskSensitiveString(value);
 
   for (const [key, value] of Object.entries(input)) {
