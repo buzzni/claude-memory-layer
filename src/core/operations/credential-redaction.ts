@@ -656,10 +656,11 @@ const HEADER_MASK_TRIES = 4;
  *
  * That masking reaches every line from the first one the filter changed, so
  * it is used only on text shown to be the header lines of one entry. Other
- * text may run on into the entries after it: in a file whose line ends a
- * tool changed to CRLF or CR, the split above sees no content header, and
- * the text holds the whole file. When its settled result cannot be used, it
- * is filtered once, as before #312, and the next run may change it again.
+ * text may run on into the entries after it: past an entry whose content
+ * block is empty or damaged, or through a whole file whose line ends a tool
+ * changed to CRLF or CR, where the split above sees no content header. When
+ * its settled result cannot be used, it is filtered once, as before #312,
+ * and the next run may change it again.
  */
 function redactMirrorHeaderText(text: string): string {
   const settled = filterUntilSettled(text, redactValueText, (last) => ({ last }));
@@ -672,19 +673,33 @@ function redactMirrorHeaderText(text: string): string {
 const MIRROR_LINE_END = /\r\n|\r|\n/;
 
 /**
+ * Lines like the structure formatMirrorEntry writes, in any case and with
+ * any spacing: more than any parser reads as such, so that a damaged or
+ * hand-edited entry still counts.
+ */
+const LIKE_ENTRY_HEADER = /^\s*-?\s*ts\s*:/i;
+const LIKE_HEADER_FIELDS = [/^\s*id\s*:/i, /^\s*type\s*:/i, /^\s*session\s*:/i, /^\s*category\s*:/i];
+const LIKE_CONTENT_HEADER = /^\s*content\s*:/i;
+
+/**
  * Whether `text` is shown to be the header lines of one entry and nothing
- * else: `\n` line ends only, and a line like an entry header (`- ts:`) only
- * as the first one that is not empty. Every entry starts with such a line,
- * where mirrorEntries cuts, and with `\n` line ends the split above starts
- * this text right after a content block, so an id or content header line
- * with no entry header before it is part of this entry's header. Text that
- * is not shown to be one entry's may hold other entries.
+ * else: `\n` line ends only, its first line that is not empty the one line
+ * like an entry header, at most one line like each header field, and no
+ * line like a content header. Text that is not may hold other entries: an
+ * entry whose content block is empty or damaged runs on into the next one,
+ * whatever its header looks like, and with other line ends the split above
+ * sees no content header at all.
  */
 function isOneEntryHeader(text: string): boolean {
   if (text.includes('\r')) return false;
   const lines = text.split('\n');
-  const first = lines.findIndex((line) => line !== '');
-  return lines.every((line, i) => !/^\s*- ts:/.test(line) || i === first);
+  const count = (like: RegExp) => lines.filter((line) => like.test(line)).length;
+  const first = lines.find((line) => line !== '');
+  return (
+    first !== undefined && LIKE_ENTRY_HEADER.test(first) && count(LIKE_ENTRY_HEADER) === 1
+    && LIKE_HEADER_FIELDS.every((like) => count(like) <= 1)
+    && count(LIKE_CONTENT_HEADER) === 0
+  );
 }
 
 /**

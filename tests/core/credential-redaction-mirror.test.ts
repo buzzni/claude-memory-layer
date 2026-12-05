@@ -219,17 +219,18 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     expect(mirrorOf(storagePath)).toBe(first);
   });
 
-  it('masks a header line whose filtering indents it after a content block, which the next run would add to that block', () => {
-    // The category holds a content block of its own, so the line after it starts the next header text.
+  it('filters header text with no entry header of its own once when its result cannot be used, leaving the entry after it alone', () => {
+    // The category holds a content block of its own, so the line after it starts the next header text,
+    // which could as well be an entry whose header was damaged: it is filtered as one pass does.
     const events = [withCategory('x\n  content: |\n    forged\n<private></private>    joined'), event('second entry')];
     const storagePath = writeMirror(events);
 
     planMarkdownRedaction(storagePath, { apply: true });
-    const first = mirrorOf(storagePath);
 
-    expect(first).toContain('\n    forged\n[PRIVATE]\n  content: |\n');
-    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
-    expect(mirrorOf(storagePath)).toBe(first);
+    const onePass = applyPrivacyFilter('<private></private>    joined', REDACTION_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content;
+    expect(mirrorOf(storagePath)).toBe(
+      formatMirrorEntry(events[0]).replace('<private></private>    joined', onePass) + formatMirrorEntry(events[1])
+    );
   });
 
   it('leaves the entries after a header alone in a file with CRLF line ends, whose content headers the split does not see', () => {
@@ -260,6 +261,30 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     const [header, content] = formatMirrorEntry(first).split('\n  content: |\n');
     const onePass = applyPrivacyFilter(header, REDACTION_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content;
     expect(mirrorOf(storagePath)).toBe(`${onePass}\n  content: |\n${content}${formatMirrorEntry(second)}`);
+  });
+
+  it.each([
+    ['- TS: '],
+    ['- Ts: '],
+    ['-  ts: '],
+    ['-\tts: '],
+    ['- ts : '],
+    ['']
+  ])('leaves the next entry alone when an empty content block joins its header, starting %j, to the header before it', (start) => {
+    // A content header with no indented line after it is no block, so both headers are one text.
+    const first = { ...withCategory('hidden</private>'), sessionId: '<private>' } as MemoryEvent;
+    const second = { ...withCategory('clean', 'SENTINEL-second'), id: 'second' } as MemoryEvent;
+    const storagePath = writeMirror([]);
+    const filePath = path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md');
+    const emptied = formatMirrorEntry(first).replace('\n  content: |\n    entry\n', '\n  content: |\n');
+    const restarted = formatMirrorEntry(second).replace(/- ts: [^\n]*\n/, (line) => (start ? line.replace('- ts: ', start) : ''));
+    writeFileSync(filePath, emptied + restarted, 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const redacted = mirrorOf(storagePath);
+    expect(redacted).toContain('\n  id: second\n  type: user_prompt\n  session: s1\n  category: clean\n  content: |\n    SENTINEL-second\n');
+    if (start) expect(redacted).toContain(`\n${start}`);
   });
 
   it.each([
@@ -310,8 +335,8 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
       () => '<private>', () => '</private>', () => '<private>', () => '</private>',
       () => '`', () => '```', () => '`code`',
       () => 'password=', () => 'api_key: ', () => 'token=', () => '--token ', () => 'secret: ', () => 'Bearer abcdefghijklmnopqrstuvwxyz0123',
-      // No `- ts:` line: one could start another entry, and such a header is filtered once (see below).
-      () => '[PRIVATE]', () => '[REDACTED]', () => '[PRIVATE: unclosed]', () => '  id: '
+      // No line like entry structure (`- ts:`, `id:`, ...): a header holding one may hold another entry, and is filtered once (see below).
+      () => '[PRIVATE]', () => '[REDACTED]', () => '[PRIVATE: unclosed]'
     ];
     const randomText = (max: number) => Array.from({ length: Math.floor(random() * max) }, () => pick(fragments)()).join('');
     const events = Array.from({ length: 2000 }, () =>
@@ -335,7 +360,9 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     expect([...first].filter((char) => char >= '\u4e00' && char <= '\u9fff' && !onePass.includes(char))).toEqual([]);
   });
 
-  it('leaves the file as it is on a second run over random headers holding the lines the mirror parsing reads as structure', () => {
+  it('keeps every entry id over random headers holding lines like the structure the mirror parsing reads', () => {
+    // Such headers may hold other entries, so they are filtered once when their result cannot be used,
+    // and a second run may change them again: what holds is that no entry is lost.
     const fragments: Array<() => string> = [
       () => 'word', () => ' ', () => '\n', () => '\n', () => '    ', () => '  content: |', () => '  content: |\n    ',
       () => '  id: ', () => '  session: ', () => '  category: ',
@@ -352,10 +379,7 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
       [...text.matchAll(/(?<=\n)- ts: .*\n {2}id: (e\d+)$/gm)].map((match) => match[1]);
 
     planMarkdownRedaction(storagePath, { apply: true });
-    const first = mirrorOf(storagePath);
 
-    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
-    expect(mirrorOf(storagePath)).toBe(first);
-    expect(eventIds(first)).toEqual(events.map((e) => e.id));
+    expect(eventIds(mirrorOf(storagePath))).toEqual(events.map((e) => e.id));
   });
 });
