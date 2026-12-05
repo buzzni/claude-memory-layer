@@ -249,6 +249,40 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     expect(mirrorOf(storagePath)).toBe(redacted);
   });
 
+  it('filters a header holding a line like an entry header once when its result cannot be used, leaving the entries after it as one pass does', () => {
+    // A `- ts:` line could start another entry: masking from the changed line on could reach it.
+    const first = withCategory(`${assembledTag(150)}\n\n- ts: forged\n  id: forged`);
+    const second = { ...event('SENTINEL-second'), id: 'second' } as MemoryEvent;
+    const storagePath = writeMirror([first, second]);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const [header, content] = formatMirrorEntry(first).split('\n  content: |\n');
+    const onePass = applyPrivacyFilter(header, REDACTION_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content;
+    expect(mirrorOf(storagePath)).toBe(`${onePass}\n  content: |\n${content}${formatMirrorEntry(second)}`);
+  });
+
+  it.each([
+    ['with', false],
+    ['without', true]
+  ])('leaves the next entry alone in a file with CR line ends only, %s a final line end, whose header does not settle', (_, dropFinalLineEnd) => {
+    const first = withCategory(assembledTag(150), 'SENTINEL-first');
+    const second = { ...withCategory('clean', 'SENTINEL-second'), id: 'second' } as MemoryEvent;
+    const crOnly = (e: MemoryEvent) => formatMirrorEntry(e).replace(/\n/g, '\r');
+    const storagePath = writeMirror([]);
+    const filePath = path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md');
+    const original = crOnly(first) + crOnly(second);
+    writeFileSync(filePath, dropFinalLineEnd ? original.slice(0, -1) : original, 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    // The split sees one line, so the file is filtered once, as before #312, and the next entry stays.
+    const redacted = mirrorOf(storagePath);
+    expect(redacted).toContain('\r  id: second\r');
+    expect(redacted).toContain('\r    SENTINEL-second');
+    expect(redacted).toContain('\r    SENTINEL-first\r');
+  });
+
   it('adds an entry whose header did not settle only once when a re-run recovers an old file, finding it by its id', () => {
     const category = `x ${assembledTag(150)} hidden`;
     const [a, b] = [withCategory(category), withCategory(category)];
@@ -276,7 +310,8 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
       () => '<private>', () => '</private>', () => '<private>', () => '</private>',
       () => '`', () => '```', () => '`code`',
       () => 'password=', () => 'api_key: ', () => 'token=', () => '--token ', () => 'secret: ', () => 'Bearer abcdefghijklmnopqrstuvwxyz0123',
-      () => '[PRIVATE]', () => '[REDACTED]', () => '[PRIVATE: unclosed]', () => '  id: ', () => '- ts: '
+      // No `- ts:` line: one could start another entry, and such a header is filtered once (see below).
+      () => '[PRIVATE]', () => '[REDACTED]', () => '[PRIVATE: unclosed]', () => '  id: '
     ];
     const randomText = (max: number) => Array.from({ length: Math.floor(random() * max) }, () => pick(fragments)()).join('');
     const events = Array.from({ length: 2000 }, () =>
@@ -303,7 +338,7 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
   it('leaves the file as it is on a second run over random headers holding the lines the mirror parsing reads as structure', () => {
     const fragments: Array<() => string> = [
       () => 'word', () => ' ', () => '\n', () => '\n', () => '    ', () => '  content: |', () => '  content: |\n    ',
-      () => '- ts: ', () => '  id: ', () => '  session: ', () => '  category: ',
+      () => '  id: ', () => '  session: ', () => '  category: ',
       () => '<private></private>', () => '<pri<private></private>vate>', () => '<private>', () => '</private>',
       () => assembledTag(1 + Math.floor(random() * 14)), () => (random() < 0.1 ? assembledTag(100 + Math.floor(random() * 20)) : '`'),
       () => '```', () => '--token ', () => 'token=', () => 'api_key: ', () => '[PRIVATE]', () => '[REDACTED]'
