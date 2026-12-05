@@ -46,7 +46,8 @@ const HEADER_ESCAPES: Record<string, string> = { '\\': '\\\\', '\r': '\\r', '\n'
 /**
  * A header value kept on its own line. A line break in it would write lines
  * that redact-credentials reads as entry structure: a `- ts:` header with an
- * id of its own, or a `content: |` block (#318).
+ * id of its own, or a `content: |` block (#318). Imported events bring their
+ * id and type as they are too.
  */
 function escapeHeaderValue(value: string): string {
   return value.replace(/[\\\r\n]/g, (c) => HEADER_ESCAPES[c]);
@@ -60,8 +61,8 @@ export function formatMirrorEntry(event: MemoryEvent): string {
   return [
     '',
     `- ts: ${event.timestamp.toISOString()}`,
-    `  id: ${event.id}`,
-    `  type: ${event.eventType}`,
+    `  id: ${escapeHeaderValue(String(event.id))}`,
+    `  type: ${escapeHeaderValue(String(event.eventType))}`,
     `  session: ${escapeHeaderValue(String(event.sessionId))}`,
     `  category: ${escapeHeaderValue(category)}`,
     '  content: |',

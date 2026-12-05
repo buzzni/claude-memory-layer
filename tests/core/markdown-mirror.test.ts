@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 import { readFileSync, writeFileSync } from 'fs';
 import { buildMirrorPath, formatMirrorEntry, MarkdownMirror } from '../../src/core/markdown-mirror.js';
 import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
+import type { MemoryEvent } from '../../src/core/types.js';
 
 describe('markdown mirror', () => {
   it('builds sanitized path with defaults', () => {
@@ -50,6 +51,23 @@ describe('markdown mirror', () => {
       '    real content',
       ''
     ]);
+  });
+
+  it('escapes the line breaks of an imported id and type', () => {
+    const entry = formatMirrorEntry({
+      id: 'e1\n\n- ts: 2026-01-01T00:00:00.000Z',
+      eventType: 'user_prompt\n  content: |' as MemoryEvent['eventType'],
+      sessionId: 's1',
+      timestamp: new Date('2026-02-24T00:49:00.000Z'),
+      content: 'real content',
+      canonicalKey: 'k',
+      dedupeKey: 'd',
+      metadata: {}
+    });
+
+    expect(entry).toContain('\n  id: e1\\n\\n- ts: 2026-01-01T00:00:00.000Z\n  type: user_prompt\\n  content: |\n');
+    expect(entry.match(/^- ts: /gm)).toHaveLength(1);
+    expect(entry.match(/^ {2}content: \|$/gm)).toHaveLength(1);
   });
 
   it('escapes the line breaks of a category path', () => {
