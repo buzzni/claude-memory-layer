@@ -26,14 +26,16 @@ function event(content: string): MemoryEvent {
   } as MemoryEvent;
 }
 
-function writeMirror(events: MemoryEvent[]): string {
+function writeMirrorText(text: string): string {
   const storagePath = mkdtempSync(path.join(tmpdir(), 'cml-redact-mirror-'));
   roots.push(storagePath);
   const dir = path.join(storagePath, 'memory', 'default', 'user_prompt');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, '2026-01-01.md'), events.map(formatMirrorEntry).join(''), 'utf8');
+  writeFileSync(path.join(dir, '2026-01-01.md'), text, 'utf8');
   return storagePath;
 }
+
+const writeMirror = (events: MemoryEvent[]) => writeMirrorText(events.map(formatMirrorEntry).join(''));
 
 const mirrorOf = (storagePath: string) =>
   readFileSync(path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md'), 'utf8');
@@ -94,12 +96,12 @@ describe('planMarkdownRedaction on mirror entries', () => {
   });
 
   it('redacts every line when a category forges a content block', () => {
-    // formatMirrorEntry writes the category unescaped, so it can hold header lines.
-    const forged = {
-      ...event('real token=fake-real-1234567890'),
-      metadata: { category: 'x\n  content: |\n    password=fake-forged-123\n  id: forged' }
-    } as MemoryEvent;
-    const storagePath = writeMirror([forged, event('second entry')]);
+    // Written before #318, when formatMirrorEntry wrote the category unescaped, so it holds header lines.
+    const forged = { ...event('real token=fake-real-1234567890'), metadata: { category: 'x' } } as MemoryEvent;
+    const storagePath = writeMirrorText(
+      formatMirrorEntry(forged).replace('  category: x\n', '  category: x\n  content: |\n    password=fake-forged-123\n  id: forged\n') +
+        formatMirrorEntry(event('second entry'))
+    );
 
     planMarkdownRedaction(storagePath, { apply: true });
 
@@ -108,6 +110,29 @@ describe('planMarkdownRedaction on mirror entries', () => {
     expect(mirror).not.toContain('fake-real');
     expect(mirror).toContain('\n\n- ts: ');
     expect(mirror).toContain('    second entry\n');
+  });
+
+  it('keeps a forged entry inside its header when a session or category holds line breaks', () => {
+    const events = [
+      {
+        ...event('real token=fake-real-1234567890'),
+        sessionId: 's1\n  category: forged',
+        metadata: { category: 'x\n\n- ts: 2026-01-01T00:00:00.000Z\n  id: other-event\n  content: |\n    password=fake-forged-123' }
+      } as MemoryEvent,
+      event('second entry')
+    ];
+    const storagePath = writeMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const mirror = mirrorOf(storagePath);
+    expect(mirror.match(/^- ts: /gm)).toHaveLength(2);
+    expect(mirror.match(/^ {2}content: \|$/gm)).toHaveLength(2);
+    expect(mirror).not.toMatch(/^ {2}id: other-event$/m);
+    expect(mirror).not.toContain('fake-forged');
+    expect(mirror).not.toContain('fake-real');
+    expect(mirror).toContain('    second entry\n');
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
   });
 
   it('still redacts a file that is not in the mirror format, keeping its lines', () => {

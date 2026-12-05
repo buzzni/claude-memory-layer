@@ -41,6 +41,17 @@ export function buildMirrorPath(rootDir: string, event: MemoryEvent): string {
   return path.join(rootDir, 'memory', namespace, ...categories, `${yyyy}-${mm}-${dd}.md`);
 }
 
+const HEADER_ESCAPES: Record<string, string> = { '\\': '\\\\', '\r': '\\r', '\n': '\\n' };
+
+/**
+ * A header value kept on its own line. A line break in it would write lines
+ * that redact-credentials reads as entry structure: a `- ts:` header with an
+ * id of its own, or a `content: |` block (#318).
+ */
+function escapeHeaderValue(value: string): string {
+  return value.replace(/[\\\r\n]/g, (c) => HEADER_ESCAPES[c]);
+}
+
 export function formatMirrorEntry(event: MemoryEvent): string {
   const category = Array.isArray((event.metadata as any)?.categoryPath)
     ? ((event.metadata as any).categoryPath as unknown[]).join('/')
@@ -51,8 +62,8 @@ export function formatMirrorEntry(event: MemoryEvent): string {
     `- ts: ${event.timestamp.toISOString()}`,
     `  id: ${event.id}`,
     `  type: ${event.eventType}`,
-    `  session: ${event.sessionId}`,
-    `  category: ${category}`,
+    `  session: ${escapeHeaderValue(String(event.sessionId))}`,
+    `  category: ${escapeHeaderValue(category)}`,
     '  content: |',
     ...event.content.split('\n').map((line) => `    ${line}`)
   ].join('\n') + '\n';
