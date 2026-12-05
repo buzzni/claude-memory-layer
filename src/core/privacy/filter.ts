@@ -184,6 +184,10 @@ function applyRule(state: Redacted, { pattern, keep }: Rule, stopsAt?: (start: n
     const length = keep(match);
     if (length === undefined) continue;
     const end = match.index! + length;
+    // A match kept whole hides nothing: a CLI option whose value is only a
+    // [REDACTED] marker would get a second one (#315). Before [PRIVATE] the
+    // marker is still put in, the form rows were stored in.
+    if (end === match.index! + match[0].length && state.text.startsWith(INSERTED, end)) continue;
     text += state.text.slice(cursor, end) + INSERTED;
     kept.push([cursor, end]);
     cursor = match.index! + match[0].length;
