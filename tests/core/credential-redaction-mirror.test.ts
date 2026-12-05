@@ -232,6 +232,23 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     expect(mirrorOf(storagePath)).toBe(first);
   });
 
+  it('leaves the entries after a header alone in a file with CRLF line ends, whose content headers the split does not see', () => {
+    const first = { ...withCategory('hidden</private>', 'SENTINEL-first'), sessionId: '<private>' } as MemoryEvent;
+    const second = { ...event('SENTINEL-second'), id: 'second' } as MemoryEvent;
+    const storagePath = writeMirror([first, second]);
+    const filePath = path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md');
+    writeFileSync(filePath, mirrorOf(storagePath).replace(/\n/g, '\r\n'), 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+    const redacted = mirrorOf(storagePath);
+
+    // As one pass of the filter leaves it: the private section goes, the next entry stays.
+    expect(redacted).toBe(formatMirrorEntry(first).replace(/\n {2}session: [^\n]*\n {2}category: [^\n]*/, '\n  session: [PRIVATE]').replace(/\n/g, '\r\n')
+      + formatMirrorEntry(second).replace(/\n/g, '\r\n'));
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+    expect(mirrorOf(storagePath)).toBe(redacted);
+  });
+
   it('adds an entry whose header did not settle only once when a re-run recovers an old file, finding it by its id', () => {
     const category = `x ${assembledTag(150)} hidden`;
     const [a, b] = [withCategory(category), withCategory(category)];

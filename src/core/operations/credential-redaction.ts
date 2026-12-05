@@ -135,11 +135,11 @@ const MASKED_TEXT = '[PRIVATE]\n';
  * `filter` applied until its output stops changing. Text still changing on
  * the last pass is replaced by what `unsettled` makes of that pass's output.
  */
-function filterUntilSettled(
+function filterUntilSettled<T>(
   text: string,
   filter: (text: string) => string,
-  unsettled: (last: string) => string
-): string {
+  unsettled: (last: string) => T
+): string | T {
   let current = text;
   for (let pass = 0; pass < TEXT_PASSES; pass++) {
     const next = filter(current);
@@ -653,17 +653,35 @@ const HEADER_MASK_TRIES = 4;
  * file differently: removing a tag can turn a line into `  content: |` with
  * indented lines after it, which the next run reads as a content block. Such
  * a result is not used; the text is masked line by line instead.
+ *
+ * That masking reaches every line from the first one the filter changed, so
+ * it is only for text holding no content block. In a file with CRLF line
+ * ends the split above sees no `  content: |` line, and the text runs on
+ * through the entries after it. The masking must not reach them, so when the
+ * settled result cannot be used, such text is filtered once, as before #312,
+ * and the next run may change it again.
  */
 function redactMirrorHeaderText(text: string): string {
-  const redacted = filterUntilSettled(text, redactValueText, (last) => maskHeaderLines(text, last));
-  return keepsMirrorStructure(text, redacted) ? redacted : maskHeaderLines(text, redacted);
+  const settled = filterUntilSettled(text, redactValueText, (last) => ({ last }));
+  if (typeof settled === 'string' && keepsMirrorStructure(text, settled)) return settled;
+  if (holdsContentBlock(text)) return redactValueText(text);
+  return maskHeaderLines(text, typeof settled === 'string' ? settled : settled.last);
 }
+
+/** A line without the `\r` a CRLF line end leaves on it once the text is split at `\n`. */
+const lineBody = (line: string) => (line.endsWith('\r') ? line.slice(0, -1) : line);
+
+/** Whether line `i` is a content header with indented lines after it, whatever its line end. */
+const startsContentBlock = (lines: string[], i: number) =>
+  lineBody(lines[i]) === MIRROR_CONTENT_HEADER && (lines[i + 1]?.startsWith(MIRROR_CONTENT_INDENT) ?? false);
+
+const holdsContentBlock = (text: string) => text.split('\n').some((_, i, lines) => startsContentBlock(lines, i));
 
 /**
  * Whether `redacted` parses as `text` does in a mirror file: the same header
- * keys and content headers in the same order, no content header the next run
- * would read as starting a block, and no first line it would add to the
- * content block before it.
+ * keys and content headers in the same order, whatever their line ends, no
+ * content header the next run would read as starting a block, and no first
+ * line it would add to the content block before it.
  */
 function keepsMirrorStructure(text: string, redacted: string): boolean {
   if (redacted === text) return true;
@@ -671,7 +689,7 @@ function keepsMirrorStructure(text: string, redacted: string): boolean {
     const lines = value.split('\n');
     return lines
       .map((line, i) => {
-        if (line === MIRROR_CONTENT_HEADER) return lines[i + 1]?.startsWith(MIRROR_CONTENT_INDENT) ? `${line} block` : line;
+        if (lineBody(line) === MIRROR_CONTENT_HEADER) return startsContentBlock(lines, i) ? 'block' : 'header';
         return MIRROR_HEADER_KEY.exec(line)?.[0];
       })
       .filter((kind) => kind !== undefined)
@@ -688,8 +706,8 @@ function keepsMirrorStructure(text: string, redacted: string): boolean {
  * mirrorEntries and mirrorEntryId rely on: kept-file recovery looks an entry
  * up by the id of its old text. The lines before the first one `filtered`
  * changed stay as they are, and so does a content header; every other line
- * keeps only its header key, and an empty line stays empty. No masked line
- * is indented, so the text parses as before.
+ * keeps only its header key and its line end, and an empty line stays empty.
+ * No masked line is indented, so the text parses as before.
  *
  * A kept line can still change next to a masked one (`--token` at its end
  * takes the next line as its value), so lines are kept only as far as the
@@ -701,8 +719,11 @@ function keepsMirrorStructure(text: string, redacted: string): boolean {
 function maskHeaderLines(text: string, filtered: string): string {
   const lines = text.split('\n');
   const after = filtered.split('\n');
-  const masked = lines.map((line) =>
-    line === '' || line === MIRROR_CONTENT_HEADER ? line : `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]`);
+  const masked = lines.map((line) => {
+    const body = lineBody(line);
+    if (body === '' || body === MIRROR_CONTENT_HEADER) return line;
+    return `${MIRROR_HEADER_KEY.exec(line)?.[0] ?? ''}[PRIVATE]${line.slice(body.length)}`;
+  });
   const keeping = (kept: number) => [...lines.slice(0, kept), ...masked.slice(kept)].join('\n');
   const changed = lines.findIndex((line, i) => line !== after[i]);
   let kept = changed === -1 ? lines.length : changed;
