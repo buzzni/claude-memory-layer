@@ -165,26 +165,149 @@ function redactValueText(value: string): string {
  * string hid: a tag opened in one value and closed in another, a code span
  * across values hiding a closing tag, or a credential match running on past
  * an escape such as `\n`. So the row is first filtered as one string, as
- * before, but with a value ending at an escape right after a marker, as it
- * ends at the newline when the value is filtered on its own, and not starting
- * at an escaped quote (#323). Characters the row does not hold mark where each
- * value starts and ends, and each value starts from its own part of that
- * result. A value whose mark a mask crossed keeps only its text before the
- * first marker or after the last one. Keys are not filtered, as the hook
- * leaves them. A row that is not JSON is filtered as text.
+ * before. Characters the row does not hold mark where each value starts and
+ * ends, and each value starts from its own part of that result. A value whose
+ * mark a mask crossed keeps only its text before the first marker or after
+ * the last one. Keys are not filtered, as the hook leaves them. A row that is
+ * not JSON is filtered as text.
+ *
+ * In that string a newline is the escape `\n`, which a credential value ran
+ * on through, so a row the hook stored lost the line after `--token
+ * [REDACTED]` (#323). Read as JSON, a value ends at an escape right after a
+ * marker and does not start at an escaped quote. A value takes that result
+ * only where it hides every character the value filtered on its own hides, so
+ * it shows nothing reading the row as text hid but what the value on its own
+ * shows; any other value takes the result of reading the row as text, as
+ * before. A later run only hides more, as hidden text is gone.
  */
 export function redactToolObservation(value: string): string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    return redactText(value);
+  if (!holdsJson(value)) return redactText(value);
+  // Without a backslash the row holds no escape, so reading it as JSON
+  // changes nothing, and neither does what the repair writes back.
+  if (!value.includes('\\')) return redactRow(value, { json: false });
+  // A value from one reading next to a value from the other can change what
+  // the next run matches, so the row is redacted until nothing changes.
+  let current = value;
+  for (let pass = 0; pass < 10; pass++) {
+    const { row, mixed } = redactRowValueByValue(current);
+    if (!mixed || row === current) return row;
+    current = row;
   }
-  if (!parsed || typeof parsed !== 'object') return redactText(value);
+  return maskStringValues(value, { keepToolName: false });
+}
 
-  // When the values cannot be marked or do not settle, the row is masked
-  // more, never left with the JSON broken or with what one more run changes.
-  return settle(value) ?? settle(maskStringValues(value, { keepToolName: true })) ?? maskStringValues(value, { keepToolName: false });
+/**
+ * What the repair gives a tool_observation row reading it as text, as it did
+ * before #323: what redactToolObservation keeps for a value whose JSON
+ * reading shows more. Exported to compare the two.
+ */
+export function redactToolObservationAsText(value: string): string {
+  return holdsJson(value) ? redactRow(value, { json: false }) : redactText(value);
+}
+
+/** Whether a row is a JSON object or array; any other row is filtered as text. */
+function holdsJson(value: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return !!parsed && typeof parsed === 'object';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The row redacted until it settles. When the values cannot be marked or do
+ * not settle, the row is masked more, never left with the JSON broken or with
+ * what one more run changes.
+ */
+function redactRow(row: string, { json }: { json: boolean }): string {
+  return settle(row, json) ?? settle(maskStringValues(row, { keepToolName: true }), json) ?? maskStringValues(row, { keepToolName: false });
+}
+
+/**
+ * The row redacted reading it as JSON and as text. Each value takes the
+ * first where it hides all the value filtered on its own hides, and the
+ * second where not; `mixed` when the two differ, and the result then needs
+ * another run to show it settled.
+ */
+function redactRowValueByValue(row: string): { row: string; mixed: boolean } {
+  const asJson = redactRow(row, { json: true });
+  const asText = redactRow(row, { json: false });
+  if (asJson === asText) return { row: asJson, mixed: false };
+
+  const spans = stringValueSpans(row);
+  const valuesOf = (redacted: string) => stringValueSpans(redacted).map(({ start, end }) => JSON.parse(redacted.slice(start, end)) as string);
+  const jsonValues = valuesOf(asJson);
+  const textValues = valuesOf(asText);
+  if (jsonValues.length !== spans.length || textValues.length !== spans.length) return { row: asText, mixed: true };
+  let out = '';
+  let cursor = 0;
+  spans.forEach(({ start, end }, i) => {
+    const original = JSON.parse(row.slice(start, end)) as string;
+    const kept = jsonValues[i] === textValues[i] || hidesAllItHidesAlone(original, jsonValues[i]) ? jsonValues[i] : textValues[i];
+    if (kept === original) return;
+    out += row.slice(cursor, start) + JSON.stringify(kept);
+    cursor = end;
+  });
+  return { row: out + row.slice(cursor), mixed: true };
+}
+
+const VALUE_MARKER = /\[(?:PRIVATE(?:: unclosed)?|REDACTED)\]/g;
+
+/**
+ * Whether `redacted`, what the repair made of `original`, hides every
+ * character of it that `original` filtered on its own until it settles hides
+ * (#323). Both are `original` with parts put in markers, so each run of text
+ * between markers comes from a run of `original`, and the two are compared by
+ * those places. Where a run could come from more than one place, `redacted`
+ * counts as showing every one, and the value filtered on its own only what
+ * they all share. A marker in `original` is not text. A run found nowhere
+ * fails the comparison.
+ */
+function hidesAllItHidesAlone(original: string, redacted: string): boolean {
+  const alone = filterUntilSettled(original, redactValueText, () => '');
+  if (redacted === alone) return true;
+  const shown = placesOf(original, redacted);
+  const shownAlone = placesOf(original, alone);
+  if (!shown || !shownAlone) return false;
+  const marker = new Uint8Array(original.length);
+  for (const match of original.matchAll(VALUE_MARKER)) marker.fill(1, match.index!, match.index! + match[0].length);
+  return shown.anywhere.every((isShown, i) => !isShown || shownAlone.always[i] === 1 || marker[i] === 1);
+}
+
+/**
+ * Where in `original` each run of `text` between markers can come from, the
+ * runs in order and apart: every place one could be (`anywhere`), and the
+ * places it is however they are placed (`always`). Null when the runs are
+ * not found in order.
+ */
+function placesOf(original: string, text: string): { anywhere: Uint8Array; always: Uint8Array } | null {
+  const runs = text.split(VALUE_MARKER).filter((run) => run !== '');
+  const first: number[] = [];
+  let at = 0;
+  for (const run of runs) {
+    const found = original.indexOf(run, at);
+    if (found === -1) return null;
+    first.push(found);
+    at = found + run.length;
+  }
+  const last: number[] = [];
+  let end = original.length;
+  for (let k = runs.length - 1; k >= 0; k--) {
+    const found = end - runs[k].length < 0 ? -1 : original.lastIndexOf(runs[k], end - runs[k].length);
+    if (found === -1) return null;
+    last[k] = found;
+    end = found;
+  }
+  const anywhere = new Uint8Array(original.length);
+  const always = new Uint8Array(original.length);
+  runs.forEach((run, k) => {
+    for (let found = first[k]; found !== -1 && found <= last[k]; found = original.indexOf(run, found + 1)) {
+      anywhere.fill(1, found, found + run.length);
+    }
+    always.fill(1, last[k], first[k] + run.length);
+  });
+  return { anywhere, always };
 }
 
 /**
@@ -193,10 +316,10 @@ export function redactToolObservation(value: string): string {
  * changes, and running the repair again finds nothing to redact. Null when
  * the values cannot be marked, or are still changing after the last pass.
  */
-function settle(row: string): string | null {
+function settle(row: string, json: boolean): string | null {
   let current = row;
   for (let pass = 0; pass < 10; pass++) {
-    const next = redactStringValues(current);
+    const next = redactStringValues(current, json);
     if (next === null) return null;
     if (next === current) return current;
     current = next;
@@ -235,11 +358,11 @@ function maskStringValues(row: string, { keepToolName }: { keepToolName: boolean
  * nothing in it. When there are not enough characters to mark every value,
  * the row is filtered once for each group of values that can be marked.
  */
-function redactStringValues(value: string): string | null {
+function redactStringValues(value: string, json: boolean): string | null {
   const spans = stringValueSpans(value).filter(({ start, end }) => end - start > 2);
   const redacted: string[] = [];
   while (redacted.length < spans.length) {
-    const group = redactMarkedValues(value, spans.slice(redacted.length));
+    const group = redactMarkedValues(value, spans.slice(redacted.length), json);
     if (group.length === 0) return null;
     for (const text of group) redacted.push(text);
   }
@@ -254,8 +377,8 @@ function redactStringValues(value: string): string | null {
   return cursor === 0 ? value : out + value.slice(cursor);
 }
 
-/** The redacted text of as many of `spans`, from the first, as there are characters to mark. */
-function redactMarkedValues(value: string, spans: StringValueSpan[]): string[] {
+/** The redacted text of as many of `spans`, from the first, as there are characters to mark; with `json`, reading the row as JSON. */
+function redactMarkedValues(value: string, spans: StringValueSpan[], json: boolean): string[] {
   const free = unusedCharacters(value);
   const marks: Array<{ start: string; end: string }> = [];
   while (marks.length < spans.length) {
@@ -272,7 +395,7 @@ function redactMarkedValues(value: string, spans: StringValueSpan[]): string[] {
     marked += value.slice(cursor, start + 1) + mark.start + value.slice(start + 1, after) + mark.end;
     cursor = after;
   });
-  const whole = applyPrivacyFilter(marked + value.slice(cursor), REDACTION_PRIVACY_CONFIG, { collapseMarkers: false, maskUnclosed: false, json: true }).content;
+  const whole = applyPrivacyFilter(marked + value.slice(cursor), REDACTION_PRIVACY_CONFIG, { collapseMarkers: false, maskUnclosed: false, json }).content;
   const markAt = markPositions(whole, new Set(marks.flatMap(({ start, end }) => [start, end])));
   return marks.map(({ start, end }) => redactValueText(decodeStringContent(valueIn(whole, markAt, start, end))));
 }
