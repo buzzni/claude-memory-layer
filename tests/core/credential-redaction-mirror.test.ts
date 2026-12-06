@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
@@ -556,7 +557,33 @@ describe('planMarkdownRedaction on mirror headers written on one line (#318)', (
 
     planMarkdownRedaction(storagePath, { apply: true });
 
-    expect(ids(mirrorOf(storagePath))).toEqual([current.id, legacy.id]);
+    // An id holding a backslash may stand for more than one, so the current entry is added again: a duplicate, not a loss.
+    expect(ids(mirrorOf(storagePath))).toEqual([current.id, current.id, legacy.id]);
+  });
+
+  it('recovers each entry of an old file whose header was masked whole, entries alike but for their generated ids', () => {
+    // A header too long to filter is masked whole; masking the ids too made two entries the same bytes, and
+    // recovery took the second for the first (recheck of #318).
+    const legacy = { ...event('legacy entry'), id: randomUUID() } as MemoryEvent;
+    const alike = (id: string) => ({ ...event('same entry'), id, timestamp: new Date('2026-01-02T00:00:00.000Z'), metadata: { category: `notes\n${'x'.repeat(5000)}` } }) as MemoryEvent;
+    const [a, b] = [alike(randomUUID()), alike(randomUUID())];
+    const storagePath = writeMirrorText(legacyMirrorEntry(legacy) + formatMirrorEntry(a));
+    writeFileSync(`${filePathOf(storagePath)}.0b5e6f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b.old`, legacyMirrorEntry(legacy) + formatMirrorEntry(a) + formatMirrorEntry(b), 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    expect(ids(mirrorOf(storagePath))).toEqual([legacy.id, a.id, b.id]);
+    expect(readdirSync(path.dirname(filePathOf(storagePath)))).toEqual(['2026-01-01.md']);
+  });
+
+  it('adds an old file entry whose id is masked even when the file holds one like it, a duplicate rather than a loss', () => {
+    const masked = '\n- ts: 2026-01-01T00:00:00.000Z\n  id: [PRIVATE]\n  type: [PRIVATE]\n  session: [PRIVATE]\n  category: [PRIVATE]\n  content: |\n    same entry\n';
+    const storagePath = writeMirrorText(masked);
+    writeFileSync(`${filePathOf(storagePath)}.0b5e6f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b.old`, masked + masked, 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    expect(mirrorOf(storagePath)).toBe(masked.repeat(3));
   });
 
   it('keeps an escaped header value whole when the repair masks the key before it', () => {

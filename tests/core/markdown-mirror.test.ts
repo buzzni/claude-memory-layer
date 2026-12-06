@@ -102,10 +102,13 @@ describe('markdown mirror', () => {
       expect(entry).toContain(`\n  id: ${id}\n  type: user_prompt\n  session: s1\n  category: notes\\n[PRIVATE]\n`);
     });
 
-    it('masks every header value of an entry whose header text is too long to filter in the hook', () => {
-      const entry = formatMirrorEntry(mirrorEvent({ metadata: { category: `notes\n${'x'.repeat(5000)}` } }));
+    it('masks every header value but a generated id of an entry whose header text is too long to filter in the hook', () => {
+      const id = randomUUID();
+      const category = `notes\n${'x'.repeat(5000)}`;
 
-      expect(entry.split('\n').slice(2, 6)).toEqual(['  id: [PRIVATE]', '  type: [PRIVATE]', '  session: [PRIVATE]', '  category: [PRIVATE]']);
+      expect(formatMirrorEntry(mirrorEvent({ id, metadata: { category } })).split('\n').slice(2, 6))
+        .toEqual([`  id: ${id}`, '  type: [PRIVATE]', '  session: [PRIVATE]', '  category: [PRIVATE]']);
+      expect(formatMirrorEntry(mirrorEvent({ id: 'token=fake-id-1234567890', metadata: { category } })).split('\n')[2]).toBe('  id: [PRIVATE]');
     });
 
     it('writes a value with no line end as it is, backslashes included', () => {

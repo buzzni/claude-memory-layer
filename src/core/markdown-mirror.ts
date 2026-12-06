@@ -66,12 +66,13 @@ const HEADER_KEYS = ['id', 'type', 'session', 'category'];
  * and the ones holding a line end are written escaped. Nothing reads the
  * values back.
  *
- * Kept-file recovery finds entries by the id line, so two ids must not be
- * written alike. An escaped id reads like one holding the escape as text
- * (`a\nb`), and a masked one reads `[PRIVATE]`; the store makes ids with
- * randomUUID, and imports bring ids another store made so, neither of which
- * holds a backslash, a line end or a bracket. Two entries written alike are
- * one entry to recovery only when all their text is the same.
+ * Kept-file recovery finds entries by the id line. The ids the store makes
+ * with randomUUID, and those imports bring from other stores, are hex digits
+ * and dashes: never masked, nothing to escape, written as they are. Any other
+ * id may be written escaped, reading like one holding the escape as text
+ * (`a\nb`), or masked; such an id holds a backslash or a bracket, and recovery
+ * adds its entry again rather than take it for another (a duplicate, not a
+ * loss).
  */
 export function formatMirrorEntry(event: MemoryEvent): string {
   const category = Array.isArray((event.metadata as any)?.categoryPath)

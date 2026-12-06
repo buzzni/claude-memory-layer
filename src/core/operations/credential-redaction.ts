@@ -847,6 +847,12 @@ const MAX_FILTERED_HEADER = 4096;
 /** What a header value is written as when filtering cannot show it hides what the repair hid. */
 const MASKED_HEADER_VALUE = '[PRIVATE]';
 const MARKER_OR_LINE_END = /\n|\[(?:PRIVATE|REDACTED)\]/;
+/**
+ * An id as randomUUID makes one, hex digits and dashes. No rule matches such
+ * a line, and the id line follows only the `- ts:` line, which opens nothing
+ * that reaches it: the repair leaves it as it is, so it is written as it is.
+ */
+const GENERATED_ID = /^[0-9a-f-]+$/i;
 
 /**
  * The header values of a mirror entry when one of them holds a line end, for
@@ -864,21 +870,26 @@ const MARKER_OR_LINE_END = /\n|\[(?:PRIVATE|REDACTED)\]/;
  * once the runs settle; any other value is masked whole. Each run hides only
  * more, so the repair of the entry written now shows nothing that up to
  * HEADER_RUNS runs over the entry written before #318 hid.
+ *
+ * `values` are in header order, the id first. A generated id is never masked:
+ * kept-file recovery finds entries by it, and two entries masked alike but
+ * for their ids were one entry to it (recheck of #318).
  */
-export function filterMirrorHeaderValues(header: string, values: string[]): string[] {
-  const masked = values.map(() => MASKED_HEADER_VALUE);
-  if (header.length > MAX_FILTERED_HEADER) return masked;
+export function filterMirrorHeaderValues(header: string, [id, ...others]: string[]): string[] {
+  const keptId = GENERATED_ID.test(id) ? id : undefined;
+  if (header.length > MAX_FILTERED_HEADER) return [keptId ?? MASKED_HEADER_VALUE, ...others.map(() => MASKED_HEADER_VALUE)];
   let shown = header;
   for (let run = 0; run < HEADER_RUNS; run++) {
     const next = redactMirrorText(shown);
     if (next === shown) break;
     shown = next;
   }
-  return values.map((value) => {
-    const filtered = filterUntilSettled(value, redactValueText, () => undefined);
-    const kept = filtered?.split(MARKER_OR_LINE_END).every((piece) => shown.includes(piece));
-    return kept ? filtered! : MASKED_HEADER_VALUE;
-  });
+  const filtered = (value: string) => {
+    const settled = filterUntilSettled(value, redactValueText, () => undefined);
+    const kept = settled?.split(MARKER_OR_LINE_END).every((piece) => shown.includes(piece));
+    return kept ? settled! : MASKED_HEADER_VALUE;
+  };
+  return [keptId ?? filtered(id), ...others.map(filtered)];
 }
 
 const MIRROR_ENTRY_START = '\n- ts: ';
@@ -907,6 +918,9 @@ function recoverKeptFile(keptPath: string, filePath: string, old: string): void 
   fs.rmSync(keptPath);
 }
 
+/** An id that may stand for more than one event's, see redactedEntriesMissingFrom. */
+const AMBIGUOUS_ID = /[\\[\]]/;
+
 /** `text` cut before each entry header; the first piece may be text before any entry. */
 function mirrorEntries(text: string): string[] {
   const starts = [0];
@@ -928,8 +942,12 @@ function mirrorEntryId(entry: string): string | undefined {
  * that id is exactly the redacted old one: a copy cut short while the entry
  * was being written still lacks the rest. A piece with no id (text before the
  * first entry, or a broken one) counts as held only when its redacted text is
- * in `current` as it is. Anything else is added, redacted: at worst a
- * duplicate, never the old text.
+ * in `current` as it is. An entry whose id holds a backslash or a bracket is
+ * never held: such an id may stand for more than one event (an escaped value
+ * reads like one holding the escape as text, and a masked one reads
+ * `[PRIVATE]`, see formatMirrorEntry), and taking one such entry for another
+ * would drop it. Anything else is added, redacted: at worst a duplicate, never
+ * the old text.
  */
 function redactedEntriesMissingFrom(current: string, old: string): string {
   const held = new Map<string, string[]>();
@@ -939,8 +957,10 @@ function redactedEntriesMissingFrom(current: string, old: string): string {
   }
   return mirrorEntries(old)
     .map((entry) => ({ id: mirrorEntryId(entry), redacted: redactMirrorText(entry) }))
-    .filter(({ id, redacted }) =>
-      id === undefined ? !current.includes(redacted) : !held.get(id)?.includes(redacted))
+    .filter(({ id, redacted }) => {
+      if (id === undefined) return !current.includes(redacted);
+      return AMBIGUOUS_ID.test(id) || !held.get(id)?.includes(redacted);
+    })
     .map(({ redacted }) => redacted)
     .join('');
 }
