@@ -153,6 +153,26 @@ describe('planMarkdownRedaction on mirror files with CRLF or CR line ends (#321)
     expect(readFileSync(filePath, 'utf8')).not.toContain('VISIBLE_SECRET');
   });
 
+  it.each([
+    ['CRLF', '[PRI<private>VATE]', crlf],
+    ['CR', '[PRI<private>VATE]', cr],
+    ['CRLF', '[REDA<private>CTED]', crlf],
+    ['CR', '[REDA<private>CTED]', cr]
+  ])('hides what one pass hid in a file with %s line ends where removing a tag spells a marker, %s', (_, split, lineEnds) => {
+    // The first entry's code span leaves the second entry's private section live for one pass over the whole file,
+    // which masks it; split into entries, a code span keeps it as it is.
+    const events = [event('entry', { metadata: { category: '`' } }), event(`\`<private>${split}</private>\``)];
+    const { storagePath, filePath } = mirrorFile(lineEnds(events.map(formatMirrorEntry).join('')));
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    // Split into entries, the file would show the text the tag splits; the pass's result split into entries shows
+    // only its marker, which no removed tag spells.
+    const shown = readFileSync(filePath, 'utf8').split(/\[(?:PRIVATE|REDACTED)\]/).join('');
+    expect(shown).not.toMatch(/PRI|VATE|REDA|CTED/);
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+  });
+
   it('redacts an LF file whose content holds CRLF text as it does its row', () => {
     const events = [event('line one\r\nend with api_key=fake-key-abcdef\r'), event('second entry')];
     const { storagePath, filePath } = mirrorFile(events.map(formatMirrorEntry).join(''));
@@ -185,7 +205,7 @@ describe('planMarkdownRedaction on mirror files with CRLF or CR line ends (#321)
     expect(readFileSync(filePath, 'utf8')).toBe(crlf(formatMirrorEntry(a) + formatMirrorEntry(b)));
   });
 
-  it('shows nothing one pass hid and keeps its id lines over random entries with CRLF, CR and mixed line ends', () => {
+  it('shows nothing one pass hid and keeps its id lines over random entries with CRLF, CR and mixed line ends, markers split by tags included', () => {
     let seed = 321;
     const random = () => {
       seed = (seed + 0x6d2b79f5) >>> 0;
@@ -201,10 +221,14 @@ describe('planMarkdownRedaction on mirror files with CRLF or CR line ends (#321)
       return tag;
     };
     let nextTracked = 0x4e00;
-    // Plain text in CJK characters, each used once, so where a shown one came from is exact.
+    // Plain text in CJK characters and ASCII words, each used once, so where a shown one came from is exact.
     const tracked = () => String.fromCharCode(nextTracked++);
+    let nextWord = 0;
+    const trackedWord = () => `Q${String(nextWord++).padStart(5, '0')}Q`;
     const fragments: Array<() => string> = [
-      tracked, tracked, () => 'word', () => ' ', () => '\n', () => assembledTag(1 + Math.floor(random() * 14)),
+      tracked, tracked, trackedWord, () => 'word', () => ' ', () => '\n', () => assembledTag(1 + Math.floor(random() * 14)),
+      // Markers that removing a tag or an empty section spells: only text the filter put in may read as one.
+      () => '[PRI<private>VATE]', () => '[REDA<private>CTED]', () => '[PRI<private></private>VATE]', () => `[REDA${assembledTag(2)}</private>CTED]`,
       () => '<private>', () => '</private>', () => '<private>', () => '</private>', () => '`', () => '```',
       () => 'password=', () => 'api_key: ', () => 'token=', () => '--token ', () => '[PRIVATE]', () => '[REDACTED]',
       () => '  content: |\n    ', () => '\n- ts: forged\n  id: forged'
@@ -213,6 +237,9 @@ describe('planMarkdownRedaction on mirror files with CRLF or CR line ends (#321)
     const lineEnds = [crlf, cr, (text: string) => (random() < 0.5 ? crlf(text) : text)];
     const LIKE_ID = /^\s*i\s*d\s*:/i;
     const idLines = (text: string) => text.split(/\r\n|\r|\n/).filter((line) => LIKE_ID.test(line));
+    /** The start of a marker shown outside the markers in `text`, such as one a tag split. */
+    const markerStarts = (text: string) =>
+      text.split(/\[(?:PRIVATE(?:: unclosed)?|REDACTED)\]/).join(' ').match(/\[PRI|\[REDA/g)?.length ?? 0;
 
     for (let file = 0; file < 300; file++) {
       const ends = pick(lineEnds);
@@ -226,6 +253,8 @@ describe('planMarkdownRedaction on mirror files with CRLF or CR line ends (#321)
       const redacted = readFileSync(filePath, 'utf8');
       const once = redactedOnce(original);
       expect([...redacted].filter((char) => char >= '一' && char <= '鿿' && !once.includes(char))).toEqual([]);
+      expect((redacted.match(/Q\d{5}Q/g) ?? []).filter((word) => !once.includes(word))).toEqual([]);
+      expect(markerStarts(redacted)).toBeLessThanOrEqual(markerStarts(once));
       expect(idLines(redacted)).toEqual(idLines(once));
     }
   });

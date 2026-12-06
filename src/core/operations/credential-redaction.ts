@@ -618,6 +618,12 @@ const MIRROR_CONTENT_INDENT = '    ';
  * into entries in turn, on the same terms: it can only mask more, and a run
  * after it would split it so. Failing that, the file is redacted as before,
  * and the next run may change it again.
+ *
+ * The comparison takes a marker for what the filter put in place of text, as
+ * a marker the file holds as it is reads the same. So the entries of a file
+ * in which the filter could spell one out of other text are not used (see
+ * spellsMarkerWithoutTags). What the split at `\n` alone gives still may be:
+ * filtering it further shows none of its text it hid, whatever it spells.
  */
 function redactMirrorText(text: string): string {
   // Split at `\n`, no line of a block holds one.
@@ -625,7 +631,7 @@ function redactMirrorText(text: string): string {
   if (!text.includes('\r')) return asBefore;
   const keeps = (entries: string | undefined): entries is string =>
     entries !== undefined && showsOnlyTextOf(asBefore, entries) && sameIdLines(asBefore, entries);
-  const entries = redactMirrorEntries(text, ANY_LINE_END);
+  const entries = spellsMarkerWithoutTags(text) ? undefined : redactMirrorEntries(text, ANY_LINE_END);
   if (keeps(entries)) return entries;
   const further = redactMirrorEntries(asBefore, ANY_LINE_END);
   return keeps(further) ? further : asBefore;
@@ -699,23 +705,46 @@ function redactMirrorEntries(text: string, lineEnds: RegExp): string | undefined
 }
 
 /** What the filter puts in place of text. */
-const MARKER = /\[(?:PRIVATE(?:: unclosed)?|REDACTED)\]/;
+const MARKER = /\[(?:PRIVATE(?:: unclosed)?|REDACTED)\]/g;
 /** A tag the filter removes with no marker when its section is empty. */
 const PRIVATE_TAG = /<\/?private>/gi;
+/** What the filter removes with no marker: an empty section, or (more than it does) any private tag. */
+const REMOVED_UNMARKED = /<private>\s*<\/private>|<\/?private>/gi;
+
+/**
+ * Whether removing private tags and empty sections from `text`, over and over
+ * as filter passes may (a tag can be split by another), spells a marker that
+ * `text` does not hold: `[PRI<private></private>VATE]`. Such a marker in what
+ * the filter makes of the text is text, which the comparison would not see.
+ * Text still changing after the passes the filter is allowed counts as one.
+ */
+function spellsMarkerWithoutTags(text: string): boolean {
+  const markers = (value: string) => value.match(MARKER)?.length ?? 0;
+  let joined = text;
+  for (let pass = 0; pass < TEXT_PASSES; pass++) {
+    const next = joined.replace(REMOVED_UNMARKED, '');
+    if (next === joined) return markers(joined) !== markers(text);
+    joined = next;
+  }
+  return true;
+}
 
 /**
  * Whether `redacted` shows only text that `shown` shows, in the same order:
  * each piece of it between markers and whitespace is found in the text of
  * `shown` between its markers, after the piece before it and never across a
  * marker. As showsAllTextOf, but a truncation notice is text here, as the
- * mirror holds it, and a private tag is not: removing an empty section joins
- * the text around it, which can spell another tag.
+ * mirror holds it, and a private tag between markers is not: removing an
+ * empty section joins the text around it, which can spell another tag. Tags
+ * go only once the text is cut at its markers, so that what they join is
+ * compared as text, never taken for a marker.
  */
 function showsOnlyTextOf(shown: string, redacted: string): boolean {
-  const parts = shown.replace(PRIVATE_TAG, '').split(MARKER);
+  const textOf = (value: string) => value.split(MARKER).map((part) => part.replace(PRIVATE_TAG, ''));
+  const parts = textOf(shown);
   let part = 0;
   let at = 0;
-  for (const piece of redacted.replace(PRIVATE_TAG, '').split(MARKER).flatMap((text) => text.split(/\s+/))) {
+  for (const piece of textOf(redacted).flatMap((text) => text.split(/\s+/))) {
     if (!piece) continue;
     let found = parts[part].indexOf(piece, at);
     while (found === -1 && ++part < parts.length) {

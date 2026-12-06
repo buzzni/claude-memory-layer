@@ -350,9 +350,10 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
 
     planMarkdownRedaction(storagePath, { apply: true });
 
-    // The split sees one line, so the file is filtered once, as before #312, and the next entry stays.
+    // Split at `\n` alone, the file is one line, filtered once as before #312. Split into entries, that result's
+    // header, still not settled, is filtered once more, and the next entry stays.
     const redacted = mirrorOf(storagePath);
-    expect(redacted).toBe(redactedOnce(readOriginal));
+    expect(redacted).toBe(redactedOnce(redactedOnce(readOriginal)));
     expect(redacted).toContain('\r  id: second\r');
     expect(redacted).toContain('\r    SENTINEL-second');
     expect(redacted).toContain('\r    SENTINEL-first\r');
