@@ -576,14 +576,47 @@ describe('planMarkdownRedaction on mirror headers written on one line (#318)', (
     expect(readdirSync(path.dirname(filePathOf(storagePath)))).toEqual(['2026-01-01.md']);
   });
 
-  it('adds an old file entry whose id is masked even when the file holds one like it, a duplicate rather than a loss', () => {
-    const masked = '\n- ts: 2026-01-01T00:00:00.000Z\n  id: [PRIVATE]\n  type: [PRIVATE]\n  session: [PRIVATE]\n  category: [PRIVATE]\n  content: |\n    same entry\n';
-    const storagePath = writeMirrorText(masked);
-    writeFileSync(`${filePathOf(storagePath)}.0b5e6f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b.old`, masked + masked, 'utf8');
+  it('recovers an old file entry, written before #318, whose id a filtered id written now would have read as', () => {
+    // Filtering ids turned `a<private></private>b` into `ab`, the bytes of another entry's id (recheck 2 of #318).
+    const at = new Date('2026-01-02T00:00:00.000Z');
+    const current = { ...event('same entry'), id: 'a<private></private>b', timestamp: at, metadata: { category: 'notes\nmore' } } as MemoryEvent;
+    const legacy = { ...current, id: 'ab', metadata: { category: String.raw`notes\nmore` } } as MemoryEvent;
+    const storagePath = writeMirror([current]);
+    writeFileSync(`${filePathOf(storagePath)}.0b5e6f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b.old`, legacyMirrorEntry(legacy), 'utf8');
 
     planMarkdownRedaction(storagePath, { apply: true });
 
-    expect(mirrorOf(storagePath)).toBe(masked.repeat(3));
+    expect(ids(mirrorOf(storagePath))).toEqual(['[PRIVATE]', 'ab']);
+  });
+
+  it('masks the end of an id line through a private section a later header value closes, as the repair of a file from before #318 does', () => {
+    const events = [
+      { ...event('entry'), id: 'e-open<private>fake-ID-SECRET', sessionId: 's1</private>', metadata: { category: 'notes\nmore' } } as MemoryEvent,
+      event('second entry')
+    ];
+    const storagePath = writeMirror(events);
+    const legacyPath = writeLegacyMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+    planMarkdownRedaction(legacyPath, { apply: true });
+
+    expect(mirrorOf(legacyPath)).not.toContain('fake-ID-SECRET');
+    expect(mirrorOf(storagePath)).not.toContain('fake-ID-SECRET');
+  });
+
+  it('recovers the entry after one written before #318 whose header forged an entry, the content block kept with its header', () => {
+    // The forged `- ts:` line cut the old entry in two, its content block in the second piece. Added apart, the
+    // first piece had no content block, the next entry's header joined its text, and the private section its id
+    // opened took that entry's id line.
+    const at = new Date('2026-01-02T00:00:00.000Z');
+    const forging = { ...event('same entry'), id: '<private>--token\n', timestamp: at, metadata: { category: '\n- ts: x\n  id: forged' } } as MemoryEvent;
+    const next = { ...event('same entry'), id: randomUUID(), timestamp: at, metadata: { category: '[PRIVATE]</private>\u2028<private>' } } as MemoryEvent;
+    const storagePath = writeMirrorText(legacyMirrorEntry(forging));
+    writeFileSync(`${filePathOf(storagePath)}.0b5e6f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b.old`, legacyMirrorEntry(forging) + formatMirrorEntry(next), 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    expect(mirrorOf(storagePath)).toContain(`\n  id: ${next.id}\n`);
   });
 
   it('keeps an escaped header value whole when the repair masks the key before it', () => {
@@ -682,5 +715,43 @@ describe('planMarkdownRedaction on mirror headers written on one line (#318)', (
     const legacy = mirrorOf(legacyPath);
     expect([...mirrorOf(storagePath)].filter((char) => char >= '\u4e00' && char <= '\u9fff' && !legacy.includes(char))).toEqual([]);
     expect(ids(mirrorOf(storagePath))).toEqual(events.map((e) => e.id));
+  });
+
+  it('shows nothing, over random ids and header values, that the repair of the same entries written before #318 hid', () => {
+    let seed = 3182;
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    let nextTracked = 0x4e00;
+    // Plain text in CJK characters, each used once, so where a shown one came from is exact.
+    const tracked = () => String.fromCharCode(nextTracked++);
+    const fragments: Array<() => string> = [
+      tracked, tracked, tracked, () => 'word', () => ' ', () => '\n', () => '\r\n', () => '\u2028', () => '\\',
+      () => '\n- ts: x', () => '\n  id: forged', () => '\n  content: |\n    ', () => '\n  category: ',
+      () => '<private>', () => '</private>', () => '<pri<private></private>vate>', () => '`', () => '```',
+      () => 'password=', () => 'api_key: ', () => '--token ', () => '--token\n', () => '--tok<pri<private></private>vate></private>en\n',
+      () => 'Bearer\nabcdefghijklmnopqrstuvwxyz0123', () => 'https://example.test/a\n', () => '[PRIVATE]', () => '[REDACTED]'
+    ];
+    const randomText = (max: number) =>
+      Array.from({ length: Math.floor(random() * max) }, () => fragments[Math.floor(random() * fragments.length)]()).join('');
+    const events = Array.from({ length: 2000 }, () => ({
+      ...event('entry'),
+      ...(random() < 0.3 ? { id: `e${n}${randomText(5)}` } : {}),
+      sessionId: random() < 0.5 ? randomText(6) : 's1',
+      metadata: { category: randomText(12) }
+    }) as MemoryEvent);
+    const storagePath = writeMirror(events);
+    const legacyPath = writeLegacyMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+    planMarkdownRedaction(legacyPath, { apply: true });
+
+    const legacy = mirrorOf(legacyPath);
+    expect([...mirrorOf(storagePath)].filter((char) => char >= '\u4e00' && char <= '\u9fff' && !legacy.includes(char))).toEqual([]);
+    expect(mirrorOf(storagePath).match(/^- ts: /gm)).toHaveLength(events.length);
   });
 });

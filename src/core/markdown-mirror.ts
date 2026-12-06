@@ -62,17 +62,18 @@ const HEADER_KEYS = ['id', 'type', 'session', 'category'];
  * their id and type as they are too.
  *
  * A value with no line end is written as it is, as before #318. When one
- * holds a line end, the values are filtered (see filterMirrorHeaderValues)
+ * holds a line end, the values are filtered (see filterMirrorHeaderValues),
  * and the ones holding a line end are written escaped. Nothing reads the
  * values back.
  *
- * Kept-file recovery finds entries by the id line. The ids the store makes
- * with randomUUID, and those imports bring from other stores, are hex digits
- * and dashes: never masked, nothing to escape, written as they are. Any other
- * id may be written escaped, reading like one holding the escape as text
- * (`a\nb`), or masked; such an id holds a backslash or a bracket, and recovery
- * adds its entry again rather than take it for another (a duplicate, not a
- * loss).
+ * The id is never filtered: kept-file recovery finds entries by the id line,
+ * and an id written as before #318 cannot then be the bytes of another. An id
+ * is written as it is, escaped if it holds a line end, or masked whole when
+ * the repair would change its line; a generated id (randomUUID, as the store
+ * makes and imports bring) never is. An escaped id reads like one holding the
+ * escape as text (`a\nb`), and a masked one reads `[PRIVATE]`; recovery adds
+ * an entry whose id holds a backslash or a bracket again rather than take it
+ * for another (a duplicate, not a loss).
  */
 export function formatMirrorEntry(event: MemoryEvent): string {
   const category = Array.isArray((event.metadata as any)?.categoryPath)
@@ -82,9 +83,11 @@ export function formatMirrorEntry(event: MemoryEvent): string {
   const ts = `- ts: ${event.timestamp.toISOString()}`;
   const values = [event.id, event.eventType, event.sessionId, category].map(String);
   const headerOf = (written: string[]) => ['', ts, ...HEADER_KEYS.map((key, i) => `  ${key}: ${written[i]}`)];
-  const written = values.some((value) => LINE_END.test(value))
-    ? filterMirrorHeaderValues(headerOf(values).join('\n'), values).map(oneLine)
-    : values;
+  const [id, ...others] = values;
+  const filtered = values.some((value) => LINE_END.test(value))
+    ? filterMirrorHeaderValues(headerOf(values).join('\n'), id, others)
+    : undefined;
+  const written = filtered ? [filtered.id, ...filtered.values].map(oneLine) : values;
 
   return [
     ...headerOf(written),

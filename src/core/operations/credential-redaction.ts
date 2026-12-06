@@ -850,14 +850,15 @@ const MARKER_OR_LINE_END = /\n|\[(?:PRIVATE|REDACTED)\]/;
 /**
  * An id as randomUUID makes one, hex digits and dashes. No rule matches such
  * a line, and the id line follows only the `- ts:` line, which opens nothing
- * that reaches it: the repair leaves it as it is, so it is written as it is.
+ * that reaches it: the repair leaves it as it is.
  */
 const GENERATED_ID = /^[0-9a-f-]+$/i;
 
 /**
  * The header values of a mirror entry when one of them holds a line end, for
  * formatMirrorEntry to write each on one line (#318). `header` is the entry's
- * header lines as written before #318, the values as they are.
+ * header lines as written before #318, the values as they are; `values` are
+ * those after the id, in header order.
  *
  * Written so, the values were lines of the file, and the repair showed what
  * it made of those lines. On one line, a rule that needs a line break
@@ -871,25 +872,30 @@ const GENERATED_ID = /^[0-9a-f-]+$/i;
  * more, so the repair of the entry written now shows nothing that up to
  * HEADER_RUNS runs over the entry written before #318 hid.
  *
- * `values` are in header order, the id first. A generated id is never masked:
- * kept-file recovery finds entries by it, and two entries masked alike but
- * for their ids were one entry to it (recheck of #318).
+ * The id is never filtered, as kept-file recovery finds entries by it: an id
+ * changed to another id's text made two entries one to recovery (recheck 2
+ * of #318). It is kept as it is when the repair leaves its line as it is,
+ * which a generated id always is, header too long or not, and masked whole
+ * otherwise; recovery takes an entry with a masked id for no other.
  */
-export function filterMirrorHeaderValues(header: string, [id, ...others]: string[]): string[] {
-  const keptId = GENERATED_ID.test(id) ? id : undefined;
-  if (header.length > MAX_FILTERED_HEADER) return [keptId ?? MASKED_HEADER_VALUE, ...others.map(() => MASKED_HEADER_VALUE)];
+export function filterMirrorHeaderValues(header: string, id: string, values: string[]): { id: string; values: string[] } {
+  if (header.length > MAX_FILTERED_HEADER) {
+    return { id: GENERATED_ID.test(id) ? id : MASKED_HEADER_VALUE, values: values.map(() => MASKED_HEADER_VALUE) };
+  }
   let shown = header;
   for (let run = 0; run < HEADER_RUNS; run++) {
     const next = redactMirrorText(shown);
     if (next === shown) break;
     shown = next;
   }
-  const filtered = (value: string) => {
-    const settled = filterUntilSettled(value, redactValueText, () => undefined);
-    const kept = settled?.split(MARKER_OR_LINE_END).every((piece) => shown.includes(piece));
-    return kept ? settled! : MASKED_HEADER_VALUE;
+  return {
+    id: shown.includes(`\n  id: ${id}\n`) ? id : MASKED_HEADER_VALUE,
+    values: values.map((value) => {
+      const settled = filterUntilSettled(value, redactValueText, () => undefined);
+      const kept = settled?.split(MARKER_OR_LINE_END).every((piece) => shown.includes(piece));
+      return kept ? settled! : MASKED_HEADER_VALUE;
+    })
   };
-  return [keptId ?? filtered(id), ...others.map(filtered)];
 }
 
 const MIRROR_ENTRY_START = '\n- ts: ';
@@ -928,6 +934,25 @@ function mirrorEntries(text: string): string[] {
   return starts.map((start, k) => text.slice(start, starts[k + 1] ?? text.length));
 }
 
+/** A content block: its header and an indented line, whatever the line ends. */
+const CONTENT_BLOCK = /\n {2}content: \|\r?\n {4}/;
+
+/**
+ * `text` cut into entries, each running on to its content block. A line in a
+ * header written before #318 can start a piece of its own (#318), and the
+ * entry's content block then sits in a later piece: added apart, the first
+ * piece had no content block, and the next entry's header joined its text,
+ * where a private section it opened could mask that entry's id line.
+ */
+function wholeMirrorEntries(text: string): string[] {
+  const entries: string[] = [];
+  for (const piece of mirrorEntries(text)) {
+    if (entries.length > 0 && !CONTENT_BLOCK.test(entries[entries.length - 1])) entries[entries.length - 1] += piece;
+    else entries.push(piece);
+  }
+  return entries;
+}
+
 /** The event id formatMirrorEntry writes on the line right after the entry's `- ts:` header. */
 function mirrorEntryId(entry: string): string | undefined {
   const [blank, header, idLine] = entry.split('\n', 3);
@@ -943,7 +968,7 @@ function mirrorEntryId(entry: string): string | undefined {
  * was being written still lacks the rest. A piece with no id (text before the
  * first entry, or a broken one) counts as held only when its redacted text is
  * in `current` as it is. An entry whose id holds a backslash or a bracket is
- * never held: such an id may stand for more than one event (an escaped value
+ * never held: such an id may stand for more than one event (an escaped id
  * reads like one holding the escape as text, and a masked one reads
  * `[PRIVATE]`, see formatMirrorEntry), and taking one such entry for another
  * would drop it. Anything else is added, redacted: at worst a duplicate, never
@@ -951,11 +976,11 @@ function mirrorEntryId(entry: string): string | undefined {
  */
 function redactedEntriesMissingFrom(current: string, old: string): string {
   const held = new Map<string, string[]>();
-  for (const entry of mirrorEntries(current)) {
+  for (const entry of wholeMirrorEntries(current)) {
     const id = mirrorEntryId(entry);
     if (id !== undefined) held.set(id, [...(held.get(id) ?? []), entry]);
   }
-  return mirrorEntries(old)
+  return wholeMirrorEntries(old)
     .map((entry) => ({ id: mirrorEntryId(entry), redacted: redactMirrorText(entry) }))
     .filter(({ id, redacted }) => {
       if (id === undefined) return !current.includes(redacted);

@@ -111,6 +111,20 @@ describe('markdown mirror', () => {
       expect(formatMirrorEntry(mirrorEvent({ id: 'token=fake-id-1234567890', metadata: { category } })).split('\n')[2]).toBe('  id: [PRIVATE]');
     });
 
+    it('writes an id unfiltered when another header value holds a line end: as it is, or masked whole if the repair would change its line', () => {
+      const category = 'notes\nmore';
+
+      expect(formatMirrorEntry(mirrorEvent({ id: 'e1', metadata: { category } }))).toContain('\n  id: e1\n');
+      // Filtered, it would read `ab`, another id's text (recheck 2 of #318).
+      expect(formatMirrorEntry(mirrorEvent({ id: 'a<private></private>b', metadata: { category } }))).toContain('\n  id: [PRIVATE]\n');
+    });
+
+    it('escapes an id holding a line end when the repair leaves its lines, and masks it whole when not', () => {
+      expect(formatMirrorEntry(mirrorEvent({ id: 'e1\nmore' }))).toContain('\n  id: e1\\nmore\n');
+      // Escaped, `--token` would no longer be followed by whitespace, and its value would stay.
+      expect(formatMirrorEntry(mirrorEvent({ id: 'e1 --token\nfake-ID-SECRET' }))).toContain('\n  id: [PRIVATE]\n');
+    });
+
     it('writes a value with no line end as it is, backslashes included', () => {
       const event = mirrorEvent({ sessionId: 'C:\\s1\\n --token', metadata: { category: 'notes <private> token=fake-cat-1234567890' } });
 
