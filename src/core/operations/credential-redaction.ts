@@ -232,14 +232,24 @@ function maskStringValues(row: string, { keepToolName }: { keepToolName: boolean
  * marked. An empty value is skipped: filtering the row as one text masks
  * nothing in it. When there are not enough characters to mark every value,
  * the row is filtered once for each group of values that can be marked.
+ *
+ * As JSON text a quote inside a value is `\"`, and the rules took its
+ * backslash as a credential's whole value: `token=\"abc\"` lost only its
+ * keyword, so the value filter no longer matched `abc` (#332). A row holding
+ * `\"` is also filtered with its values' quotes unescaped, which reads them
+ * as the rules read text. That can also change which rule takes a stretch,
+ * so a value keeps the result that shows only what the other shows, and is
+ * masked whole when neither does.
  */
 function redactStringValues(value: string): string | null {
   const spans = stringValueSpans(value).filter(({ start, end }) => end - start > 2);
   const redacted: string[] = [];
   while (redacted.length < spans.length) {
-    const group = redactMarkedValues(value, spans.slice(redacted.length));
+    const rest = spans.slice(redacted.length);
+    const group = redactMarkedValues(value, rest, false);
     if (group.length === 0) return null;
-    for (const text of group) redacted.push(text);
+    const unquoted = value.includes('\\"') ? redactMarkedValues(value, rest, true) : group;
+    group.forEach((text, i) => redacted.push(hidingMore(text, unquoted[i])));
   }
 
   let out = '';
@@ -252,8 +262,17 @@ function redactStringValues(value: string): string | null {
   return cursor === 0 ? value : out + value.slice(cursor);
 }
 
-/** The redacted text of as many of `spans`, from the first, as there are characters to mark. */
-function redactMarkedValues(value: string, spans: StringValueSpan[]): string[] {
+/** Whichever of two redactions of a value shows only what the other shows; the value masked when neither does. */
+function hidingMore(a: string, b: string): string {
+  if (a === b || showsOnlyTextOf(b, a)) return a;
+  return showsOnlyTextOf(a, b) ? b : '[PRIVATE]';
+}
+
+/**
+ * The redacted text of as many of `spans`, from the first, as there are
+ * characters to mark. With `unquoted`, each value's `\"` is filtered as `"`.
+ */
+function redactMarkedValues(value: string, spans: StringValueSpan[], unquoted: boolean): string[] {
   const free = unusedCharacters(value);
   const marks: Array<{ start: string; end: string }> = [];
   while (marks.length < spans.length) {
@@ -266,13 +285,31 @@ function redactMarkedValues(value: string, spans: StringValueSpan[]): string[] {
   let marked = '';
   let cursor = 0;
   marks.forEach((mark, i) => {
-    const { start, after } = spans[i];
-    marked += value.slice(cursor, start + 1) + mark.start + value.slice(start + 1, after) + mark.end;
+    const { start, end, after } = spans[i];
+    const content = value.slice(start + 1, end - 1);
+    marked += value.slice(cursor, start + 1) + mark.start + (unquoted ? unescapeQuotes(content) : content) + value.slice(end - 1, after) + mark.end;
     cursor = after;
   });
   const whole = applyPrivacyFilter(marked + value.slice(cursor), REDACTION_PRIVACY_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content;
   const markAt = markPositions(whole, new Set(marks.flatMap(({ start, end }) => [start, end])));
-  return marks.map(({ start, end }) => redactValueText(decodeStringContent(valueIn(whole, markAt, start, end))));
+  return marks.map(({ start, end }) => {
+    const raw = valueIn(whole, markAt, start, end);
+    return redactValueText(decodeStringContent(unquoted ? escapeQuotes(raw) : raw));
+  });
+}
+
+/** A value's raw JSON text with each `\"` written as the quote it stands for. */
+function unescapeQuotes(raw: string): string {
+  return raw.replace(/\\[\s\S]/g, (escape) => (escape === '\\"' ? '"' : escape));
+}
+
+/**
+ * The quotes of unescaped text escaped again. Unescaped text holds no `\"`,
+ * so a backslash before a quote is half of a `\\` a mask ended inside, which
+ * decoding drops.
+ */
+function escapeQuotes(text: string): string {
+  return text.replace(/\\[\s\S]|"/g, (match) => (match === '"' ? '\\"' : match));
 }
 
 interface StringValueSpan {

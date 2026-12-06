@@ -205,6 +205,25 @@ describe('repair redact-credentials on tool_observation rows (#290)', () => {
     expect((await apply(store, storagePath)).rowChanges).toEqual([]);
   });
 
+  // As JSON text a quote inside a value is `\"`; the keyword and CLI rules took its backslash as the whole value.
+  it.each([
+    ['token="abc123def"', 'abc123def', '[REDACTED]"'],
+    ['api_key: "k9f8e7d6c5"', 'k9f8e7d6c5', '[REDACTED]"'],
+    ['AWS_SECRET_ACCESS_KEY="wJalrXUtnFEMI"', 'wJalrXUtnFEMI', '[REDACTED]"'],
+    ['password: "hunter2" ok', 'hunter2', '[REDACTED]" ok'],
+    ['--token "abc def" x', 'def', '--token [REDACTED] x']
+  ])('hides a quoted credential in %s, and a second run changes nothing (#332)', async (command, credential, expected) => {
+    const { store, storagePath } = await openStore();
+    const id = await legacyRow(store, 'tool_observation', JSON.stringify({ toolName: 'Bash', toolInput: { command }, toolOutput: 'ok' }));
+
+    await apply(store, storagePath);
+
+    const stored = contentOf(store, id);
+    expect(stored).not.toContain(credential);
+    expect(JSON.parse(stored)).toEqual({ toolName: 'Bash', toolInput: { command: expected }, toolOutput: 'ok' });
+    expect((await apply(store, storagePath)).rowChanges).toEqual([]);
+  });
+
   it('still redacts other event types as one text', async () => {
     const { store, storagePath } = await openStore();
     const content = '{"note":"echo <private>x</private> done"}';
