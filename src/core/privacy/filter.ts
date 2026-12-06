@@ -169,6 +169,8 @@ interface Redacted {
   count: number;
   /** When tracked: where each character is in the text the rules started from, -1 for a marker they put in. */
   from?: Int32Array;
+  /** Where the markers are that a rule put in for a match it kept whole, which hide nothing. */
+  empty?: number[];
 }
 
 const INSERTED = '[REDACTED]';
@@ -178,19 +180,23 @@ function applyRule(state: Redacted, { pattern, keep }: Rule, stopsAt?: (start: n
   pattern.lastIndex = 0;
   let text = '';
   const kept: Array<[number, number]> = [];
+  const added: number[] = [];
   let cursor = 0;
   for (const match of state.text.matchAll(pattern)) {
     if (stopsAt?.(match.index!, match.index! + match[0].length)) return undefined;
     const length = keep(match);
     if (length === undefined) continue;
     const end = match.index! + length;
-    text += state.text.slice(cursor, end) + INSERTED;
+    text += state.text.slice(cursor, end);
+    if (end === match.index! + match[0].length) added.push(text.length);
+    text += INSERTED;
     kept.push([cursor, end]);
     cursor = match.index! + match[0].length;
   }
   if (kept.length === 0) return state;
   text += state.text.slice(cursor);
-  if (!state.from) return { text, count: state.count + kept.length };
+  const empty = [...movedEmpty(state, kept, cursor), ...added].sort((a, b) => a - b);
+  if (!state.from) return { text, count: state.count + kept.length, empty };
 
   const from = new Int32Array(text.length);
   let at = 0;
@@ -201,13 +207,46 @@ function applyRule(state: Redacted, { pattern, keep }: Rule, stopsAt?: (start: n
     at += INSERTED.length;
   }
   from.set(state.from.subarray(cursor), at);
-  return { text, count: state.count + kept.length, from };
+  return { text, count: state.count + kept.length, from, empty };
 }
 
-function applyRulesTracked({ text, count }: Redacted, rules: Rule[]): Redacted {
+/** Where the empty markers of `state` are once a rule kept `kept` and the text from `cursor`; one it hid is gone. */
+function movedEmpty(state: Redacted, kept: Array<[number, number]>, cursor: number): number[] {
+  const moved: number[] = [];
+  let at = 0;
+  for (const [start, end] of [...kept, [cursor, state.text.length]]) {
+    for (const marker of state.empty ?? []) {
+      if (marker >= start && marker + INSERTED.length <= end) moved.push(at + marker - start);
+    }
+    at += end - start + INSERTED.length;
+  }
+  return moved;
+}
+
+/**
+ * The text without each empty marker right before another `[REDACTED]`. The
+ * CLI rule keeps the option, so a value that is only that marker gave
+ * uncollapsed text a second one that hides nothing (#315). Taken out only
+ * after the last rule, so every rule sees what it saw before: one matching
+ * on the text's length or on two markers hid what it hid then. Before
+ * `[PRIVATE]` the marker stays, the form rows were stored in, and collapsed
+ * text is the same either way.
+ */
+function withoutEmptyMarkers({ text, count, empty }: Redacted): { content: string; count: number } {
+  let content = text;
+  let removed = 0;
+  for (const marker of [...(empty ?? [])].reverse()) {
+    if (!content.startsWith(INSERTED, marker + INSERTED.length)) continue;
+    content = content.slice(0, marker) + content.slice(marker + INSERTED.length);
+    removed++;
+  }
+  return { content, count: count - removed };
+}
+
+function applyRulesTracked({ text, count, empty }: Redacted, rules: Rule[]): Redacted {
   const from = new Int32Array(text.length);
   for (let i = 0; i < from.length; i++) from[i] = i;
-  let state: Redacted = { text, count, from };
+  let state: Redacted = { text, count, from, empty };
   for (const rule of rules) state = applyRule(state, rule)!;
   return state;
 }
@@ -283,13 +322,12 @@ function redactCredentials(text: string, rules: (stop: boolean) => Rule[]): { co
       // from here on unless kept whole, which only asks more of stopping.
       const stopping = applyRulesTracked(state, stoppingRules.slice(i));
       const through = applyRulesTracked(state, throughRules.slice(i));
-      const kept = stopping.text === through.text || stoppingHidesAll(state.text, stopping, through) ? stopping : through;
-      return { content: kept.text, count: kept.count };
+      return withoutEmptyMarkers(stopping.text === through.text || stoppingHidesAll(state.text, stopping, through) ? stopping : through);
     }
     if (next !== state) markerStarts = undefined;
     state = next;
   }
-  return { content: state.text, count: state.count };
+  return withoutEmptyMarkers(state);
 }
 
 function maskSensitiveString(value: string): string {

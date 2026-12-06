@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyPrivacyFilter, maskSensitiveInput, showsAllTextOf } from '../../src/core/privacy/index.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, maskSensitiveInput, showsAllTextOf } from '../../src/core/privacy/index.js';
 import type { Config } from '../../src/core/types.js';
 
 const privacy: Config['privacy'] = {
@@ -477,6 +477,60 @@ describe('a credential right before a private tag', () => {
     ['a CLI option', 'deploy --token <private>x</private> next', 'deploy --token [REDACTED] [PRIVATE]\nnext']
   ])('keeps the marker that is all of the value of %s', (_label, input, expected) => {
     expect(applyPrivacyFilter(input, privacy).content).toBe(expected);
+  });
+
+  // #315: the CLI rule keeps the option, so a value that is only a
+  // [REDACTED] marker leaves nothing for it to hide.
+  it.each([
+    ['an equals sign', 'npm test -- --token=[REDACTED]'],
+    ['a space', 'npm test -- --token [REDACTED] next']
+  ])('adds no marker after a CLI option with %s whose value is only [REDACTED]', (_label, input) => {
+    expect(applyPrivacyFilter(input, privacy, { collapseMarkers: false }).content).toBe(input);
+    expect(maskSensitiveInput({ command: input }, privacy).command).toBe(input);
+    expect(maskSensitiveInput({ command: input }).command).toBe(input);
+  });
+
+  it('still masks a CLI value once without collapsing, and leaves it as it is the second time', () => {
+    const once = applyPrivacyFilter('npm test -- --token=abc123', privacy, { collapseMarkers: false }).content;
+
+    expect(once).toBe('npm test -- --token=[REDACTED]');
+    expect(applyPrivacyFilter(once, privacy, { collapseMarkers: false }).content).toBe(once);
+  });
+
+  it('counts no match for a CLI option whose value is only [REDACTED]', () => {
+    expect(applyPrivacyFilter('npm test -- --token=[REDACTED]', privacy).metadata.patternMatchCount).toBe(0);
+    expect(applyPrivacyFilter('npm test -- --token=abc123', privacy).metadata.patternMatchCount).toBe(1);
+  });
+
+  it('stores a CLI secret option in tool input with one marker', () => {
+    expect(maskSensitiveInput({ command: 'npm test -- --token=abc123' }, privacy).command).toBe('npm test -- --token=[REDACTED]');
+    expect(maskSensitiveInput({ command: 'npm test -- --token abc123 next' }, privacy).command).toBe('npm test -- --token [REDACTED] next');
+    // Before [PRIVATE] the marker is still put in: the form rows were stored in.
+    expect(maskSensitiveInput({ command: 'npm test -- --token <private>x</private> next' }, privacy).command)
+      .toBe('npm test -- --token [REDACTED][PRIVATE] next');
+  });
+
+  // Collapsed, the two markers merged anyway, so prompts and responses are
+  // stored as before and the rows stored then still match on re-import (#306).
+  it.each([
+    ['npm test -- --token=abc123', 'npm test -- --token=[REDACTED] '],
+    ['npm test -- --token [REDACTED] next', 'npm test -- --token [REDACTED] next'],
+    ['npm test -- --token <private>x</private> next', 'npm test -- --token [REDACTED] [PRIVATE]\nnext']
+  ])('stores %j collapsed as it did before', (input, stored) => {
+    expect(applyPrivacyFilterUntilSettled(input, privacy).content).toBe(stored);
+  });
+
+  // The rules after the CLI rule still see its marker: one matching on the
+  // text's length or on two markers hid the rest of the line through it.
+  it.each([
+    ['.{25,}', '[REDACTED] ', '[REDACTED]'],
+    ['(?:\\[REDACTED\\]){2} foo', '--token=[REDACTED] ', '--token=[REDACTED]']
+  ])('still hides what config pattern %s hid after a CLI option whose value is only [REDACTED]', (pattern, stored, toolInput) => {
+    const custom: Config['privacy'] = { ...privacy, excludePatterns: [...privacy.excludePatterns, pattern] };
+    const input = '--token=[REDACTED] foo=hunter2';
+
+    expect(applyPrivacyFilterUntilSettled(input, custom).content).toBe(stored);
+    expect(maskSensitiveInput({ command: input }, custom).command).toBe(toolInput);
   });
 
   it('keeps the marker where a character the value cannot hold follows it', () => {
