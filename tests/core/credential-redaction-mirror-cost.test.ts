@@ -20,7 +20,7 @@ vi.mock('../../src/core/privacy/filter.js', async (importOriginal) => {
 });
 
 const { planMarkdownRedaction } = await import('../../src/core/operations/credential-redaction.js');
-const { formatMirrorEntry } = await import('../../src/core/markdown-mirror.js');
+const { legacyMirrorEntry } = await import('../helpers/legacy-mirror-entry.js');
 
 const roots: string[] = [];
 afterEach(() => {
@@ -34,7 +34,7 @@ function assembledTag(depth: number): string {
   return tag;
 }
 
-/** The filter passes one run takes over a mirror file holding one entry with `category`. */
+/** The filter passes one run takes over a mirror file, written before #318, holding one entry with `category`. */
 function filterPasses(category: string): number {
   const storagePath = mkdtempSync(path.join(tmpdir(), 'cml-redact-mirror-cost-'));
   roots.push(storagePath);
@@ -50,7 +50,7 @@ function filterPasses(category: string): number {
     contentHash: 'h1',
     metadata: { category }
   } as MemoryEvent;
-  writeFileSync(filePath, formatMirrorEntry(event), 'utf8');
+  writeFileSync(filePath, legacyMirrorEntry(event), 'utf8');
 
   calls.filter = 0;
   planMarkdownRedaction(storagePath, { apply: true });

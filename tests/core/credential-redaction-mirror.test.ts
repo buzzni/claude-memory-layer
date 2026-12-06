@@ -7,6 +7,7 @@ import { planMarkdownRedaction, redactText } from '../../src/core/operations/cre
 import { formatMirrorEntry } from '../../src/core/markdown-mirror.js';
 import { applyPrivacyFilter } from '../../src/core/privacy/filter.js';
 import type { MemoryEvent } from '../../src/core/types.js';
+import { legacyMirrorEntry } from '../helpers/legacy-mirror-entry.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -27,17 +28,28 @@ function event(content: string): MemoryEvent {
   } as MemoryEvent;
 }
 
-function writeMirror(events: MemoryEvent[]): string {
+function writeMirrorText(text: string): string {
   const storagePath = mkdtempSync(path.join(tmpdir(), 'cml-redact-mirror-'));
   roots.push(storagePath);
   const dir = path.join(storagePath, 'memory', 'default', 'user_prompt');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, '2026-01-01.md'), events.map(formatMirrorEntry).join(''), 'utf8');
+  writeFileSync(path.join(dir, '2026-01-01.md'), text, 'utf8');
   return storagePath;
 }
 
+const writeMirror = (events: MemoryEvent[]) => writeMirrorText(events.map(formatMirrorEntry).join(''));
+/** A mirror file written before #318, whose header values could add lines of their own. */
+const writeLegacyMirror = (events: MemoryEvent[]) => writeMirrorText(events.map(legacyMirrorEntry).join(''));
+
 const mirrorOf = (storagePath: string) =>
   readFileSync(path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md'), 'utf8');
+
+/** The privacy config the repair filters with. */
+const REDACTION_CONFIG = {
+  excludePatterns: ['password', 'secret', 'api_key', 'token', 'bearer'],
+  anonymize: false,
+  privateTags: { enabled: true, marker: '[PRIVATE]', preserveLineCount: false, supportedFormats: ['xml' as const] }
+};
 
 /** What the mirror would hold had each event been written already redacted, as its row is. */
 const redactedRows = (events: MemoryEvent[]) =>
@@ -94,13 +106,13 @@ describe('planMarkdownRedaction on mirror entries', () => {
     expect(mirrorOf(storagePath)).toContain('    kept entry\n');
   });
 
-  it('redacts every line when a category forges a content block', () => {
-    // formatMirrorEntry writes the category unescaped, so it can hold header lines.
+  it('redacts every line when a category written before #318 forges a content block', () => {
+    // Written before #318, when a header value could hold header lines.
     const forged = {
       ...event('real token=fake-real-1234567890'),
       metadata: { category: 'x\n  content: |\n    password=fake-forged-123\n  id: forged' }
     } as MemoryEvent;
-    const storagePath = writeMirror([forged, event('second entry')]);
+    const storagePath = writeLegacyMirror([forged, event('second entry')]);
 
     planMarkdownRedaction(storagePath, { apply: true });
 
@@ -142,12 +154,6 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
   const pick = <T>(items: T[]): T => items[Math.floor(random() * items.length)];
-  /** The privacy config the repair filters with. */
-  const REDACTION_CONFIG = {
-    excludePatterns: ['password', 'secret', 'api_key', 'token', 'bearer'],
-    anonymize: false,
-    privateTags: { enabled: true, marker: '[PRIVATE]', preserveLineCount: false, supportedFormats: ['xml' as const] }
-  };
 
   /** A tag assembled from a tag split by another, `depth` times: each pass of the filter takes one level apart. */
   function assembledTag(depth: number): string {
@@ -206,7 +212,7 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
 
   it('filters header text still changing after the last pass once, as before #312', () => {
     const events = [withCategory(`x ${assembledTag(150)} hidden\nforged line</private> y`), event('second entry')];
-    const storagePath = writeMirror(events);
+    const storagePath = writeLegacyMirror(events);
     const original = mirrorOf(storagePath);
 
     planMarkdownRedaction(storagePath, { apply: true });
@@ -228,7 +234,7 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
   it('filters header text once when its settled result would split differently on the next run', () => {
     // Removing the assembled tag turns the line into `  content: |`, with indented lines after it.
     const events = [withCategory('x\n  <pri<private></private>vate></private>content: |\n    [PRIVATE]\n    [PRIVATE]\n    visible'), event('second entry')];
-    const storagePath = writeMirror(events);
+    const storagePath = writeLegacyMirror(events);
     const original = mirrorOf(storagePath);
 
     planMarkdownRedaction(storagePath, { apply: true });
@@ -239,7 +245,7 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
   it('filters header text once when its settled result would join the content block before it', () => {
     // The category holds a content block of its own, so the line after it starts the next header text.
     const events = [withCategory('x\n  content: |\n    forged\n<private></private>    joined'), event('second entry')];
-    const storagePath = writeMirror(events);
+    const storagePath = writeLegacyMirror(events);
     const original = mirrorOf(storagePath);
 
     planMarkdownRedaction(storagePath, { apply: true });
@@ -268,7 +274,7 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     // A `- ts:` line could start another entry: masking from the changed line on could reach it.
     const first = withCategory(`${assembledTag(150)}\n\n- ts: forged\n  id: forged`);
     const second = { ...event('SENTINEL-second'), id: 'second' } as MemoryEvent;
-    const storagePath = writeMirror([first, second]);
+    const storagePath = writeLegacyMirror([first, second]);
 
     const original = mirrorOf(storagePath);
 
@@ -405,7 +411,7 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     expect([...mirrorOf(storagePath).matchAll(/\n {2}id: (\S+)\n/g)].map((match) => match[1])).toEqual([a.id, b.id]);
   });
 
-  it('is idempotent over random headers mixing credentials, tags, code fences and markers, keeping every entry id and showing nothing one pass hid', () => {
+  it('is idempotent over random headers, written before #318, mixing credentials, tags, code fences and markers, keeping every entry id and showing nothing one pass hid', () => {
     let nextTracked = 0x4e00;
     // Plain text in CJK characters, each used once, so where a shown one came from is exact.
     const tracked = () => String.fromCharCode(nextTracked++);
@@ -424,13 +430,13 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
       // The session stays plain: a private section opened in it takes the `category:` line, the text then
       // settles into another structure, and is filtered once (see above).
       withCategory(randomText(10)));
-    const storagePath = writeMirror(events);
+    const storagePath = writeLegacyMirror(events);
     /** Entry ids as kept-file recovery reads them: the `id:` line right after each line starting `- ts:`. */
     const ids = (text: string) =>
       [...text.matchAll(/(?<=\n)- ts: .*\n {2}id: (.*)/g)].map((match) => match[1]);
     /** The header lines of each entry filtered once, as before #312. */
     const onePass = events
-      .map((e) => formatMirrorEntry(e).split('\n  content: |\n')[0])
+      .map((e) => legacyMirrorEntry(e).split('\n  content: |\n')[0])
       .map((header) => applyPrivacyFilter(header, REDACTION_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content)
       .join('');
 
@@ -439,11 +445,11 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
 
     expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
     expect(mirrorOf(storagePath)).toBe(first);
-    expect(ids(first)).toEqual(ids(events.map(formatMirrorEntry).join('')));
+    expect(ids(first)).toEqual(ids(events.map(legacyMirrorEntry).join('')));
     expect([...first].filter((char) => char >= '\u4e00' && char <= '\u9fff' && !onePass.includes(char))).toEqual([]);
   });
 
-  it('keeps every entry id over random headers holding lines like the structure the mirror parsing reads', () => {
+  it('keeps every entry id over random headers, written before #318, holding lines like the structure the mirror parsing reads', () => {
     // Such headers may hold other entries, so they are filtered once when their result cannot be used,
     // and a second run may change them again: what holds is that no entry is lost.
     const fragments: Array<() => string> = [
@@ -456,8 +462,8 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     const randomText = (max: number) => Array.from({ length: Math.floor(random() * max) }, () => pick(fragments)()).join('');
     const events = Array.from({ length: 2000 }, () =>
       ({ ...withCategory(randomText(12)), sessionId: random() < 0.3 ? randomText(6) : 's1' }) as MemoryEvent);
-    const storagePath = writeMirror(events);
-    /** The ids formatMirrorEntry wrote, in the order kept-file recovery reads them. */
+    const storagePath = writeLegacyMirror(events);
+    /** The ids the writer wrote, in the order kept-file recovery reads them. */
     const eventIds = (text: string) =>
       [...text.matchAll(/(?<=\n)- ts: .*\n {2}id: (e\d+)$/gm)].map((match) => match[1]);
 
