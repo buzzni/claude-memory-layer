@@ -626,8 +626,8 @@ function redactMirrorText(text: string): string {
     while (i < lines.length && lines[i].startsWith(MIRROR_CONTENT_INDENT)) i++;
     if (i === start) continue;
     // The header line stays out of the filter: an unclosed tag in a line
-    // before it (formatMirrorEntry writes the category unescaped) masks to
-    // the end of that text, and would take the header with it.
+    // before it (formatMirrorEntry writes the category's tags as they are)
+    // masks to the end of that text, and would take the header with it.
     other.pop();
     flushOther();
     out.push(MIRROR_CONTENT_HEADER);
@@ -840,6 +840,64 @@ function replaceMirrorFile(filePath: string, fd: number, redacted: string, keptP
   }
 }
 
+/** Repair runs over an entry's header, as written before #318, whose result a value is held to. */
+const HEADER_RUNS = 3;
+/** Longer header text is masked, not filtered: the hook writing the entry would pay for the passes. */
+const MAX_FILTERED_HEADER = 4096;
+/** What a header value is written as when filtering cannot show it hides what the repair hid. */
+const MASKED_HEADER_VALUE = '[PRIVATE]';
+const MARKER_OR_LINE_END = /\n|\[(?:PRIVATE|REDACTED)\]/;
+/**
+ * An id as randomUUID makes one, hex digits and dashes. No rule matches such
+ * a line, and the id line follows only the `- ts:` line, which opens nothing
+ * that reaches it: the repair leaves it as it is.
+ */
+const GENERATED_ID = /^[0-9a-f-]+$/i;
+
+/**
+ * The header values of a mirror entry when one of them holds a line end, for
+ * formatMirrorEntry to write each on one line (#318). `header` is the entry's
+ * header lines as written before #318, the values as they are; `values` are
+ * those after the id, in header order.
+ *
+ * Written so, the values were lines of the file, and the repair showed what
+ * it made of those lines. On one line, a rule that needs a line break
+ * (`--token` and its value, `Bearer` and its token, a URL and the password
+ * pasted under it) no longer matches, and the lines around a value no longer
+ * act on it as they did: a tag closed on another line, a code span, a forged
+ * content block the repair filtered apart. So each value is filtered until it
+ * settles, and kept only when each piece of it between line breaks and
+ * markers is text that `header` still shows after HEADER_RUNS repair runs, or
+ * once the runs settle; any other value is masked whole. Each run hides only
+ * more, so the repair of the entry written now shows nothing that up to
+ * HEADER_RUNS runs over the entry written before #318 hid.
+ *
+ * The id is never filtered, as kept-file recovery finds entries by it: an id
+ * changed to another id's text made two entries one to recovery (recheck 2
+ * of #318). It is kept as it is when the repair leaves its line as it is,
+ * which a generated id always is, header too long or not, and masked whole
+ * otherwise; recovery takes an entry with a masked id for no other.
+ */
+export function filterMirrorHeaderValues(header: string, id: string, values: string[]): { id: string; values: string[] } {
+  if (header.length > MAX_FILTERED_HEADER) {
+    return { id: GENERATED_ID.test(id) ? id : MASKED_HEADER_VALUE, values: values.map(() => MASKED_HEADER_VALUE) };
+  }
+  let shown = header;
+  for (let run = 0; run < HEADER_RUNS; run++) {
+    const next = redactMirrorText(shown);
+    if (next === shown) break;
+    shown = next;
+  }
+  return {
+    id: shown.includes(`\n  id: ${id}\n`) ? id : MASKED_HEADER_VALUE,
+    values: values.map((value) => {
+      const settled = filterUntilSettled(value, redactValueText, () => undefined);
+      const kept = settled?.split(MARKER_OR_LINE_END).every((piece) => shown.includes(piece));
+      return kept ? settled! : MASKED_HEADER_VALUE;
+    })
+  };
+}
+
 const MIRROR_ENTRY_START = '\n- ts: ';
 
 /**
@@ -866,11 +924,33 @@ function recoverKeptFile(keptPath: string, filePath: string, old: string): void 
   fs.rmSync(keptPath);
 }
 
+/** An id that may stand for more than one event's, see redactedEntriesMissingFrom. */
+const AMBIGUOUS_ID = /[\\[\]]/;
+
 /** `text` cut before each entry header; the first piece may be text before any entry. */
 function mirrorEntries(text: string): string[] {
   const starts = [0];
   for (let i = text.indexOf(MIRROR_ENTRY_START, 1); i !== -1; i = text.indexOf(MIRROR_ENTRY_START, i + 1)) starts.push(i);
   return starts.map((start, k) => text.slice(start, starts[k + 1] ?? text.length));
+}
+
+/** A content block: its header and an indented line, whatever the line ends. */
+const CONTENT_BLOCK = /\n {2}content: \|\r?\n {4}/;
+
+/**
+ * `text` cut into entries, each running on to its content block. A line in a
+ * header written before #318 can start a piece of its own (#318), and the
+ * entry's content block then sits in a later piece: added apart, the first
+ * piece had no content block, and the next entry's header joined its text,
+ * where a private section it opened could mask that entry's id line.
+ */
+function wholeMirrorEntries(text: string): string[] {
+  const entries: string[] = [];
+  for (const piece of mirrorEntries(text)) {
+    if (entries.length > 0 && !CONTENT_BLOCK.test(entries[entries.length - 1])) entries[entries.length - 1] += piece;
+    else entries.push(piece);
+  }
+  return entries;
 }
 
 /** The event id formatMirrorEntry writes on the line right after the entry's `- ts:` header. */
@@ -885,21 +965,27 @@ function mirrorEntryId(entry: string): string | undefined {
  * Hooks may have written entries between the copied ones, so an entry is
  * looked up by its event id, and it counts as held only when an entry with
  * that id is exactly the redacted old one: a copy cut short while the entry
- * was being written still lacks the rest. A piece with no id (text before the
- * first entry, or a broken one) counts as held only when its redacted text is
- * in `current` as it is. Anything else is added, redacted: at worst a
- * duplicate, never the old text.
+ * was being written still lacks the rest. Text with no entry header counts
+ * as held only when its redacted text is in `current` as it is. An entry is
+ * never held when its id cannot be read (one holding a space, or a line ending
+ * in CRLF) or holds a backslash or a bracket: such an entry may read like
+ * another event's (an escaped id reads like one holding the escape as text, a
+ * masked one reads `[PRIVATE]`, see formatMirrorEntry, and an unread one is
+ * matched by its text alone), and taking one for another would drop it.
+ * Anything else is added, redacted: at worst a duplicate, never the old text.
  */
 function redactedEntriesMissingFrom(current: string, old: string): string {
   const held = new Map<string, string[]>();
-  for (const entry of mirrorEntries(current)) {
+  for (const entry of wholeMirrorEntries(current)) {
     const id = mirrorEntryId(entry);
     if (id !== undefined) held.set(id, [...(held.get(id) ?? []), entry]);
   }
-  return mirrorEntries(old)
-    .map((entry) => ({ id: mirrorEntryId(entry), redacted: redactMirrorText(entry) }))
-    .filter(({ id, redacted }) =>
-      id === undefined ? !current.includes(redacted) : !held.get(id)?.includes(redacted))
+  return wholeMirrorEntries(old)
+    .map((entry) => ({ entry, id: mirrorEntryId(entry), redacted: redactMirrorText(entry) }))
+    .filter(({ entry, id, redacted }) => {
+      if (!entry.includes(MIRROR_ENTRY_START)) return !current.includes(redacted);
+      return id === undefined || AMBIGUOUS_ID.test(id) || !held.get(id)?.includes(redacted);
+    })
     .map(({ redacted }) => redacted)
     .join('');
 }

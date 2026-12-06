@@ -110,7 +110,7 @@ describe('redact-credentials over rows with an unclosed <private> tag', () => {
   });
 
   it('keeps the content header of an entry whose category holds an unclosed tag', async () => {
-    // formatMirrorEntry writes the category unescaped, so a header line can carry a tag.
+    // formatMirrorEntry writes the category's tags as they are, so a header line can carry one.
     const { store, storagePath, events, mirrorFile } = await storeWithMirror([
       event('first api_key=sk-live-1234567890abcdef', { category: 'notes <private>' }),
       event('second entry', { category: 'notes <private>' })

@@ -228,8 +228,8 @@ export function resolveForgetSelection(
  * then the vectors of exactly the deleted ids. A session takes every row whatever wrote it,
  * unlike the force-reimport scope (`importedFrom`).
  *
- * The store's markdown mirror is left as it is (#276): it writes the category unescaped, so one
- * entry cannot be cut out of a shared day file safely.
+ * The store's markdown mirror is left as it is (#276): files written before #318 hold header
+ * values that span lines, so one entry cannot be cut out of a shared day file safely.
  *
  * An event's vectors are removed even when SQLite no longer has the row, so a re-run after a
  * vector failure finishes the cleanup. A session's vectors are picked by the ids the delete
