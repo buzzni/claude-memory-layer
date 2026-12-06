@@ -62,7 +62,8 @@ function randomRow(): string {
  * did before #290. redactText now repeats it until nothing changes (#308),
  * and a later pass over a row the first one broke pairs tags across values.
  * A credential value ends at an escape right after a marker, as the value
- * filtered on its own ends at the newline (#323).
+ * filtered on its own ends at the newline, and does not start at an escaped
+ * quote (#323).
  */
 const redactRowOnce = (row: string) => applyPrivacyFilter(row, {
   excludePatterns: ['password', 'secret', 'api_key', 'token', 'bearer'],

@@ -166,12 +166,12 @@ function redactValueText(value: string): string {
  * across values hiding a closing tag, or a credential match running on past
  * an escape such as `\n`. So the row is first filtered as one string, as
  * before, but with a value ending at an escape right after a marker, as it
- * ends at the newline when the value is filtered on its own (#323). Characters
- * the row does not hold mark where each value starts and ends, and each value
- * starts from its own part of that result. A value whose mark a mask crossed
- * keeps only its text before the first marker or after the last one. Keys are
- * not filtered, as the hook leaves them. A row that is not JSON is filtered as
- * text.
+ * ends at the newline when the value is filtered on its own, and not starting
+ * at an escaped quote (#323). Characters the row does not hold mark where each
+ * value starts and ends, and each value starts from its own part of that
+ * result. A value whose mark a mask crossed keeps only its text before the
+ * first marker or after the last one. Keys are not filtered, as the hook
+ * leaves them. A row that is not JSON is filtered as text.
  */
 export function redactToolObservation(value: string): string {
   let parsed: unknown;

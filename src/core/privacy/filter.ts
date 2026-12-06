@@ -53,15 +53,18 @@ const NOT_A_SECRET_VALUE =
  *
  * With `json`, the text is JSON, where a value's newline, tab or quote is an
  * escape (`\n`) whose backslash `chars` holds. An escape right after a marker
- * ends the value there, as the character it stands for would (#323).
+ * ends the value there, as the character it stands for would (#323). A value
+ * starts after a space, `=`, `:`, `@` or a quote, never a backslash, so `\"`
+ * there is a quote, and the value does not start: `--token "` is no value.
  */
 const secretValue = (valueChars: string, stop: boolean, json = false): string => {
   const chars = json
     ? `(?:(?!(?<=\\[(?:PRIVATE|REDACTED)(?:: unclosed)?\\])\\\\(?:[nrtf"]|u000[bB]))${valueChars})`
     : valueChars;
-  if (!stop) return `${chars}+`;
+  const start = json ? '(?!\\\\")' : '';
+  if (!stop) return `${start}${chars}+`;
   const endingMarker = `\\[(?:PRIVATE|REDACTED)(?:: unclosed)?\\](?!${chars})`;
-  return `(?:(?:(?!${endingMarker})${chars})+|(?=${endingMarker}))`;
+  return `${start}(?:(?:(?!${endingMarker})${chars})+|(?=${endingMarker}))`;
 };
 
 /**
@@ -363,8 +366,8 @@ function maskSensitiveString(value: string): string {
  *
  * `json: true` reads the content as JSON text: a credential value ends at an
  * escape such as `\n` right after a marker, as the value filtered on its own
- * ends at the newline (#323). Only for the repair's pass over a whole
- * tool_observation row.
+ * ends at the newline, and does not start at an escaped quote (#323). Only
+ * for the repair's pass over a whole tool_observation row.
  */
 export function applyPrivacyFilter(
   content: string,
