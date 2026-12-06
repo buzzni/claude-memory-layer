@@ -359,14 +359,13 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
   });
 
   it.each([
-    ['CRLF', 'its id', '\r\n', { id: 'second<private>-suffix</private>', content: 'plain content```' }],
-    ['CR', 'its id', '\r', { id: 'second<private>-suffix</private>', content: 'plain content```' }],
-    ['CRLF', 'its content', '\r\n', { id: 'second', content: '<private>INNOCENT</private>```' }],
-    ['CR', 'its content', '\r', { id: 'second', content: '<private>INNOCENT</private>```' }]
-  ])('leaves the next entry in a file with %s line ends as one pass leaves it, though settling would change %s', (_, __, lineEnd, second) => {
-    // The split sees no content block, so the whole file is one text, and a further pass would mask a private
-    // section of the next entry that the code span the first entry opened hid from the first pass.
-    const events = [withCategory('api_key: ```'), { ...event(second.content), id: second.id } as MemoryEvent];
+    ['CRLF', '\r\n'],
+    ['CR', '\r']
+  ])('leaves the next entry in a file with %s line ends as one pass leaves it, though split into entries it would change its id', (_, lineEnd) => {
+    // Split at `\n` alone, the file is one text, and the code span the first entry opens hides a private section of
+    // the next entry's id from the pass. Split into entries, that section is masked, changing the id line that
+    // kept-file recovery looks the entry up by.
+    const events = [withCategory('api_key: ```'), { ...event('plain content```'), id: 'second<private>-suffix</private>' } as MemoryEvent];
     const storagePath = writeMirror([]);
     const filePath = path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md');
     const original = events.map(formatMirrorEntry).join('').replace(/\n/g, lineEnd);
@@ -375,6 +374,24 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     planMarkdownRedaction(storagePath, { apply: true });
 
     expect(mirrorOf(storagePath)).toBe(redactedOnce(original));
+  });
+
+  it.each([
+    ['CRLF', '\r\n'],
+    ['CR', '\r']
+  ])('masks a private section of the next entry in a file with %s line ends as its row, which one pass over the whole file left in a code span', (_, lineEnd) => {
+    const events = [withCategory('api_key: ```'), { ...event('<private>INNOCENT</private>```'), id: 'second' } as MemoryEvent];
+    const storagePath = writeMirror([]);
+    const filePath = path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md');
+    const lf = events.map(formatMirrorEntry).join('');
+    writeFileSync(filePath, lf.replace(/\n/g, lineEnd), 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    // Split into entries, the file shows no text that one pass hid: as the LF file, its line ends kept.
+    expect(mirrorOf(storagePath)).toBe(redactedOnce(lf).replace(/\n/g, lineEnd));
+    expect(mirrorOf(storagePath)).not.toContain('INNOCENT');
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
   });
 
   it('filters header text once when settling would change a line like an id, which kept-file recovery looks entries up by', () => {

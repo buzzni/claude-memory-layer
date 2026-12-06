@@ -606,36 +606,126 @@ const MIRROR_CONTENT_INDENT = '    ';
  * block is redacted on its own, as text (a tool_observation row is redacted
  * value by value, see redactToolObservation), and everything outside
  * one (headers, or a file not in the mirror format) keeps its whitespace.
+ *
+ * A file whose line ends an outside tool changed to CRLF or CR, all or some,
+ * showed no content block when split at `\n` alone: it ran as header text,
+ * filtered once, from one entry into the next (#321). Split at its own line
+ * ends, it is redacted entry by entry, as an LF file is, but a private section
+ * or a code span then no longer runs from one entry into the next, and what it
+ * masked there would show. So the entries are kept only when they show no
+ * text that the file split at `\n` alone shows masked, and leave its lines
+ * like an id as that does (#320). Otherwise what that split gives is split
+ * into entries in turn, on the same terms: it can only mask more, and a run
+ * after it would split it so. Failing that, the file is redacted as before,
+ * and the next run may change it again.
  */
 function redactMirrorText(text: string): string {
-  const lines = text.split('\n');
-  const out: string[] = [];
-  let other: string[] = [];
-  const flushOther = () => {
-    if (other.length === 0) return;
-    out.push(redactMirrorHeaderText(other.join('\n')));
-    other = [];
-  };
+  // Split at `\n`, no line of a block holds one.
+  const asBefore = redactMirrorEntries(text, LF)!;
+  if (!text.includes('\r')) return asBefore;
+  const keeps = (entries: string | undefined): entries is string =>
+    entries !== undefined && showsOnlyTextOf(asBefore, entries) && sameIdLines(asBefore, entries);
+  const entries = redactMirrorEntries(text, ANY_LINE_END);
+  if (keeps(entries)) return entries;
+  const further = redactMirrorEntries(asBefore, ANY_LINE_END);
+  return keeps(further) ? further : asBefore;
+}
 
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i++];
-    other.push(line);
-    if (line !== MIRROR_CONTENT_HEADER) continue;
-    const start = i;
-    while (i < lines.length && lines[i].startsWith(MIRROR_CONTENT_INDENT)) i++;
-    if (i === start) continue;
+/** The line ends formatMirrorEntry writes, and those an outside tool may leave instead. */
+const LF = /\n/g;
+const ANY_LINE_END = /\r\n|\r|\n/g;
+/** The lines of a content block end as its header does. */
+const BLOCK_LINE_ENDS: Record<string, RegExp> = { '\n': LF, '\r\n': /\r\n/g, '\r': /\r/g };
+
+interface MirrorLine {
+  text: string;
+  /** What ends the line: empty for the last one. */
+  end: string;
+  next: number;
+}
+
+function lineAt(text: string, from: number, lineEnds: RegExp): MirrorLine {
+  lineEnds.lastIndex = from;
+  const end = lineEnds.exec(text);
+  return end
+    ? { text: text.slice(from, end.index), end: end[0], next: end.index + end[0].length }
+    : { text: text.slice(from), end: '', next: text.length };
+}
+
+/**
+ * The mirror text split into lines at `lineEnds`, each content block redacted
+ * on its own and the text between them as header text. Undefined when a block
+ * whose lines end with CRLF or CR holds a `\n`: the filter's lines would not
+ * be its lines.
+ */
+function redactMirrorEntries(text: string, lineEnds: RegExp): string | undefined {
+  let out = '';
+  let otherStart = 0;
+  let previous: MirrorLine | undefined;
+  let line = lineAt(text, 0, lineEnds);
+  for (;;) {
+    const block: MirrorLine[] = [];
+    if (line.text === MIRROR_CONTENT_HEADER && line.end !== '') {
+      const blockLineEnds = BLOCK_LINE_ENDS[line.end];
+      for (let next = lineAt(text, line.next, blockLineEnds); next.text.startsWith(MIRROR_CONTENT_INDENT); next = lineAt(text, next.next, blockLineEnds)) {
+        block.push(next);
+        if (next.end === '') break;
+      }
+    }
+    if (block.length === 0) {
+      if (line.end === '') break;
+      previous = line;
+      line = lineAt(text, line.next, lineEnds);
+      continue;
+    }
+    if (line.end !== '\n' && block.some((l) => l.text.includes('\n'))) return undefined;
     // The header line stays out of the filter: an unclosed tag in a line
     // before it (formatMirrorEntry writes the category's tags as they are)
     // masks to the end of that text, and would take the header with it.
-    other.pop();
-    flushOther();
-    out.push(MIRROR_CONTENT_HEADER);
-    const content = lines.slice(start, i).map((l) => l.slice(MIRROR_CONTENT_INDENT.length)).join('\n');
-    out.push(redactText(content).split('\n').map((l) => `${MIRROR_CONTENT_INDENT}${l}`).join('\n'));
+    const headerStart = line.next - line.end.length - line.text.length;
+    if (previous && headerStart > otherStart) {
+      out += redactMirrorHeaderText(text.slice(otherStart, headerStart - previous.end.length), lineEnds) + previous.end;
+    }
+    const content = block.map((l) => l.text.slice(MIRROR_CONTENT_INDENT.length)).join('\n');
+    const last = block[block.length - 1];
+    out += MIRROR_CONTENT_HEADER + line.end
+      + redactText(content).split('\n').map((l) => `${MIRROR_CONTENT_INDENT}${l}`).join(line.end) + last.end;
+    otherStart = last.next;
+    if (last.end === '') return out;
+    previous = last;
+    line = lineAt(text, last.next, lineEnds);
   }
-  flushOther();
-  return out.join('\n');
+  return out + redactMirrorHeaderText(text.slice(otherStart), lineEnds);
+}
+
+/** What the filter puts in place of text. */
+const MARKER = /\[(?:PRIVATE(?:: unclosed)?|REDACTED)\]/;
+/** A tag the filter removes with no marker when its section is empty. */
+const PRIVATE_TAG = /<\/?private>/gi;
+
+/**
+ * Whether `redacted` shows only text that `shown` shows, in the same order:
+ * each piece of it between markers and whitespace is found in the text of
+ * `shown` between its markers, after the piece before it and never across a
+ * marker. As showsAllTextOf, but a truncation notice is text here, as the
+ * mirror holds it, and a private tag is not: removing an empty section joins
+ * the text around it, which can spell another tag.
+ */
+function showsOnlyTextOf(shown: string, redacted: string): boolean {
+  const parts = shown.replace(PRIVATE_TAG, '').split(MARKER);
+  let part = 0;
+  let at = 0;
+  for (const piece of redacted.replace(PRIVATE_TAG, '').split(MARKER).flatMap((text) => text.split(/\s+/))) {
+    if (!piece) continue;
+    let found = parts[part].indexOf(piece, at);
+    while (found === -1 && ++part < parts.length) {
+      at = 0;
+      found = parts[part].indexOf(piece);
+    }
+    if (found === -1) return false;
+    at = found + piece.length;
+  }
+  return true;
 }
 
 /** The header keys formatMirrorEntry writes. */
@@ -649,8 +739,8 @@ const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
  *
  * The text may hold other entries than its own: past an entry whose content
  * block is empty or damaged, or through a whole file whose line ends a tool
- * changed to CRLF or CR, where the split above sees no content header, and
- * nothing in the text shows where its own entry ends. So against what one
+ * changed to CRLF or CR, where a split at `\n` alone sees no content header,
+ * and nothing in the text shows where its own entry ends. So against what one
  * pass makes of the text, as before #312, the result never shows text that
  * pass masked, never loses text outside a private section or a credential
  * match, and leaves the id lines that kept-file recovery looks entries up by
@@ -660,9 +750,11 @@ const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
  * The settled result is that pass's output filtered further, so it shows
  * nothing that pass masked, and keeps that invariant when:
  * - it settles within the passes allowed;
- * - the text has `\n` line ends only: with CRLF or CR, the text is the whole
- *   file, and a code span one entry opens can hide a private section of the
- *   next one from the first pass (#321);
+ * - the text has `\n` line ends only, or the file is split at CRLF and CR as
+ *   well, where redactMirrorText holds the result to that of a split at `\n`
+ *   alone: with CRLF or CR, that split gives the whole file as the text, and
+ *   a code span one entry opens can hide a private section of the next one
+ *   from the first pass (#321);
  * - it parses as the text did, or the next run splits the file differently:
  *   removing a tag can turn a line into `  content: |` with indented lines
  *   after it, which the next run reads as a content block;
@@ -670,8 +762,8 @@ const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
  * Otherwise the text is filtered once, as before #312, and the next run may
  * change it again.
  */
-function redactMirrorHeaderText(text: string): string {
-  if (text.includes('\r')) return redactValueText(text);
+function redactMirrorHeaderText(text: string, lineEnds: RegExp): string {
+  if (lineEnds === LF && text.includes('\r')) return redactValueText(text);
   const settled = filterUntilSettled(text, redactValueText, () => undefined);
   if (settled === text) return text;
   const once = redactValueText(text);
@@ -682,7 +774,7 @@ function redactMirrorHeaderText(text: string): string {
 const LIKE_ID = /^\s*i\s*d\s*:/i;
 
 const sameIdLines = (once: string, settled: string) => {
-  const idLines = (value: string) => value.split('\n').filter((line) => LIKE_ID.test(line)).join('\n');
+  const idLines = (value: string) => value.split(ANY_LINE_END).filter((line) => LIKE_ID.test(line)).join('\n');
   return idLines(settled) === idLines(once);
 };
 
@@ -695,7 +787,7 @@ const sameIdLines = (once: string, settled: string) => {
 function keepsMirrorStructure(text: string, redacted: string): boolean {
   if (redacted === text) return true;
   const structure = (value: string) => {
-    const lines = value.split('\n');
+    const lines = value.split(ANY_LINE_END);
     return lines
       .map((line, i) => {
         if (line === MIRROR_CONTENT_HEADER) return lines[i + 1]?.startsWith(MIRROR_CONTENT_INDENT) ? 'block' : 'header';
@@ -927,10 +1019,17 @@ function recoverKeptFile(keptPath: string, filePath: string, old: string): void 
 /** An id that may stand for more than one event's, see redactedEntriesMissingFrom. */
 const AMBIGUOUS_ID = /[\\[\]]/;
 
-/** `text` cut before each entry header; the first piece may be text before any entry. */
+/**
+ * `text` cut before each entry header, and before the CR of a CRLF line end
+ * ahead of it, so that an entry added back ends its lines as it did; the
+ * first piece may be text before any entry.
+ */
 function mirrorEntries(text: string): string[] {
   const starts = [0];
-  for (let i = text.indexOf(MIRROR_ENTRY_START, 1); i !== -1; i = text.indexOf(MIRROR_ENTRY_START, i + 1)) starts.push(i);
+  for (let i = text.indexOf(MIRROR_ENTRY_START, 1); i !== -1; i = text.indexOf(MIRROR_ENTRY_START, i + 1)) {
+    const start = text[i - 1] === '\r' ? i - 1 : i;
+    if (start > 0) starts.push(start);
+  }
   return starts.map((start, k) => text.slice(start, starts[k + 1] ?? text.length));
 }
 
@@ -953,11 +1052,15 @@ function wholeMirrorEntries(text: string): string[] {
   return entries;
 }
 
-/** The event id formatMirrorEntry writes on the line right after the entry's `- ts:` header. */
+/**
+ * The event id formatMirrorEntry writes on the line right after the entry's
+ * `- ts:` header, its lines ending with LF or, changed by an outside tool,
+ * with CRLF (#321).
+ */
 function mirrorEntryId(entry: string): string | undefined {
   const [blank, header, idLine] = entry.split('\n', 3);
-  if (blank !== '' || !header?.startsWith('- ts: ')) return undefined;
-  return /^ {2}id: (\S+)$/.exec(idLine ?? '')?.[1];
+  if ((blank !== '' && blank !== '\r') || !header?.startsWith('- ts: ')) return undefined;
+  return /^ {2}id: (\S+)\r?$/.exec(idLine ?? '')?.[1];
 }
 
 /**
@@ -967,8 +1070,8 @@ function mirrorEntryId(entry: string): string | undefined {
  * that id is exactly the redacted old one: a copy cut short while the entry
  * was being written still lacks the rest. Text with no entry header counts
  * as held only when its redacted text is in `current` as it is. An entry is
- * never held when its id cannot be read (one holding a space, or a line ending
- * in CRLF) or holds a backslash or a bracket: such an entry may read like
+ * never held when its id cannot be read (one holding a space, or a file with
+ * CR line ends only) or holds a backslash or a bracket: such an entry may read like
  * another event's (an escaped id reads like one holding the escape as text, a
  * masked one reads `[PRIVATE]`, see formatMirrorEntry, and an unread one is
  * matched by its text alone), and taking one for another would drop it.
