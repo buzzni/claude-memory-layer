@@ -165,11 +165,13 @@ function redactValueText(value: string): string {
  * string hid: a tag opened in one value and closed in another, a code span
  * across values hiding a closing tag, or a credential match running on past
  * an escape such as `\n`. So the row is first filtered as one string, as
- * before, with characters the row does not hold marking where each value
- * starts and ends, and each value starts from its own part of that result. A
- * value whose mark a mask crossed keeps only its text before the first marker
- * or after the last one. Keys are not filtered, as the hook leaves them. A row
- * that is not JSON is filtered as text.
+ * before, but with a value ending at an escape right after a marker, as it
+ * ends at the newline when the value is filtered on its own (#323). Characters
+ * the row does not hold mark where each value starts and ends, and each value
+ * starts from its own part of that result. A value whose mark a mask crossed
+ * keeps only its text before the first marker or after the last one. Keys are
+ * not filtered, as the hook leaves them. A row that is not JSON is filtered as
+ * text.
  */
 export function redactToolObservation(value: string): string {
   let parsed: unknown;
@@ -270,7 +272,7 @@ function redactMarkedValues(value: string, spans: StringValueSpan[]): string[] {
     marked += value.slice(cursor, start + 1) + mark.start + value.slice(start + 1, after) + mark.end;
     cursor = after;
   });
-  const whole = applyPrivacyFilter(marked + value.slice(cursor), REDACTION_PRIVACY_CONFIG, { collapseMarkers: false, maskUnclosed: false }).content;
+  const whole = applyPrivacyFilter(marked + value.slice(cursor), REDACTION_PRIVACY_CONFIG, { collapseMarkers: false, maskUnclosed: false, json: true }).content;
   const markAt = markPositions(whole, new Set(marks.flatMap(({ start, end }) => [start, end])));
   return marks.map(({ start, end }) => redactValueText(decodeStringContent(valueIn(whole, markAt, start, end))));
 }

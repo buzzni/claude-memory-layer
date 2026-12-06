@@ -61,12 +61,14 @@ function randomRow(): string {
  * One pass of the repair's filter over the row as one text: what the repair
  * did before #290. redactText now repeats it until nothing changes (#308),
  * and a later pass over a row the first one broke pairs tags across values.
+ * A credential value ends at an escape right after a marker, as the value
+ * filtered on its own ends at the newline (#323).
  */
 const redactRowOnce = (row: string) => applyPrivacyFilter(row, {
   excludePatterns: ['password', 'secret', 'api_key', 'token', 'bearer'],
   anonymize: false,
   privateTags: { enabled: true, marker: '[PRIVATE]', preserveLineCount: false, supportedFormats: ['xml'] }
-}, { maskUnclosed: false }).content;
+}, { maskUnclosed: false, json: true }).content;
 
 /** The row with every string value replaced: its keys, numbers and layout. */
 const skeleton = (json: string) => json.replace(/"(?:[^"\\]|\\.)*"(\s*:)?/g, (match, colon) => (colon ? match : 'S'));
