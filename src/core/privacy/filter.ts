@@ -50,11 +50,21 @@ const NOT_A_SECRET_VALUE =
  * the marker would store it. A value that is only such a marker is empty, so
  * the rule still redacts what comes before it: the userinfo of
  * `postgres://admin:pw@[PRIVATE]`.
+ *
+ * With `json`, the text is JSON, where a value's newline, tab or quote is an
+ * escape (`\n`) whose backslash `chars` holds. An escape right after a marker
+ * ends the value there, as the character it stands for would (#323). A value
+ * starts after a space, `=`, `:`, `@` or a quote, never a backslash, so `\"`
+ * there is a quote, and the value does not start: `--token "` is no value.
  */
-const secretValue = (chars: string, stop: boolean): string => {
-  if (!stop) return `${chars}+`;
+const secretValue = (valueChars: string, stop: boolean, json = false): string => {
+  const chars = json
+    ? `(?:(?!(?<=\\[(?:PRIVATE|REDACTED)(?:: unclosed)?\\])\\\\(?:[nrtf"]|u000[bB]))${valueChars})`
+    : valueChars;
+  const start = json ? '(?!\\\\")' : '';
+  if (!stop) return `${start}${chars}+`;
   const endingMarker = `\\[(?:PRIVATE|REDACTED)(?:: unclosed)?\\](?!${chars})`;
-  return `(?:(?:(?!${endingMarker})${chars})+|(?=${endingMarker}))`;
+  return `${start}(?:(?:(?!${endingMarker})${chars})+|(?=${endingMarker}))`;
 };
 
 /**
@@ -69,11 +79,11 @@ interface Rule {
 const redactWhole = (pattern: RegExp): Rule => ({ pattern, keep: () => 0 });
 const keepFirstGroup = (pattern: RegExp): Rule => ({ pattern, keep: (match) => match[1].length });
 
-const sensitivePatterns = (stop: boolean): RegExp[] => [
+const sensitivePatterns = (stop: boolean, json: boolean): RegExp[] => [
   // Credential-bearing URLs/connection strings with userinfo before the host.
   // Redact the whole URI so usernames, credentials, hosts, paths, and query
   // params do not leak either.
-  new RegExp(`\\b[a-z][a-z0-9+.-]*://[^\\s'"\`<>/@]+@${secretValue('[^\\s\'"`<>]', stop)}`, 'gi'),
+  new RegExp(`\\b[a-z][a-z0-9+.-]*://[^\\s'"\`<>/@]+@${secretValue('[^\\s\'"`<>]', stop, json)}`, 'gi'),
   // Two guards keep source code out of these rules. Without them a stored
   // discussion of real code gets mangled — `getAccessToken: () => …` became
   // `getAccess[REDACTED] => …` on live data.
@@ -83,10 +93,10 @@ const sensitivePatterns = (stop: boolean): RegExp[] => [
   // optional prefix group. The trailing guard rejects values that are plainly
   // code rather than a secret: a type annotation, an arrow function, or an
   // opening bracket.
-  new RegExp(`(?<![A-Za-z0-9])(?:[\\w.-]+[-_])?password\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop)}`, 'gi'),
-  new RegExp(`(?<![A-Za-z0-9])(?:[\\w.-]+[-_])?api[-_]?key\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop)}`, 'gi'),
-  new RegExp(`(?<![A-Za-z0-9])(?:[\\w.-]+[-_])?secret\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop)}`, 'gi'),
-  new RegExp(`(?<![A-Za-z0-9])(?:[\\w.-]+[-_])?token\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop)}`, 'gi'),
+  new RegExp(`(?<![A-Za-z0-9])(?:[\\w.-]+[-_])?password\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop, json)}`, 'gi'),
+  new RegExp(`(?<![A-Za-z0-9])(?:[\\w.-]+[-_])?api[-_]?key\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop, json)}`, 'gi'),
+  new RegExp(`(?<![A-Za-z0-9])(?:[\\w.-]+[-_])?secret\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop, json)}`, 'gi'),
+  new RegExp(`(?<![A-Za-z0-9])(?:[\\w.-]+[-_])?token\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop, json)}`, 'gi'),
   // camelCase keys are excluded above because `accessToken: () => …` is code.
   // But `accessToken: "eyJhbGciOi…"` is a real credential, and the difference
   // is the value, not the key. A quoted, long, secret-shaped literal is the
@@ -98,7 +108,7 @@ const sensitivePatterns = (stop: boolean): RegExp[] => [
   // one of those nouns and the value has to be long enough to be a credential.
   /bearer\s+(?!token\b|jwt\b|auth\b|authentication\b|access\b|scheme\b|header\b|prefix\b)[a-zA-Z0-9\-_.]{16,}/gi,
   /AWS[_-]?ACCESS[_-]?KEY[_-]?ID\s*[:=]\s*['"]?[A-Z0-9]+/gi,
-  new RegExp(`AWS[_-]?SECRET[_-]?ACCESS[_-]?KEY\\s*[:=]\\s*['"]?${secretValue(`[^\\s'"]`, stop)}`, 'gi'),
+  new RegExp(`AWS[_-]?SECRET[_-]?ACCESS[_-]?KEY\\s*[:=]\\s*['"]?${secretValue(`[^\\s'"]`, stop, json)}`, 'gi'),
   /-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(RSA\s+)?PRIVATE\s+KEY-----/g,
   /ghp_[a-zA-Z0-9]{36}/g,  // GitHub Personal Access Token
   /sk-[a-zA-Z0-9]{48}/g,   // OpenAI API Key
@@ -115,9 +125,9 @@ const sensitivePatterns = (stop: boolean): RegExp[] => [
   /\bAKIA[0-9A-Z]{16}\b/g,             // AWS access key id
 ];
 
-const cliSecretOptionPattern = (stop: boolean): RegExp => new RegExp(
+const cliSecretOptionPattern = (stop: boolean, json: boolean): RegExp => new RegExp(
   `(--(?:[a-z0-9]+[-_])*(?:password|secret|api[-_]?key|token|bearer)(?:[-_][a-z0-9]+)*(?:\\s+|=))`
-    + `(?:"[^"]*"|'[^']*'|${secretValue('[^\\s\'"`<>]', stop)})`,
+    + `(?:"[^"]*"|'[^']*'|${secretValue('[^\\s\'"`<>]', stop, json)})`,
   'gi'
 );
 
@@ -136,11 +146,12 @@ const URL_FOLLOWING_SECRET: Rule = {
 };
 
 /** The built-in rules, values stopping at a marker or running on through it. */
-const builtInRules = (stop: boolean) => ({
-  cli: keepFirstGroup(cliSecretOptionPattern(stop)),
-  sensitive: sensitivePatterns(stop).map(redactWhole)
+const builtInRules = (stop: boolean, json = false) => ({
+  cli: keepFirstGroup(cliSecretOptionPattern(stop, json)),
+  sensitive: sensitivePatterns(stop, json).map(redactWhole)
 });
 const BUILT_IN = { stopping: builtInRules(true), through: builtInRules(false) };
+const BUILT_IN_JSON = { stopping: builtInRules(true, true), through: builtInRules(false, true) };
 
 /**
  * A config pattern mirrors the built-in keyword rules, so it needs the same
@@ -149,12 +160,12 @@ const BUILT_IN = { stopping: builtInRules(true), through: builtInRules(false) };
  * was still being rewritten to `[REDACTED]` through this rule alone. An
  * invalid pattern is skipped.
  */
-function excludeRules(patterns: string[], stop: boolean): Rule[] {
+function excludeRules(patterns: string[], stop: boolean, json = false): Rule[] {
   const rules: Rule[] = [];
   for (const patternStr of patterns) {
     try {
       rules.push(keepFirstGroup(new RegExp(
-        `(^|[^\\w-])(${patternStr})\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop)}`,
+        `(^|[^\\w-])(${patternStr})\\s*[:=]\\s*${NOT_A_SECRET_VALUE}['"]?${secretValue(`[^\\s'"]`, stop, json)}`,
         'gi'
       )));
     } catch {
@@ -352,11 +363,16 @@ function maskSensitiveString(value: string): string {
  *
  * `nestTags: false` ends a private section at its first closing tag, as the
  * filter did before #288. Only for recognizing rows stored before then.
+ *
+ * `json: true` reads the content as JSON text: a credential value ends at an
+ * escape such as `\n` right after a marker, as the value filtered on its own
+ * ends at the newline, and does not start at an escaped quote (#323). Only
+ * for the repair's pass over a whole tool_observation row.
  */
 export function applyPrivacyFilter(
   content: string,
   config: Config['privacy'],
-  options: { collapseMarkers?: boolean; maskUnclosed?: boolean; nestTags?: boolean } = {}
+  options: { collapseMarkers?: boolean; maskUnclosed?: boolean; nestTags?: boolean; json?: boolean } = {}
 ): FilterResult {
   let filtered = content;
   let privateTagCount = 0;
@@ -380,12 +396,14 @@ export function applyPrivacyFilter(
 
   // 2. Credential rules: CLI options (`--password value`), a URL followed by
   // a password-looking line, the built-in patterns, then the config patterns.
+  const json = options.json === true;
   const exclude = {
-    stopping: excludeRules(config.excludePatterns || [], true),
-    through: excludeRules(config.excludePatterns || [], false)
+    stopping: excludeRules(config.excludePatterns || [], true, json),
+    through: excludeRules(config.excludePatterns || [], false, json)
   };
+  const builtIn = json ? BUILT_IN_JSON : BUILT_IN;
   const credentials = redactCredentials(filtered, (stop) => {
-    const { cli, sensitive } = stop ? BUILT_IN.stopping : BUILT_IN.through;
+    const { cli, sensitive } = stop ? builtIn.stopping : builtIn.through;
     return [cli, URL_FOLLOWING_SECRET, ...sensitive, ...(stop ? exclude.stopping : exclude.through)];
   });
   filtered = credentials.content;

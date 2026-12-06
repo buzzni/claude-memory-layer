@@ -61,12 +61,15 @@ function randomRow(): string {
  * One pass of the repair's filter over the row as one text: what the repair
  * did before #290. redactText now repeats it until nothing changes (#308),
  * and a later pass over a row the first one broke pairs tags across values.
+ * A credential value ends at an escape right after a marker, as the value
+ * filtered on its own ends at the newline, and does not start at an escaped
+ * quote (#323).
  */
 const redactRowOnce = (row: string) => applyPrivacyFilter(row, {
   excludePatterns: ['password', 'secret', 'api_key', 'token', 'bearer'],
   anonymize: false,
   privateTags: { enabled: true, marker: '[PRIVATE]', preserveLineCount: false, supportedFormats: ['xml'] }
-}, { maskUnclosed: false }).content;
+}, { maskUnclosed: false, json: true }).content;
 
 /** The row with every string value replaced: its keys, numbers and layout. */
 const skeleton = (json: string) => json.replace(/"(?:[^"\\]|\\.)*"(\s*:)?/g, (match, colon) => (colon ? match : 'S'));
@@ -81,6 +84,8 @@ function privateUseCharacters(skip = 0): string {
 }
 
 describe('redactToolObservation against redacting the row as one text (#290)', () => {
+  // The repair reads each row as JSON and, where a value shows more, as text
+  // too (#323), so these 600 hard rows take about twice what they took.
   it('never shows what redacting the row as one text masked, keeps the row valid JSON and is idempotent', () => {
     const revealed: Array<{ original: string; redacted: string }> = [];
     let mixed = 0;
@@ -110,7 +115,7 @@ describe('redactToolObservation against redacting the row as one text (#290)', (
     expect(revealed).toEqual([]);
     // The rows are hard enough: redacting them as one text breaks the JSON of most.
     expect(mixed).toBeGreaterThan(200);
-  });
+  }, 60_000);
 
   it('handles a row with more string values than characters to mark them', () => {
     const row = JSON.stringify(['echo <private>x</private> done', ...Array(68734).fill('')]);
