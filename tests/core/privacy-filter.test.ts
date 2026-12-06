@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyPrivacyFilter, maskSensitiveInput, showsAllTextOf } from '../../src/core/privacy/index.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, maskSensitiveInput, showsAllTextOf } from '../../src/core/privacy/index.js';
 import type { Config } from '../../src/core/types.js';
 
 const privacy: Config['privacy'] = {
@@ -500,6 +500,24 @@ describe('a credential right before a private tag', () => {
   it('counts no match for a CLI option whose value is only [REDACTED]', () => {
     expect(applyPrivacyFilter('npm test -- --token=[REDACTED]', privacy).metadata.patternMatchCount).toBe(0);
     expect(applyPrivacyFilter('npm test -- --token=abc123', privacy).metadata.patternMatchCount).toBe(1);
+  });
+
+  it('stores a CLI secret option in tool input with one marker', () => {
+    expect(maskSensitiveInput({ command: 'npm test -- --token=abc123' }, privacy).command).toBe('npm test -- --token=[REDACTED]');
+    expect(maskSensitiveInput({ command: 'npm test -- --token abc123 next' }, privacy).command).toBe('npm test -- --token [REDACTED] next');
+    // Before [PRIVATE] the marker is still put in: the form rows were stored in.
+    expect(maskSensitiveInput({ command: 'npm test -- --token <private>x</private> next' }, privacy).command)
+      .toBe('npm test -- --token [REDACTED][PRIVATE] next');
+  });
+
+  // Collapsed, the two markers merged anyway, so prompts and responses are
+  // stored as before and the rows stored then still match on re-import (#306).
+  it.each([
+    ['npm test -- --token=abc123', 'npm test -- --token=[REDACTED] '],
+    ['npm test -- --token [REDACTED] next', 'npm test -- --token [REDACTED] next'],
+    ['npm test -- --token <private>x</private> next', 'npm test -- --token [REDACTED] [PRIVATE]\nnext']
+  ])('stores %j collapsed as it did before', (input, stored) => {
+    expect(applyPrivacyFilterUntilSettled(input, privacy).content).toBe(stored);
   });
 
   it('keeps the marker where a character the value cannot hold follows it', () => {

@@ -156,11 +156,12 @@ describe('repair redact-credentials on tool_observation rows (#290)', () => {
     expect((await apply(store, storagePath)).rowChanges).toEqual([]);
   });
 
-  it('leaves a hook-stored CLI option whose value is already [REDACTED] as it is (#315)', async () => {
+  // The hook stores one marker; from #311 until #315 it stored two.
+  it.each(['[REDACTED]', '[REDACTED][REDACTED]'])('leaves a hook-stored CLI option whose value is %s as it is (#315)', async (stored) => {
     const { store } = await openStore();
     await legacyRow(store, 'tool_observation', JSON.stringify({
       toolName: 'Bash',
-      toolInput: { command: 'npm test -- --token=[REDACTED]' },
+      toolInput: { command: `npm test -- --token=${stored}` },
       toolOutput: 'ok',
       success: true
     }));
