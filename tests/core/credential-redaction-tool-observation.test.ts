@@ -224,6 +224,26 @@ describe('repair redact-credentials on tool_observation rows (#290)', () => {
     expect((await apply(store, storagePath)).rowChanges).toEqual([]);
   });
 
+  it('keeps hiding what the row read with `\\"` hid when an unescaped quote changes which rule takes the text (#332)', async () => {
+    // Read with `\"`, the private key block runs from the command into the output. With the quote unescaped,
+    // the CLI rule takes `"-----BEGIN PRIVATE KEY-----"` and the block no longer matches.
+    const stored = await redactRow(JSON.stringify({
+      toolName: 'Bash', toolInput: { command: '--token "-----BEGIN PRIVATE KEY-----' }, toolOutput: 'kept-secret -----END PRIVATE KEY-----'
+    }));
+
+    expect(stored).not.toContain('kept-secret');
+    expect(JSON.parse(stored).toolInput.command).toBe('--token [REDACTED]');
+  });
+
+  it('masks a value whole when each reading of its quotes shows text the other hid (#332)', async () => {
+    // Read with `\"`, the key block hides `mid` and the token keeps `abc123def`; unescaped, the reverse.
+    const stored = await redactRow(JSON.stringify({
+      toolName: 'Bash', toolInput: { command: '--token "-----BEGIN PRIVATE KEY-----" mid -----END PRIVATE KEY----- token="abc123def"' }, toolOutput: 'ok'
+    }));
+
+    expect(JSON.parse(stored)).toEqual({ toolName: 'Bash', toolInput: { command: '[PRIVATE]' }, toolOutput: 'ok' });
+  });
+
   it('still redacts other event types as one text', async () => {
     const { store, storagePath } = await openStore();
     const content = '{"note":"echo <private>x</private> done"}';
