@@ -589,6 +589,24 @@ describe('planMarkdownRedaction on mirror headers written on one line (#318)', (
     expect(ids(mirrorOf(storagePath))).toEqual(['[PRIVATE]', 'ab']);
   });
 
+  it.each([
+    ['an id holding a space', '<private>a b</private>', (text: string) => text],
+    ['an id line ending in CRLF', '<private>ab</private>', (text: string) => text.replace(/\n/g, '\r\n')]
+  ])('recovers an old file entry, written before #318, whose id recovery cannot read: %s', (_case, legacyId, lineEnds) => {
+    // Its id unread, the entry counted as held once its redacted text was in the current file, where an entry
+    // written now with a masked id read the same, and it was dropped (recheck 3 of #318).
+    const at = new Date('2026-01-02T00:00:00.000Z');
+    const current = { ...event('same entry'), id: '<private>cd</private>', timestamp: at, metadata: { category: 'notes\nmore' } } as MemoryEvent;
+    const legacy = { ...current, id: legacyId, metadata: { category: String.raw`notes\nmore` } } as MemoryEvent;
+    const storagePath = writeMirrorText(lineEnds(formatMirrorEntry(current)));
+    writeFileSync(`${filePathOf(storagePath)}.0b5e6f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b.old`, lineEnds(legacyMirrorEntry(legacy)), 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    expect(mirrorOf(storagePath).match(/^- ts: /gm)).toHaveLength(2);
+    expect(readdirSync(path.dirname(filePathOf(storagePath)))).toEqual(['2026-01-01.md']);
+  });
+
   it('masks the end of an id line through a private section a later header value closes, as the repair of a file from before #318 does', () => {
     const events = [
       { ...event('entry'), id: 'e-open<private>fake-ID-SECRET', sessionId: 's1</private>', metadata: { category: 'notes\nmore' } } as MemoryEvent,

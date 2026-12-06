@@ -965,14 +965,14 @@ function mirrorEntryId(entry: string): string | undefined {
  * Hooks may have written entries between the copied ones, so an entry is
  * looked up by its event id, and it counts as held only when an entry with
  * that id is exactly the redacted old one: a copy cut short while the entry
- * was being written still lacks the rest. A piece with no id (text before the
- * first entry, or a broken one) counts as held only when its redacted text is
- * in `current` as it is. An entry whose id holds a backslash or a bracket is
- * never held: such an id may stand for more than one event (an escaped id
- * reads like one holding the escape as text, and a masked one reads
- * `[PRIVATE]`, see formatMirrorEntry), and taking one such entry for another
- * would drop it. Anything else is added, redacted: at worst a duplicate, never
- * the old text.
+ * was being written still lacks the rest. Text with no entry header counts
+ * as held only when its redacted text is in `current` as it is. An entry is
+ * never held when its id cannot be read (one holding a space, or a line ending
+ * in CRLF) or holds a backslash or a bracket: such an entry may read like
+ * another event's (an escaped id reads like one holding the escape as text, a
+ * masked one reads `[PRIVATE]`, see formatMirrorEntry, and an unread one is
+ * matched by its text alone), and taking one for another would drop it.
+ * Anything else is added, redacted: at worst a duplicate, never the old text.
  */
 function redactedEntriesMissingFrom(current: string, old: string): string {
   const held = new Map<string, string[]>();
@@ -981,10 +981,10 @@ function redactedEntriesMissingFrom(current: string, old: string): string {
     if (id !== undefined) held.set(id, [...(held.get(id) ?? []), entry]);
   }
   return wholeMirrorEntries(old)
-    .map((entry) => ({ id: mirrorEntryId(entry), redacted: redactMirrorText(entry) }))
-    .filter(({ id, redacted }) => {
-      if (id === undefined) return !current.includes(redacted);
-      return AMBIGUOUS_ID.test(id) || !held.get(id)?.includes(redacted);
+    .map((entry) => ({ entry, id: mirrorEntryId(entry), redacted: redactMirrorText(entry) }))
+    .filter(({ entry, id, redacted }) => {
+      if (!entry.includes(MIRROR_ENTRY_START)) return !current.includes(redacted);
+      return id === undefined || AMBIGUOUS_ID.test(id) || !held.get(id)?.includes(redacted);
     })
     .map(({ redacted }) => redacted)
     .join('');
