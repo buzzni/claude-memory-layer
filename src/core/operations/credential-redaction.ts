@@ -626,8 +626,8 @@ function redactMirrorText(text: string): string {
     while (i < lines.length && lines[i].startsWith(MIRROR_CONTENT_INDENT)) i++;
     if (i === start) continue;
     // The header line stays out of the filter: an unclosed tag in a line
-    // before it (formatMirrorEntry writes the category unescaped) masks to
-    // the end of that text, and would take the header with it.
+    // before it (formatMirrorEntry writes the category's tags as they are)
+    // masks to the end of that text, and would take the header with it.
     other.pop();
     flushOther();
     out.push(MIRROR_CONTENT_HEADER);
@@ -838,6 +838,47 @@ function replaceMirrorFile(filePath: string, fd: number, redacted: string, keptP
   } catch {
     // The copy is complete; the caller reports the old text left at keptPath.
   }
+}
+
+/** Repair runs over an entry's header, as written before #318, whose result a value is held to. */
+const HEADER_RUNS = 3;
+/** Longer header text is masked, not filtered: the hook writing the entry would pay for the passes. */
+const MAX_FILTERED_HEADER = 4096;
+/** What a header value is written as when filtering cannot show it hides what the repair hid. */
+const MASKED_HEADER_VALUE = '[PRIVATE]';
+const MARKER_OR_LINE_END = /\n|\[(?:PRIVATE|REDACTED)\]/;
+
+/**
+ * The header values of a mirror entry when one of them holds a line end, for
+ * formatMirrorEntry to write each on one line (#318). `header` is the entry's
+ * header lines as written before #318, the values as they are.
+ *
+ * Written so, the values were lines of the file, and the repair showed what
+ * it made of those lines. On one line, a rule that needs a line break
+ * (`--token` and its value, `Bearer` and its token, a URL and the password
+ * pasted under it) no longer matches, and the lines around a value no longer
+ * act on it as they did: a tag closed on another line, a code span, a forged
+ * content block the repair filtered apart. So each value is filtered until it
+ * settles, and kept only when each piece of it between line breaks and
+ * markers is text that `header` still shows after HEADER_RUNS repair runs, or
+ * once the runs settle; any other value is masked whole. Each run hides only
+ * more, so the repair of the entry written now shows nothing that up to
+ * HEADER_RUNS runs over the entry written before #318 hid.
+ */
+export function filterMirrorHeaderValues(header: string, values: string[]): string[] {
+  const masked = values.map(() => MASKED_HEADER_VALUE);
+  if (header.length > MAX_FILTERED_HEADER) return masked;
+  let shown = header;
+  for (let run = 0; run < HEADER_RUNS; run++) {
+    const next = redactMirrorText(shown);
+    if (next === shown) break;
+    shown = next;
+  }
+  return values.map((value) => {
+    const filtered = filterUntilSettled(value, redactValueText, () => undefined);
+    const kept = filtered?.split(MARKER_OR_LINE_END).every((piece) => shown.includes(piece));
+    return kept ? filtered! : MASKED_HEADER_VALUE;
+  });
 }
 
 const MIRROR_ENTRY_START = '\n- ts: ';

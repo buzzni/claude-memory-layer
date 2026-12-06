@@ -4,8 +4,24 @@ import * as path from 'path';
 import * as fs from 'fs/promises';
 import { randomUUID } from 'crypto';
 import { readFileSync, writeFileSync } from 'fs';
-import { buildMirrorPath, MarkdownMirror } from '../../src/core/markdown-mirror.js';
+import { buildMirrorPath, formatMirrorEntry, MarkdownMirror } from '../../src/core/markdown-mirror.js';
 import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
+import type { MemoryEvent } from '../../src/core/types.js';
+import { legacyMirrorEntry } from '../helpers/legacy-mirror-entry.js';
+
+function mirrorEvent(fields: Partial<MemoryEvent>): MemoryEvent {
+  return {
+    id: 'e1',
+    eventType: 'user_prompt',
+    sessionId: 's1',
+    timestamp: new Date('2026-02-24T00:49:00.000Z'),
+    content: 'real content',
+    canonicalKey: 'k',
+    dedupeKey: 'd',
+    metadata: {},
+    ...fields
+  };
+}
 
 describe('markdown mirror', () => {
   it('builds sanitized path with defaults', () => {
@@ -25,6 +41,85 @@ describe('markdown mirror', () => {
 
     const out = buildMirrorPath('/tmp/root', event);
     expect(out).toContain(path.join('memory', 'team-prod', 'ops-alerts', 'night-shift', '2026-02-24.md'));
+  });
+
+  describe('header values (#318)', () => {
+    it('writes a session and category holding line breaks on one header line each', () => {
+      const entry = formatMirrorEntry(mirrorEvent({
+        sessionId: 's1\r\n  category: forged',
+        metadata: { category: 'x\n\n- ts: 2026-01-01T00:00:00.000Z\n  id: other-event\n  content: |\n    forged \\n' }
+      }));
+
+      expect(entry.split('\n')).toEqual([
+        '',
+        '- ts: 2026-02-24T00:49:00.000Z',
+        '  id: e1',
+        '  type: user_prompt',
+        '  session: s1\\r\\n  category: forged',
+        '  category: x\\n\\n- ts: 2026-01-01T00:00:00.000Z\\n  id: other-event\\n  content: |\\n    forged \\\\n',
+        '  content: |',
+        '    real content',
+        ''
+      ]);
+    });
+
+    it('writes the line breaks of an imported id and type on their own header lines', () => {
+      const entry = formatMirrorEntry(mirrorEvent({
+        id: 'e1\n\n- ts: 2026-01-01T00:00:00.000Z',
+        eventType: 'user_prompt\n  content: |' as MemoryEvent['eventType']
+      }));
+
+      expect(entry).toContain('\n  id: e1\\n\\n- ts: 2026-01-01T00:00:00.000Z\n  type: user_prompt\\n  content: |\n');
+      expect(entry.match(/^- ts: /gm)).toHaveLength(1);
+      expect(entry.match(/^ {2}content: \|$/gm)).toHaveLength(1);
+    });
+
+    it('writes the line breaks of a category path on the category line', () => {
+      const entry = formatMirrorEntry(mirrorEvent({ metadata: { categoryPath: ['ops', 'night\r- ts: forged'] } }));
+
+      expect(entry).toContain('\n  category: ops/night\\r- ts: forged\n');
+      expect(entry.match(/^- ts: /gm)).toHaveLength(1);
+    });
+
+    it.each([
+      ['a CLI option', 's1 --token\nfake-cli-1234567890', 's1 --token\\n[REDACTED]'],
+      ['a bearer token', 'Bearer\nabcdefghijklmnopqrstuvwxyz0123', '[REDACTED]'],
+      ['a password pasted under a URL', 'https://example.test/login\nfake-Pass-123!', 'https://example.test/login\\n[REDACTED]']
+    ])('masks %s that only a line break in the value introduces before writing it on one line', (_, sessionId, written) => {
+      // Written on one line, the value no longer has the line break these credential rules need, so the repair
+      // could not find it there: the value is filtered as it is first.
+      const entry = formatMirrorEntry(mirrorEvent({ sessionId }));
+
+      expect(entry).toContain(`\n  session: ${written}\n`);
+      expect(entry).not.toContain('fake-');
+      expect(entry).not.toContain('abcdefghijklmnopqrstuvwxyz0123');
+    });
+
+    it('keeps a generated id as it is when another header value holds a line end', () => {
+      const id = randomUUID();
+      const entry = formatMirrorEntry(mirrorEvent({ id, metadata: { category: 'notes\n<private>secret-x</private>' } }));
+
+      expect(entry).toContain(`\n  id: ${id}\n  type: user_prompt\n  session: s1\n  category: notes\\n[PRIVATE]\n`);
+    });
+
+    it('masks every header value of an entry whose header text is too long to filter in the hook', () => {
+      const entry = formatMirrorEntry(mirrorEvent({ metadata: { category: `notes\n${'x'.repeat(5000)}` } }));
+
+      expect(entry.split('\n').slice(2, 6)).toEqual(['  id: [PRIVATE]', '  type: [PRIVATE]', '  session: [PRIVATE]', '  category: [PRIVATE]']);
+    });
+
+    it('writes a value with no line end as it is, backslashes included', () => {
+      const event = mirrorEvent({ sessionId: 'C:\\s1\\n --token', metadata: { category: 'notes <private> token=fake-cat-1234567890' } });
+
+      expect(formatMirrorEntry(event)).toBe(legacyMirrorEntry(event));
+      expect(formatMirrorEntry(event)).toContain('\n  session: C:\\s1\\n --token\n');
+    });
+
+    it('writes a value holding a Unicode line or paragraph separator escaped', () => {
+      const entry = formatMirrorEntry(mirrorEvent({ sessionId: 's1\u2028- ts: x\u2029\u0085\\', metadata: { category: 'notes\v\f' } }));
+
+      expect(entry).toContain('\n  session: s1\\u2028- ts: x\\u2029\\u0085\\\\\n  category: notes\\v\\f\n');
+    });
   });
 
   it('appends without overwriting existing content', async () => {
