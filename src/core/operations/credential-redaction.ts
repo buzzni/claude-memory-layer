@@ -225,27 +225,30 @@ function redactRow(row: string, { json }: { json: boolean }): string {
 }
 
 /**
- * The row redacted reading it as JSON and as text. Each value takes the
- * first where it hides all the value filtered on its own hides, and the
- * second where not; `mixed` when the two differ, and the result then needs
- * another run to show it settled.
+ * The row redacted reading it as JSON, each value taking that result where it
+ * hides all the value filtered on its own hides. Only when one does not is
+ * the row read as text too, and that value takes the result of reading it as
+ * text. `mixed` when the row changed and needs another run to show it settled.
  */
 function redactRowValueByValue(row: string): { row: string; mixed: boolean } {
-  const asJson = redactRow(row, { json: true });
-  const asText = redactRow(row, { json: false });
-  if (asJson === asText) return { row: asJson, mixed: false };
-
   const spans = stringValueSpans(row);
   const valuesOf = (redacted: string) => stringValueSpans(redacted).map(({ start, end }) => JSON.parse(redacted.slice(start, end)) as string);
+  const originals = valuesOf(row);
+  const asJson = redactRow(row, { json: true });
   const jsonValues = valuesOf(asJson);
+  const showsMore = jsonValues.length === spans.length
+    ? jsonValues.map((value, i) => !hidesAllItHidesAlone(originals[i], value))
+    : undefined;
+  if (showsMore && !showsMore.includes(true)) return { row: asJson, mixed: asJson !== row };
+
+  const asText = redactRow(row, { json: false });
   const textValues = valuesOf(asText);
-  if (jsonValues.length !== spans.length || textValues.length !== spans.length) return { row: asText, mixed: true };
+  if (!showsMore || textValues.length !== spans.length) return { row: asText, mixed: true };
   let out = '';
   let cursor = 0;
   spans.forEach(({ start, end }, i) => {
-    const original = JSON.parse(row.slice(start, end)) as string;
-    const kept = jsonValues[i] === textValues[i] || hidesAllItHidesAlone(original, jsonValues[i]) ? jsonValues[i] : textValues[i];
-    if (kept === original) return;
+    const kept = showsMore[i] ? textValues[i] : jsonValues[i];
+    if (kept === originals[i]) return;
     out += row.slice(cursor, start) + JSON.stringify(kept);
     cursor = end;
   });
@@ -265,11 +268,13 @@ const VALUE_MARKER = /\[(?:PRIVATE(?:: unclosed)?|REDACTED)\]/g;
  * fails the comparison.
  */
 function hidesAllItHidesAlone(original: string, redacted: string): boolean {
+  const shown = placesOf(original, redacted);
+  if (!shown) return false;
+  if (!shown.anywhere.includes(1)) return true;
   const alone = filterUntilSettled(original, redactValueText, () => '');
   if (redacted === alone) return true;
-  const shown = placesOf(original, redacted);
   const shownAlone = placesOf(original, alone);
-  if (!shown || !shownAlone) return false;
+  if (!shownAlone) return false;
   const marker = new Uint8Array(original.length);
   for (const match of original.matchAll(VALUE_MARKER)) marker.fill(1, match.index!, match.index! + match[0].length);
   return shown.anywhere.every((isShown, i) => !isShown || shownAlone.always[i] === 1 || marker[i] === 1);

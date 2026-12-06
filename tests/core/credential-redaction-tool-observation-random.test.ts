@@ -84,6 +84,8 @@ function privateUseCharacters(skip = 0): string {
 }
 
 describe('redactToolObservation against redacting the row as one text (#290)', () => {
+  // The repair reads each row as JSON and, where a value shows more, as text
+  // too (#323), so these 600 hard rows take about twice what they took.
   it('never shows what redacting the row as one text masked, keeps the row valid JSON and is idempotent', () => {
     const revealed: Array<{ original: string; redacted: string }> = [];
     let mixed = 0;
@@ -113,7 +115,7 @@ describe('redactToolObservation against redacting the row as one text (#290)', (
     expect(revealed).toEqual([]);
     // The rows are hard enough: redacting them as one text breaks the JSON of most.
     expect(mixed).toBeGreaterThan(200);
-  });
+  }, 60_000);
 
   it('handles a row with more string values than characters to mark them', () => {
     const row = JSON.stringify(['echo <private>x</private> done', ...Array(68734).fill('')]);
