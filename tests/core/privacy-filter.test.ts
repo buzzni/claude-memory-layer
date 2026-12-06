@@ -520,6 +520,19 @@ describe('a credential right before a private tag', () => {
     expect(applyPrivacyFilterUntilSettled(input, privacy).content).toBe(stored);
   });
 
+  // The rules after the CLI rule still see its marker: one matching on the
+  // text's length or on two markers hid the rest of the line through it.
+  it.each([
+    ['.{25,}', '[REDACTED] ', '[REDACTED]'],
+    ['(?:\\[REDACTED\\]){2} foo', '--token=[REDACTED] ', '--token=[REDACTED]']
+  ])('still hides what config pattern %s hid after a CLI option whose value is only [REDACTED]', (pattern, stored, toolInput) => {
+    const custom: Config['privacy'] = { ...privacy, excludePatterns: [...privacy.excludePatterns, pattern] };
+    const input = '--token=[REDACTED] foo=hunter2';
+
+    expect(applyPrivacyFilterUntilSettled(input, custom).content).toBe(stored);
+    expect(maskSensitiveInput({ command: input }, custom).command).toBe(toolInput);
+  });
+
   it('keeps the marker where a character the value cannot hold follows it', () => {
     expect(applyPrivacyFilter('db postgres://u:pw@db<private>x</private><br>', privacy).content)
       .toBe('db [REDACTED] [PRIVATE]\n<br>');
