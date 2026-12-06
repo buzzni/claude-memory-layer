@@ -23,6 +23,7 @@ import * as path from 'path';
 
 import { sqliteAll, sqliteRun, type SQLiteDatabase } from '../sqlite-wrapper.js';
 import { applyPrivacyFilter } from '../privacy/filter.js';
+import { parsePrivateTagsSafe } from '../privacy/tag-parser.js';
 import { sanitizeGovernanceAuditValue, writeGovernanceAuditEntrySync } from './governance-audit.js';
 import type { Config } from '../types.js';
 
@@ -668,14 +669,72 @@ const MIRROR_HEADER_KEY = /^(?:- ts|  id|  type|  session|  category): /;
  *   after it, which the next run reads as a content block;
  * - its lines like an id are those of that pass.
  * Otherwise the text is filtered once, as before #312, and the next run may
- * change it again.
+ * change it again. Text that is one entry's header alone is first filtered
+ * line by line (redactMirrorHeaderLines).
  */
 function redactMirrorHeaderText(text: string): string {
   if (text.includes('\r')) return redactValueText(text);
+  const byLine = redactMirrorHeaderLines(text);
+  if (byLine !== undefined) return byLine;
   const settled = filterUntilSettled(text, redactValueText, () => undefined);
   if (settled === text) return text;
   const once = redactValueText(text);
   return settled !== undefined && keepsMirrorStructure(text, settled) && sameIdLines(once, settled) ? settled : once;
+}
+
+/** The header lines formatMirrorEntry writes before `content: |`, in order. */
+const MIRROR_HEADER_PREFIXES = ['- ts: ', '  id: ', '  type: ', '  session: ', '  category: '];
+
+/** The first step of a pass: the private sections masked, as applyPrivacyFilter masks them. */
+const maskPrivateSections = (text: string) =>
+  parsePrivateTagsSafe(text, {
+    formats: REDACTION_PRIVACY_CONFIG.privateTags?.supportedFormats || ['xml'],
+    marker: REDACTION_PRIVACY_CONFIG.privateTags?.marker || '[PRIVATE]',
+    maskUnclosed: false
+  }).filtered;
+
+/**
+ * Header text that is one entry's header, each value on its own line: the
+ * five lines formatMirrorEntry writes for values with no line break, after
+ * empty ones (a line break in a value writes more lines). Each line is filtered
+ * on its own until it settles. Filtered as one text, a value acted on the
+ * next line: a credential option ending the session took the `category:` line
+ * as its value, and a code span from the session to the category hid a
+ * private section from the filter (#324).
+ *
+ * A credential match across a line end is not made: a value ends at its
+ * line. Against one pass over the text, the result still shows nothing a
+ * private section masked: no section may cross a line, and a line whose
+ * sections on its own differ from that pass's (a code span across lines hid
+ * or showed a tag) must be one that pass left as it was. Otherwise, or under
+ * the conditions of redactMirrorHeaderText, the text is filtered as before.
+ */
+function redactMirrorHeaderLines(text: string): string | undefined {
+  const lines = text.split('\n');
+  const header = lines.findIndex((line) => line !== '');
+  if (header === -1 || lines.length - header !== MIRROR_HEADER_PREFIXES.length) return undefined;
+  if (!MIRROR_HEADER_PREFIXES.every((prefix, k) => lines[header + k].startsWith(prefix))) return undefined;
+
+  const once = redactValueText(text);
+  // Text one pass leaves as it is, with no code span that could hide a tag
+  // across lines, is left as it is, as before, at the cost of that one pass.
+  if (once === text && !text.includes('`')) return text;
+  const privateLines = maskPrivateSections(text).split('\n');
+  if (privateLines.length !== lines.length) return undefined;
+  const onceLines = once.split('\n');
+  const apart = (line: string, i: number) =>
+    maskPrivateSections(line) === privateLines[i] ||
+    (privateLines[i] === line && onceLines.length === lines.length && onceLines[i] === line);
+  if (!lines.every(apart)) return undefined;
+
+  const filtered: string[] = [];
+  for (const line of lines) {
+    const settled = filterUntilSettled(line, redactValueText, () => undefined);
+    if (settled === undefined) return undefined;
+    filtered.push(settled);
+  }
+  const result = filtered.join('\n');
+  return keepsMirrorStructure(text, result) && sameIdLines(once, result) ? result : undefined;
 }
 
 /** A line like an id, in any case and with any spacing, such as `  id:` or `  i d:`. */

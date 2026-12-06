@@ -466,3 +466,71 @@ describe('planMarkdownRedaction on mirror header lines (#312)', () => {
     expect(eventIds(mirrorOf(storagePath))).toEqual(events.map((e) => e.id));
   });
 });
+
+describe('planMarkdownRedaction on one-line mirror headers (#324)', () => {
+  const withHeader = (sessionId: string, category: string, content = 'entry') =>
+    ({ ...event(content), sessionId, metadata: { category } }) as MemoryEvent;
+
+  it('keeps the category key when a credential option ends the session', () => {
+    const events = [withHeader('s1 --token', 'user_prompt', 'token=fake-value-1234567890'), event('second entry')];
+    const storagePath = writeMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const mirror = mirrorOf(storagePath);
+    expect(mirror).toBe(redactedRows(events));
+    expect(mirror).toContain('\n  session: s1 --token\n  category: user_prompt\n');
+  });
+
+  it('masks a private section in the session that a code fence in the category would put inside a code span', () => {
+    const events = [withHeader('s1 `<private>fake-secret</private>', 'notes ```'), event('second entry')];
+    const storagePath = writeMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+    const first = mirrorOf(storagePath);
+
+    expect(first).not.toContain('fake-secret');
+    expect(first).toContain('\n  session: s1 `[PRIVATE]\n  category: notes ```\n');
+    expect(planMarkdownRedaction(storagePath, { apply: true })).toEqual([]);
+    expect(mirrorOf(storagePath)).toBe(first);
+  });
+
+  it('masks a private section across header lines as one pass over the header text does', () => {
+    const events = [withHeader('s1 <private>fake-secret', 'x</private> notes'), event('second entry')];
+    const storagePath = writeMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const mirror = mirrorOf(storagePath);
+    expect(mirror).not.toContain('fake-secret');
+    expect(mirror).toContain('\n  session: s1 [PRIVATE] notes\n  content: |\n');
+  });
+
+  it('masks a private section that a code span across header lines leaves out of its own line, as one pass does', () => {
+    // On its own, the category line holds the section in a code span; one pass pairs the session's backtick
+    // with the category's first one, and masks the section.
+    const events = [withHeader('s1 `', 'b ` <private>fake-secret</private> ` c'), event('second entry')];
+    const storagePath = writeMirror(events);
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const mirror = mirrorOf(storagePath);
+    expect(mirror).not.toContain('fake-secret');
+    expect(mirror).toContain('\n  session: s1 `\n  category: b ` [PRIVATE] ` c\n');
+  });
+
+  it('recovers a kept file entry by entry as the whole file is redacted', () => {
+    const [a, b] = [withHeader('s1 `<private>fake-a</private>', 'notes ```'), withHeader('s1 --token', 'user_prompt')];
+    const storagePath = writeMirror([a]);
+    planMarkdownRedaction(storagePath, { apply: true });
+    const filePath = path.join(storagePath, 'memory', 'default', 'user_prompt', '2026-01-01.md');
+    writeFileSync(`${filePath}.0b5e6f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b.old`, formatMirrorEntry(a) + formatMirrorEntry(b), 'utf8');
+
+    planMarkdownRedaction(storagePath, { apply: true });
+
+    const mirror = mirrorOf(storagePath);
+    expect(mirror).not.toContain('fake-a');
+    expect([...mirror.matchAll(/\n {2}id: (\S+)\n/g)].map((match) => match[1])).toEqual([a.id, b.id]);
+    expect(mirror).toContain('\n  session: s1 --token\n  category: user_prompt\n');
+  });
+});
