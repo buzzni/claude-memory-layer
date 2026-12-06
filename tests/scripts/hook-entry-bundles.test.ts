@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
@@ -162,22 +162,30 @@ describe('built Claude hooks with the native backends unloadable', () => {
   }
 
   /** Processes still running a script from the test package, such as the detached session-end worker. */
-  function packageProcesses(): number[] {
+  function packageProcesses(): Array<{ pid: number; command: string }> {
     // Unset when the package was never made; nothing can be running from it.
     if (!pkg) return [];
+    // A hook names its children by import.meta.url, which resolves symlinks:
+    // /private/var/... on macOS for a package made under /var/....
+    const dirs = [...new Set([pkg, realpathSync(pkg)])].map((dir) => `${dir}${path.sep}`);
     return execFileSync('ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8' })
       .split('\n')
-      .filter((line) => line.includes(pkg))
-      .map((line) => Number.parseInt(line, 10))
-      .filter((pid) => pid !== process.pid);
+      .map((line) => line.trim())
+      .filter((line) => dirs.some((dir) => line.includes(dir)))
+      .map((line) => ({ pid: Number.parseInt(line, 10), command: line.replace(/^\d+\s+/, '') }))
+      .filter(({ pid }) => pid !== process.pid);
   }
 
   // SessionEnd hands its work to a detached worker that outlives the hook and
   // keeps writing under <home>/.claude-code/memory. Removing the root while it
   // runs fails with ENOTEMPTY, or the worker recreates the store afterwards.
+  // It exits within a second here; one still running after the wait is reported.
+  const BACKGROUND_WAIT_MS = 20_000;
   afterAll(async () => {
-    if (await waitFor(() => packageProcesses().length === 0, 20_000)) return;
-    for (const pid of packageProcesses()) {
+    if (await waitFor(() => packageProcesses().length === 0, BACKGROUND_WAIT_MS)) return;
+    const lingering = packageProcesses();
+    if (lingering.length === 0) return;
+    for (const { pid } of lingering) {
       try {
         process.kill(pid, 'SIGKILL');
       } catch {
@@ -185,6 +193,8 @@ describe('built Claude hooks with the native backends unloadable', () => {
       }
     }
     await waitFor(() => packageProcesses().length === 0, 5_000);
+    throw new Error(`Still running ${BACKGROUND_WAIT_MS / 1000}s after the last hook, killed so the test root can be removed:\n${
+      lingering.map(({ pid, command }) => `  ${pid} ${command}`).join('\n')}`);
   }, 30_000);
 
   it('run all eight hooks, store the session and recall it by keyword in the next one', async () => {
