@@ -53,6 +53,20 @@ function makePackage(): string {
   return dir;
 }
 
+/**
+ * Whether a `ps` command line is a process the hook tests started: this Node
+ * binary running the hook launcher or a hook script, such as the detached
+ * session-end worker, from one of the package directories. A process that
+ * only names a file there, such as `tail -f`, is not one.
+ */
+function isPackageScript(command: string, packageDirs: string[], node = process.execPath): boolean {
+  if (!command.startsWith(`${node} `)) return false;
+  // The script is the first argument that is not a Node option.
+  const script = command.slice(node.length + 1).replace(/^(?:-\S*\s+)*/, '');
+  return packageDirs.some((dir) => [path.join(dir, '.claude-plugin'), path.join(dir, 'dist', 'hooks')]
+    .some((scriptDir) => script.startsWith(`${scriptDir}${path.sep}`)));
+}
+
 beforeAll(async () => {
   root = mkdtempSync(path.join(tmpdir(), 'cml-hook-bundles-'));
   pkg = makePackage();
@@ -91,6 +105,31 @@ describe('hook entry bundles', () => {
     expect(loads.get(name)!.filter((specifier) => specifier === 'better-sqlite3' || specifier === 'zod' || specifier.startsWith('zod/')))
       .toEqual([]);
     expect(bundledInputs.get(name)!.filter((input) => input.includes('services/memory-service'))).toEqual([]);
+  });
+});
+
+describe('processes the hook tests wait for', () => {
+  const node = '/opt/node/bin/node';
+  const dirs = ['/var/t/root/pkg', '/private/var/t/root/pkg'];
+
+  it.each([
+    `${node} /private/var/t/root/pkg/dist/hooks/session-end-worker.js`,
+    `${node} /var/t/root/pkg/.claude-plugin/hook-launcher.cjs session-end`,
+    `${node} --enable-source-maps /var/t/root/pkg/dist/hooks/session-end-worker.js`
+  ])('include %s', (command) => {
+    expect(isPackageScript(command, dirs, node)).toBe(true);
+  });
+
+  it.each([
+    'tail -f /var/t/root/pkg/read-only.log',
+    'tail -f /var/t/root/pkg/dist/hooks/session-end-worker.js',
+    '/usr/bin/node /var/t/root/pkg/dist/hooks/session-end-worker.js',
+    `${node} /var/t/root/pkg-other/dist/hooks/session-end-worker.js`,
+    `${node} /var/t/root/pkg/read-only.js`,
+    `${node} /home/user/tool.js /var/t/root/pkg/dist/hooks/session-end-worker.js`,
+    `${node} -e setTimeout(()=>{},60000) /var/t/root/pkg/dist/hooks/session-end-worker.js`
+  ])('exclude %s', (command) => {
+    expect(isPackageScript(command, dirs, node)).toBe(false);
   });
 });
 
@@ -167,12 +206,14 @@ describe('built Claude hooks with the native backends unloadable', () => {
     if (!pkg) return [];
     // A hook names its children by import.meta.url, which resolves symlinks:
     // /private/var/... on macOS for a package made under /var/....
-    const dirs = [...new Set([pkg, realpathSync(pkg)])].map((dir) => `${dir}${path.sep}`);
-    return execFileSync('ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8' })
+    const dirs = [...new Set([pkg, realpathSync(pkg)])];
+    // Bounded so a stuck ps cannot block the event loop past the wait and hook timeouts.
+    return execFileSync('ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8', timeout: 5_000 })
       .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => dirs.some((dir) => line.includes(dir)))
-      .map((line) => ({ pid: Number.parseInt(line, 10), command: line.replace(/^\d+\s+/, '') }))
+      .flatMap((line) => {
+        const match = /^(\d+)\s+(.*)$/.exec(line.trim());
+        return match && isPackageScript(match[2], dirs) ? [{ pid: Number(match[1]), command: match[2] }] : [];
+      })
       .filter(({ pid }) => pid !== process.pid);
   }
 
