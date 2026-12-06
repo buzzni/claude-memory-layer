@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -160,6 +160,32 @@ describe('built Claude hooks with the native backends unloadable', () => {
     }
     return check();
   }
+
+  /** Processes still running a script from the test package, such as the detached session-end worker. */
+  function packageProcesses(): number[] {
+    // Unset when the package was never made; nothing can be running from it.
+    if (!pkg) return [];
+    return execFileSync('ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8' })
+      .split('\n')
+      .filter((line) => line.includes(pkg))
+      .map((line) => Number.parseInt(line, 10))
+      .filter((pid) => pid !== process.pid);
+  }
+
+  // SessionEnd hands its work to a detached worker that outlives the hook and
+  // keeps writing under <home>/.claude-code/memory. Removing the root while it
+  // runs fails with ENOTEMPTY, or the worker recreates the store afterwards.
+  afterAll(async () => {
+    if (await waitFor(() => packageProcesses().length === 0, 20_000)) return;
+    for (const pid of packageProcesses()) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Already exited.
+      }
+    }
+    await waitFor(() => packageProcesses().length === 0, 5_000);
+  }, 30_000);
 
   it('run all eight hooks, store the session and recall it by keyword in the next one', async () => {
     const answer = 'The monorepo builds with pnpm workspaces; the yarn lockfile was removed.';
