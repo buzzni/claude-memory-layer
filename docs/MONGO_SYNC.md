@@ -9,6 +9,7 @@ Before connecting a database, read the "Mongo sync" section of [SECURITY.md](../
 ## Usage
 
 Starting with Claude Memory Layer 2.5.13, `mongo-sync` requires MongoDB Server 4.4 or later.
+If you use `MONGODB-AWS` authentication, install `@aws-sdk/credential-providers` alongside the CLI and configure AWS credentials through the SDK. Use `authMechanism=MONGODB-AWS` in the MongoDB URI without embedding AWS credentials.
 
 ```bash
 export CLAUDE_MEMORY_MONGO_URI="mongodb://HOST:PORT/"   # add user:password@ if needed; keep it out of committed files
