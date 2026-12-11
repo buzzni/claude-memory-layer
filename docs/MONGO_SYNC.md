@@ -8,6 +8,8 @@ Before connecting a database, read the "Mongo sync" section of [SECURITY.md](../
 
 ## Usage
 
+Starting with Claude Memory Layer 2.5.13, `mongo-sync` requires MongoDB Server 4.4 or later.
+
 ```bash
 export CLAUDE_MEMORY_MONGO_URI="mongodb://HOST:PORT/"   # add user:password@ if needed; keep it out of committed files
 export CLAUDE_MEMORY_MONGO_DB="claude_memory_layer"
