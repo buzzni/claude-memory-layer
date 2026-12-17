@@ -47,6 +47,51 @@ originally claimed it; a reuse with a different payload is `request_conflict`.
 They only read the binding project and return bounded lesson refs/bodies.
 `recall` produces `selected` trace records; it does **not** claim delivery.
 
+### Desktop v1 display budget
+
+The unmodified v1 host renders up to three lessons in one 1,500-byte UTF-8 block.
+If the complete block fits, CML preserves each permission-filtered body.
+Otherwise CML budgets the frame, JSON-escaped workspace path, lookup hints,
+revision labels and all selected entries together. It retains scope (or the
+trigger when scope is absent), version restrictions, and complete steps in
+original order. Each entry gets a chance at its first step before a second
+step is considered. A step that does not fit ends that procedure's prefix.
+Spare room can restore a full entry, a trigger or failure warnings.
+
+An abbreviated body carries `truncated: true` and
+`detailReference: 'mem-lesson-get'`. `injectionMode` remains the authorized
+mode for permission rechecks. A direct grant can therefore yield a shortened
+preview. Summary grants still expose at most the first two steps, and
+reference grants still expose no steps. Preserve the original IDs, order
+and revisions for ACK. If the minimum representation or every first step
+is too large, defer to the host's existing preview fallback. Authorized
+`get` still returns the original body. A preview does not count as a read.
+
+### Negotiated display and detail lookup
+
+The trusted opener may set `lessonBlockMaxBytes: 3072` when
+`LESSON_HOST_CAPABILITIES` advertises version 1 and `lessonDeliveryV2: true`.
+Missing or unknown limits retain 1,500 bytes. Both limits include the frame.
+The host measures the final UTF-8 block. Happy CLI 1.1.10-aplus.484 keeps
+the existing fallback when the full representation does not fit.
+
+For an authenticated foreground Codex turn with the lookup enabled, the model
+can supply only a lesson ID to `read_project_lesson`. The runner accepts IDs
+from this turn's direct grants, rechecks identity and recall settings, and
+issues a fresh read binding. Restricted previews remain restricted. The runner
+passes `selection: { traceId, turnId, revision }` to `get`. CML verifies the
+selected trace, binding, revision, original and current direct permission and recall status
+before recording a read for that turn. No source event or session IDs are sent
+to the model. Ordinary unscoped host reads keep their original contract.
+
+With the negotiated capability, ACK can include `renderedBodies`. True counts
+the projected steps in the stored recall response, false reports zero for the
+renderer’s title/trigger fallback. `renderedStepCounts` in the ACK result and
+delivery trace view follows the selected lesson order. A legacy ACK omits this
+field and has unknown counts. No new raw prompt or procedure is logged. A read
+means that the service returned details. Neither read nor delivery proves that
+a model used the lesson.
+
 `ackDelivery({ version, requestId, binding, turnId, traceId, lessonIds,
 lessonRevisions })`
 is host-only (not model-facing), requires `lesson.read`, and the same current
@@ -188,8 +233,10 @@ host responsibilities.
 
 Trace rows retain selected lesson id/revision pairs and timestamps, never raw
 query/evidence. Delivery acknowledgement fails when a selected revision has
-changed. A host `get` that returns a body records `read`; legacy MCP reads are
-outside this host trace contract.
+changed. A host `get` that returns a body records `read` at the store boundary.
+The caller may still discard the result after cancellation, expiry or a failed
+authorization recheck. This trace does not prove model receipt or application.
+Legacy MCP reads are outside this host trace contract.
 
 Recall has a CML-internal 900ms read/permission/ranking deadline. It scans in
 100-item pages, yields between pages, and retains only page-local candidates

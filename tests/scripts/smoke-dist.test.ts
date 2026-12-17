@@ -45,6 +45,7 @@ process.stdin.once('data', (line) => {
 process.stdin.resume();
 `);
   for (const hook of HOOK_ENTRIES) writeBundle(root, `hooks/${hook}.js`, hookBody(SILENT_HOOKS.has(hook) ? '' : '{}\n'));
+  writeBundle(root, 'services/host-check.js', "console.log('host-check-ok');\n");
   writeBundle(root, 'core/index.js', 'export const ready = true;\n');
   return root;
 }
@@ -81,6 +82,7 @@ describe('dist smoke', () => {
       // A library bundle no entry point runs: only the syntax check reaches it (#198).
       writeBundle(root, 'core/index.js', "import { createRequire } from 'module';\nexport const ready = createRequire;\n");
       writeBundle(root, 'cli/index.js', "console.log('0.0.0');\n");
+      writeBundle(root, 'services/host-check.js', "console.log('codex:store_binding');process.exitCode = 1;\n");
       writeBundle(root, 'mcp/index.js', 'process.exit(1);\n');
       writeBundle(root, 'hooks/post-tool-use-failure.js', "console.log('{}'); process.exitCode = 1;\n");
       writeBundle(root, 'hooks/stop.js', "console.log('not json');\n");
@@ -98,6 +100,7 @@ describe('dist smoke', () => {
     it.each([
       ['a source import collides with a name the build banner declares (#198)', "FAIL node --check dist/core/index.js\n", "Identifier 'createRequire' has already been declared"],
       ['the CLI reports a version other than package.json', 'FAIL dist/cli/index.js --version', 'stdout: 0.0.0'],
+      ['the packaged host service cannot open SQLite', 'FAIL host-current', 'codex:store_binding'],
       ['the MCP server does not answer initialize', 'FAIL dist/mcp/index.js answers initialize', 'exit=1'],
       ['a hook exits non-zero after printing its envelope', 'FAIL dist/hooks/post-tool-use-failure.js', 'exit=1'],
       ['a hook does not print a JSON envelope', 'FAIL dist/hooks/stop.js', 'stdout: not json'],

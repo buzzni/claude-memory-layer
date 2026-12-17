@@ -7,6 +7,8 @@ import {
   checkCapturePolicy,
   checkEmbeddingBackend,
   checkHooksInstalled,
+  checkHostRuntime,
+  checkHostIngestion,
   checkMcpClientConfig,
   checkNodeVersion,
   checkPathConsistency,
@@ -895,5 +897,39 @@ describe('checkCapturePolicy', () => {
     expect(checkCapturePolicy({ skipSubagentTypes: ['*'] }).detail).toBe(
       'tool calls inside any subagent or in-process teammate are not stored; memory-audit counts them'
     );
+  });
+});
+
+describe('host readiness and live ingestion are independent', () => {
+  it('reports no evidence separately from a failed or successful import', () => {
+    expect(checkHostIngestion(null).status).toBe('warn');
+    const updatedAt = '2026-12-17T10:00:00.000Z';
+    const failed = checkHostIngestion({ status: 'failed', updatedAt, reason: 'store_signature' });
+    expect(failed.status).toBe('fail');
+    expect(failed.detail).toContain('store_signature');
+    const ok = checkHostIngestion({ status: 'success', updatedAt, importedPrompts: 3, importedResponses: 3, completedTurns: 3, skippedDuplicates: 0 });
+    expect(ok.status).toBe('pass');
+    expect(ok.detail).toContain(updatedAt);
+  });
+
+  it('runs an isolated probe and rejects silent success and raw errors', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cml-check-host-'));
+    const script = join(root, 'fixture.cjs');
+    try {
+      const run = () => checkHostRuntime(process.execPath, script);
+      writeFileSync(script, 'process.exit(0)');
+      expect(run().status).toBe('fail');
+      writeFileSync(script, 'console.error("private path");console.log("lesson:store_signature");process.exitCode=1');
+      const failed = run();
+      expect(failed.status).toBe('fail');
+      expect(failed.detail).toContain('store_signature');
+      expect(JSON.stringify(failed)).not.toContain('private');
+      writeFileSync(script, 'console.log("private path");process.exitCode=1');
+      expect(JSON.stringify(run())).not.toContain('private');
+      writeFileSync(script, 'if (process.env.HOME === process.cwd() && !process.env.NODE_OPTIONS) console.log("host-check-ok")');
+      expect(run().status).toBe('pass');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
