@@ -1,7 +1,7 @@
 /** Installed host entry: capability checks do not open storage or initialize models. */
+import { openHostStore, STORE_FAILURES, storeFailure, writeHostStatus } from './host-store.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { getProjectStoragePath, hashProjectPath } from '../core/registry/project-path.js';
 import { planPromptStorage, promptClassifierMetadata, redactPromptForStorage } from '../core/prompt-normalizer.js';
 import { truncateAgentResponse } from './turn-buffering.js';
@@ -33,7 +33,7 @@ export interface CodexHostIngestStatus extends Partial<CodexCompletedImportResul
   reason?: CodexHostIngestFailure;
 }
 
-const FAILURE_REASONS = ['session_mismatch', 'invalid_transcript', 'incomplete_turn', 'project_mismatch', 'append_failed', 'import_failed'] as const;
+const FAILURE_REASONS = ['session_mismatch', 'invalid_transcript', 'incomplete_turn', 'project_mismatch', 'append_failed', 'import_failed', ...STORE_FAILURES] as const;
 type CodexHostIngestFailure = typeof FAILURE_REASONS[number];
 const COUNT_FIELDS = ['importedPrompts', 'importedResponses', 'skippedDuplicates', 'completedTurns'] as const;
 
@@ -65,11 +65,7 @@ export function readCodexHostIngestStatus(projectPath: string): CodexHostIngestS
 }
 
 function writeStatus(projectPath: string, status: CodexHostIngestStatus): void {
-  const target = getCodexHostIngestStatusPath(projectPath);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const temp = `${target}.${randomUUID()}.tmp`;
-  try { fs.writeFileSync(temp, JSON.stringify(status) + '\n', { mode: 0o600 }); fs.renameSync(temp, target); }
-  finally { fs.rmSync(temp, { force: true }); }
+  writeHostStatus(getCodexHostIngestStatusPath(projectPath), status);
 }
 
 const realDeps: CodexCompletedImportDeps = {
@@ -127,8 +123,7 @@ export async function importCodexCompletedTurns(
     const result: CodexCompletedImportResult = { importedPrompts: 0, importedResponses: 0, skippedDuplicates: 0, completedTurns: transcript.turns.length };
     // No storage initialization for transcripts with no completed work.
     if (transcript.turns.length) {
-      service = await deps.createService(input.projectPath);
-      await service.initialize();
+      service = await openHostStore(() => deps.createService(input.projectPath), owned => owned.shutdown());
       await service.startSession(input.sessionId, input.projectPath);
       for (const turn of transcript.turns) {
         let hasUserRequest = false;
@@ -162,7 +157,7 @@ export async function importCodexCompletedTurns(
     return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
-    const reason = FAILURE_REASONS.includes(message as CodexHostIngestFailure) ? message as CodexHostIngestFailure : 'import_failed';
+    const reason = FAILURE_REASONS.includes(message as CodexHostIngestFailure) ? message as CodexHostIngestFailure : storeFailure(error) ?? 'import_failed';
     saveStatus({ status: 'failed', updatedAt: new Date().toISOString(), reason });
     throw new Error(reason);
   } finally {
