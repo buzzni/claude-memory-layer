@@ -245,3 +245,40 @@ describe('Codex host completed-turn import', () => {
     await expect(importCodexCompletedTurns(input, deps as unknown as CodexCompletedImportDeps)).resolves.toMatchObject({ importedResponses: 1 });
   });
 });
+
+describe('host storage recovery', () => {
+  it('reopens once after a brief lock, closing the failed service before any write', async () => {
+    const { deps, service, input } = fixture();
+    service.initialize.mockRejectedValueOnce(Object.assign(new Error('private'), { code: 'SQLITE_BUSY' }));
+    await importCodexCompletedTurns(input, deps);
+    expect(deps.createService).toHaveBeenCalledTimes(2);
+    expect(service.shutdown).toHaveBeenCalledTimes(2);
+    expect(service.shutdown.mock.invocationCallOrder[0]).toBeLessThan(service.startSession.mock.invocationCallOrder[0]);
+    expect(service.storeUserPrompt).toHaveBeenCalledOnce();
+    expect(service.storeAgentResponse).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['SQLITE_LOCKED', 'private', 'store_busy', 2],
+    ['EACCES', 'private', 'store_permission', 1],
+    ['SQLITE_CORRUPT', 'private', 'store_corrupt', 1],
+    ['ERR_DLOPEN_FAILED', 'private different Team IDs', 'store_signature', 1],
+    ['ERR_DLOPEN_FAILED', 'private wrong architecture', 'store_binding', 1]
+  ] as const)('limits retries and exposes only a safe reason for %s', async (code, message, reason, attempts) => {
+    const { deps, service, input } = fixture();
+    service.initialize.mockRejectedValue(Object.assign(new Error(message), { code }));
+    await expect(importCodexCompletedTurns(input, deps)).rejects.toThrow(reason);
+    expect(service.shutdown).toHaveBeenCalledTimes(attempts);
+    expect(service.startSession).not.toHaveBeenCalled();
+    expect(deps.writeStatus).toHaveBeenCalledWith('/repo', expect.objectContaining({ reason }));
+    expect(JSON.stringify(deps.writeStatus.mock.calls)).not.toContain('private');
+  });
+
+  it('never replays a partially written turn on a lock error', async () => {
+    const { deps, service, input } = fixture();
+    service.storeAgentResponse.mockRejectedValue(Object.assign(new Error('private'), { code: 'SQLITE_BUSY' }));
+    await expect(importCodexCompletedTurns(input, deps)).rejects.toThrow('store_busy');
+    expect(service.storeUserPrompt).toHaveBeenCalledOnce();
+    expect(deps.createService).toHaveBeenCalledOnce();
+  });
+});
