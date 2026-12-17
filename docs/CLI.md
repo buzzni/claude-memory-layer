@@ -11,6 +11,7 @@ After a global install, run `claude-memory-layer`. From a local checkout use `np
 | `install` / `uninstall` | Add / remove the Claude Code hooks in `~/.claude/settings.json` (`install --with-maintenance` also installs the maintenance scheduler) |
 | `status` | Check the hook and plugin installation |
 | `doctor [--fix]` | Diagnose Node version, embedding backend, `PATH` conflicts, hooks, session-end work, MCP client configs and store access |
+| `doctor --host` | Run isolated lesson approval and Codex ingestion checks, then show the current project's last recorded lesson store open and Codex import |
 | `search <query>` | Search memories (`--top-k`, `--min-score`, `--strategy auto\|fast\|deep`, `--disclosure`, `--include-shared`) |
 | `expand <resultId>` / `source <resultId>` | Expand a `search --disclosure` result with surrounding context / show its source |
 | `history` | View stored events (`--limit`, `--session`, `--type`) |
@@ -147,3 +148,19 @@ Other subcommands: `consolidate`, `working-set` (`ws`), `memories`.
 | Clear start and end | Continuous stream |
 | Summary per session | Gradual consolidation |
 | Empty state on restart | Previous context kept |
+
+## Host diagnostics
+
+Run `claude-memory-layer doctor --host` from the project. The check starts a
+fresh Node process and, when installed at the standard macOS location, also
+runs the signed Saycode Node. Each process uses temporary storage and a test
+identity. It checks that a proposed lesson stays hidden until approval and
+that replaying a completed Codex turn adds no duplicates. No real lesson is
+approved or conversation imported.
+
+The last recorded project operations are separate. An open store does not
+prove account authorization. A missing record is a warning, including when
+an older host has never written one. Check the timestamps because a host
+that cannot write diagnostics may leave a previous result. A failed check
+exits with code 1. If a fresh check passes after an update but an existing
+session still fails, compare a new session before changing the installation.
