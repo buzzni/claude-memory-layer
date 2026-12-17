@@ -85,6 +85,9 @@ import {
   checkCapturePolicy,
   checkEmbeddingBackend,
   checkHooksInstalled,
+  checkHostIngestion,
+  checkHostRuntimes,
+  checkLessonHost,
   checkMcpClientConfig,
   checkNodeVersion,
   checkPathConsistency,
@@ -97,6 +100,8 @@ import {
   checkSqliteBinding,
   checkSummaryProvider,
   checkVectorStoreModule,
+  doctorExitCode,
+  formatDoctorReport,
   findClaudeMemoryPackage,
   gatherProviderBreakerFacts,
   gatherSummaryProviderFacts,
@@ -1184,7 +1189,17 @@ program
   .command('doctor')
   .description('Diagnose the environment: Node version, native modules, embedding backend, PATH conflicts, hooks, session-end work, MCP client configs, store access')
   .option('--fix', 'Repair the managed embedding backend when its check fails and repairing is safe; other checks stay report-only')
-  .action(async (options: { fix?: boolean }) => {
+  .option('--host', 'Test lesson approval and Codex ingestion in temporary storage and report the last project import')
+  .action(async (options: { fix?: boolean; host?: boolean }) => {
+    if (options.host) {
+      const entry = path.join(__dirname, '..', 'services', 'host-check.js');
+      const checks = checkHostRuntimes(entry);
+      checks.push(checkLessonHost(getProjectStoragePath(process.cwd())));
+      checks.push(checkHostIngestion(readCodexHostIngestStatus(process.cwd())));
+      console.log(formatDoctorReport(checks));
+      process.exitCode = doctorExitCode(checks);
+      return;
+    }
     const pluginPath = getPluginPath();
     const packageRoot = path.dirname(pluginPath);
     const settings = loadClaudeSettings();
