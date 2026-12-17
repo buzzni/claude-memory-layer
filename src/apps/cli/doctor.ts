@@ -12,7 +12,9 @@
  * filesystem, PATH, or Node process.
  */
 
-import Database from 'better-sqlite3';
+import { createSQLiteDatabase } from '../../core/sqlite-wrapper.js';
+import type { CodexHostIngestStatus } from '../../services/codex-host-ingest.js';
+import { readLessonHostStatus, STORE_FAILURES } from '../../services/host-store.js';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import { createRequire as createNodeRequire } from 'node:module';
@@ -204,7 +206,7 @@ function firstLine(error: unknown): string {
  * check. The hooks then fail open on every event: no error, no capture.
  */
 export function checkSqliteBinding(
-  openImpl: () => void = () => new Database(':memory:').close()
+  openImpl: () => void = () => createSQLiteDatabase(':memory:', { walMode: false }).close()
 ): DoctorCheckResult {
   try {
     openImpl();
@@ -1054,4 +1056,63 @@ export function formatDoctorReport(checks: DoctorCheckResult[]): string {
 
 export function doctorExitCode(checks: DoctorCheckResult[]): number {
   return checks.some((check) => check.status === 'fail') ? 1 : 0;
+}
+
+/** Run the shipped entry points in a fresh runtime, without inheriting host credentials or project storage. */
+export function checkHostRuntime(executable: string, entry: string): DoctorCheckResult {
+  const name = executable === process.execPath ? 'host-current' : 'host-saycode';
+  let root: string | undefined;
+  try {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cml-host-doctor-')));
+    const result = spawnSync(executable, [entry], {
+      cwd: root, timeout: 15000, maxBuffer: 4096, encoding: 'utf8',
+      env: { HOME: root, USERPROFILE: root, TMPDIR: root, TMP: root, TEMP: root, SystemRoot: process.env.SystemRoot }
+    });
+    const output = result.stdout?.trim();
+    if (result.status === 0 && !result.error && output === 'host-check-ok') {
+      return { name, status: 'pass', detail: 'Isolated lesson approval and Codex duplicate prevention passed in a fresh process.' };
+    }
+    const known = ['lesson', 'codex'].some(stage => [...STORE_FAILURES, 'check_failed'].some(code => output === `${stage}:${code}`));
+    const failure = known ? output : (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : 'probe_failed';
+    return {
+      name, status: 'fail', detail: `Isolated host check failed (${failure}).`,
+      fix: failure.endsWith('store_signature')
+        ? 'Check the signed runtime and bundled SQLite package. Keep library validation enabled.'
+        : 'Check that the installed service bundles and runtime match. Retry in a fresh process.'
+    };
+  } catch {
+    return { name, status: 'fail', detail: 'Cannot start an isolated host check.' };
+  } finally {
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export function checkHostRuntimes(entry: string): DoctorCheckResult[] {
+  const checks = [checkHostRuntime(process.execPath, entry)];
+  const saycode = '/Applications/Saycode.app/Contents/Resources/node-runtime/node';
+  if (process.platform === 'darwin' && process.execPath !== saycode && fs.existsSync(saycode)) {
+    checks.push(checkHostRuntime(saycode, entry));
+  }
+  return checks;
+}
+
+export function checkHostIngestion(status: CodexHostIngestStatus | null): DoctorCheckResult {
+  const name = 'codex-last-import';
+  if (!status) return { name, status: 'warn', detail: 'No valid completed-turn import status for this project.' };
+  if (status.status === 'failed') {
+    return { name, status: 'fail', detail: `Last import failed at ${status.updatedAt} (${status.reason}).`,
+      fix: 'Compare with the fresh process check. A session started before an update can still use the previous build.' };
+  }
+  return { name, status: 'pass', detail: `Last import at ${status.updatedAt}: ${status.importedPrompts} prompts, ${status.importedResponses} responses, ${status.skippedDuplicates} duplicates skipped.` };
+}
+
+export function checkLessonHost(storage: string): DoctorCheckResult {
+  const name = 'lesson-last-open';
+  const last = readLessonHostStatus(storage);
+  if (!last) return { name, status: 'warn', detail: 'No valid lesson store opening recorded for this project.' };
+  if (last.status === 'failed') {
+    return { name, status: 'fail', detail: `Last open failed at ${last.updatedAt} (${last.reason}).`,
+      fix: 'Compare with the fresh process check. If the host was updated, start a fresh session.' };
+  }
+  return { name, status: 'pass', detail: `Store opened at ${last.updatedAt}. This does not verify account grants or approval.` };
 }
