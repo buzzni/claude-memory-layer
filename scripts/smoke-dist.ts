@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { checkHostRuntimes } from '../src/apps/cli/doctor.js';
 import { PLUGIN_HOOKS } from '../src/apps/cli/claude-settings-hooks.js';
 import { getCodexMemoryHooks } from '../src/apps/cli/codex-hooks-config.js';
 
@@ -115,6 +116,10 @@ try {
   for (const bundle of bundles) {
     const checked = spawnSync(process.execPath, ['--check', path.join(dist, bundle)], { encoding: 'utf8', timeout: TIMEOUT_MS });
     report(`node --check dist/${bundle}`, checked.status === 0, checked.stderr ?? '');
+  }
+
+  for (const check of checkHostRuntimes(path.join(dist, 'services', 'host-check.js'))) {
+    report(check.name, check.status === 'pass', check.detail);
   }
 
   const cli = run('cli/index.js', ['--version']);
