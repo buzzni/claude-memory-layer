@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { createSQLiteDatabase, sqliteAll, sqliteClose, sqliteRun } from '../../src/core/sqlite-wrapper.js';
+import { saycodeSQLiteEntry, createSQLiteDatabase, sqliteAll, sqliteClose, sqliteRun } from '../../src/core/sqlite-wrapper.js';
 import { createSQLiteReadSnapshot } from '../../src/core/sqlite-read-snapshot.js';
 import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
 
@@ -246,4 +246,38 @@ describe('createSQLiteReadSnapshot stale snapshot sweep', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('signed Saycode SQLite driver selection', () => {
+  const runtime = '/Applications/Saycode.app/Contents/Resources/node-runtime/node';
+  const mismatch = Object.assign(new Error('dlopen(better_sqlite3.node): mapping process and mapped file (non-platform) have different Team IDs'), { code: 'ERR_DLOPEN_FAILED' });
+
+  it('selects the matching JS and native package inside the running app', () => {
+    expect(saycodeSQLiteEntry(mismatch, 'darwin', runtime)).toBe(
+      '/Applications/Saycode.app/Contents/Resources/app.asar.unpacked/node_modules/better-sqlite3/lib/index.js'
+    );
+  });
+
+  it('never redirects ordinary database errors, unrelated runtimes or ABI failures', () => {
+    expect(saycodeSQLiteEntry(new Error('SQLITE_BUSY'), 'darwin', runtime)).toBeNull();
+    expect(saycodeSQLiteEntry(Object.assign(new Error('wrong architecture'), { code: mismatch.code }), 'darwin', runtime)).toBeNull();
+    expect(saycodeSQLiteEntry(mismatch, 'linux', runtime)).toBeNull();
+    expect(saycodeSQLiteEntry(mismatch, 'darwin', '/usr/local/bin/node')).toBeNull();
+    expect(saycodeSQLiteEntry(mismatch, 'darwin', runtime.replace('Saycode.app', 'Other.app'))).toBeNull();
+  });
+});
+
+it('closes a newly opened connection if its WAL setup fails before the host can retry', async () => {
+  const { default: Database } = await import('better-sqlite3');
+  const close = vi.spyOn(Database.prototype, 'close');
+  const pragma = vi.spyOn(Database.prototype, 'pragma').mockImplementationOnce(() => {
+    throw Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' });
+  });
+  try {
+    expect(() => createSQLiteDatabase(':memory:')).toThrow('locked');
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    close.mockRestore();
+    pragma.mockRestore();
+  }
 });
