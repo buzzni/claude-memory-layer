@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { openHostStore, recordLessonHostStatus, storeFailure } from './host-store.js';
 import { fitLessonBodies } from './lesson-host-delivery.js';
 
+import { lessonQueryProhibited } from '../extensions/mcp/lesson-ranking.js';
 import { rankCuratedLessonsHybrid } from '../extensions/mcp/hybrid-lesson-ranking.js';
 import { normalizeUserPrompt } from '../core/prompt-normalizer.js';
 import { applyPrivacyFilter, applyPrivacyFilterUntilSettled } from '../core/privacy/index.js';
@@ -20,7 +21,7 @@ import { getProjectStoragePath, hashProjectPath, normalizeProjectPath } from '..
 // Hosts must check this installed-artifact capability before suppressing native lessons.
 // sessionStartRunbookIndex: under a host owner, SessionStart still lists consolidated runbooks.
 // lessonUpdates: a candidate may carry `updatesLesson` and is then approved as a revision CAS on that lesson.
-export const LESSON_HOST_CAPABILITIES = Object.freeze({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true, lessonDeliveryV2: true });
+export const LESSON_HOST_CAPABILITIES = Object.freeze({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true, lessonDeliveryV2: true, lessonLookupFormat: true });
 
 const Identifier = z.string().trim().min(1).max(240);
 const Hash = z.string().regex(/^[a-f0-9]{64}$/i, 'payloadHash must be a SHA-256 hex digest');
@@ -135,6 +136,54 @@ function stepCountMetadata(json: string | null) {
   const counts = json && parseJson<{ renderedStepCounts?: unknown }>(json, {})?.renderedStepCounts;
   return Array.isArray(counts) && counts.every(n => Number.isSafeInteger(n) && n >= 0) ? { renderedStepCounts: counts } : {};
 }
+function noMatchMetadata(row: TraceRow, json: string | null) {
+  if (row.phase !== 'selected' || row.outcome !== 'no_match' || !json) return {};
+  const result = parseJson<{ traceId?: string; outcome?: string; noMatchReason?: unknown }>(json, {});
+  const reason = result?.noMatchReason;
+  return result?.traceId === row.trace_id && result.outcome === 'no_match' && typeof reason === 'string'
+    && ['empty_request', 'prohibited', 'insufficient_match', 'no_eligible_lessons'].includes(reason)
+    ? { noMatchReason: reason } : {};
+}
+
+interface ActivityRow {
+  lesson_id: string;
+  phase: 'selected' | 'delivered' | 'read';
+  created_at: string;
+  revision: number | null;
+  position: number;
+  delivery: string | null;
+}
+
+// One bounded result per page, retaining the latest timestamp for each phase
+// even if it falls outside the five newest activity entries.
+function lessonActivity(db: SQLiteDatabase, project: string, ids: string[]) {
+  const grouped = new Map<string, ActivityRow[]>();
+  if (!ids.length) return grouped;
+  const rows = sqliteAll<ActivityRow>(db, `
+    WITH ranked AS (
+      SELECT ids.value AS lesson_id, ids.key AS position, t.phase, t.created_at, t.rowid AS sequence,
+        t.actor_id, t.request_id,
+        CASE WHEN json_valid(t.lesson_revisions_json) THEN
+          CASE WHEN json_extract(t.lesson_revisions_json, '$[' || ids.key || '].lessonId') = ids.value
+            THEN json_extract(t.lesson_revisions_json, '$[' || ids.key || '].revision') END END AS revision,
+        row_number() OVER (PARTITION BY ids.value ORDER BY t.created_at DESC, t.rowid DESC) AS recent,
+        row_number() OVER (PARTITION BY ids.value, t.phase ORDER BY t.created_at DESC, t.rowid DESC) AS latest
+      FROM lesson_host_traces t JOIN json_each(t.lesson_ids_json) ids
+      WHERE t.project_hash=? AND ids.value IN (${ids.map(() => '?').join(',')})
+        AND t.phase IN ('selected','delivered','read') AND t.phase=t.outcome
+    )
+    SELECT r.lesson_id, r.position, r.phase, r.created_at, r.revision, i.result_json AS delivery
+    FROM ranked r LEFT JOIN lesson_host_idempotency i ON r.phase='delivered' AND i.operation='delivered'
+      AND i.project_hash=? AND i.request_id=r.request_id AND i.actor_id=r.actor_id
+    WHERE r.recent<=5 OR r.latest=1 ORDER BY r.created_at DESC, r.sequence DESC`, [project, ...ids, project]);
+  for (const row of rows) {
+    const items = grouped.get(row.lesson_id) ?? [];
+    items.push(row);
+    grouped.set(row.lesson_id, items);
+  }
+  return grouped;
+}
+
 function sameBinding(left: VerifiedLessonHostBinding, right: VerifiedLessonHostBinding): boolean {
   return left.projectHash === right.projectHash && left.actorId === right.actorId && left.machineId === right.machineId && left.sessionId === right.sessionId && left.generation === right.generation;
 }
@@ -163,7 +212,7 @@ export class LessonHostService {
 
   async recall(input: unknown) {
     // Keep indentation for quoted code and the full host input for replay identity.
-    const request = BaseRequest.extend({ turnId: Identifier, query: z.string().max(8_000).regex(/\S/), limit: z.number().int().min(1).max(3).default(3) }).strict().parse(input);
+    const request = BaseRequest.extend({ turnId: Identifier, lookupFormat: z.literal('turn').optional(), query: z.string().max(8_000).regex(/\S/), limit: z.number().int().min(1).max(3).default(3) }).strict().parse(input);
     if (request.version !== 1) return { outcome: 'unsupported_version' as const };
     const binding = await this.readBinding(request.binding, 'lesson.read');
     const deadline = this.now() + 900;
@@ -197,8 +246,13 @@ export class LessonHostService {
     const response = {
       outcome: lessons.length ? 'selected' as const : 'no_match' as const,
       traceId, lessonIds: lessons.map(({ lesson }) => lesson.lessonId),
-      lessons: fitLessonBodies(bodies, this.options.projectPath, this.options.lessonBlockMaxBytes)
+      ...(lessons.length ? {} : { noMatchReason: !requestText ? 'empty_request'
+        : lessonQueryProhibited(requestText) ? 'prohibited'
+          : eligible.length ? 'insufficient_match' : 'no_eligible_lessons' }),
+      lessons: fitLessonBodies(bodies, this.options.projectPath, this.options.lessonBlockMaxBytes, request.lookupFormat)
     };
+    // Like the byte limit, the renderer is not a new selection intent. Reuse
+    // the original projection on retry so the trace and ACK stay consistent.
     const fingerprint = requestFingerprint({ version: request.version, requestId: request.requestId, turnId: request.turnId, query: request.query, limit: request.limit });
     return this.options.db.transaction(() => { const replay = this.idempotent(request.requestId, finalBinding, 'recall', fingerprint); if (replay) return this.validRecallReplay(replay, finalBinding) ? replay : { outcome: 'no_match' as const, lessonIds: [], lessons: [] }; if (!this.validRecallSelection(lessons, finalBinding)) return { outcome: 'no_match' as const, lessonIds: [], lessons: [] }; this.writeTrace({ traceId, requestId: request.requestId, binding: finalBinding, turnId: request.turnId, phase: 'selected', outcome: response.outcome, lessons: lessons.map(({ lesson }) => lesson) }); this.remember(request.requestId, finalBinding, 'recall', fingerprint, response); return response; })();
   }
@@ -423,7 +477,27 @@ export class LessonHostService {
   async listLessons(input: unknown) {
     const request = BaseRequest.extend({ limit: z.number().int().min(1).max(100).default(100), offset: z.number().int().nonnegative().default(0) }).strict().parse(input); if (request.version !== 1) return { outcome: 'unsupported_version' as const };
     const binding = await this.readBinding(request.binding, 'lesson.manage'); const lessons = await new LessonRepository(this.options.db).list({ projectHash: binding.projectHash, limit: request.limit + 1, offset: request.offset });
-    return { outcome: 'ok' as const, lessons: lessons.slice(0, request.limit).map((lesson) => { const traces = sqliteAll<{ phase: string; created_at: string }>(this.options.db, `SELECT t.phase, t.created_at FROM lesson_host_traces t JOIN json_each(t.lesson_ids_json) ids ON ids.value=? WHERE t.project_hash=? ORDER BY t.created_at DESC`, [lesson.lessonId, binding.projectHash]); const latest = (phase: string) => traces.find((trace) => trace.phase === phase)?.created_at ?? null; return { lessonId: lesson.lessonId, name: lesson.name, trigger: lesson.trigger, steps: lesson.steps, failureModes: lesson.failureModes, scope: lesson.scope, validation: lesson.validation, reconsiderWhen: lesson.reconsiderWhen, validVersions: lesson.validVersions, revision: lesson.revision, recallEnabled: lesson.recallEnabled, sourceSessionIds: lesson.sourceSessionIds, sourceEventIds: lesson.sourceEventIds, createdAt: lesson.createdAt.toISOString(), updatedAt: lesson.updatedAt.toISOString(), lastSelectedAt: latest('selected'), lastDeliveredAt: latest('delivered'), lastReadAt: latest('read') }; }), nextOffset: lessons.length > request.limit ? request.offset + request.limit : null };
+    const page = lessons.slice(0, request.limit);
+    const activity = lessonActivity(this.options.db, binding.projectHash, page.map(lesson => lesson.lessonId));
+    const items = page.map(lesson => {
+      const traces = activity.get(lesson.lessonId) ?? [];
+      const latest = (phase: string) => traces.find(trace => trace.phase === phase)?.created_at ?? null;
+      const recentActivity = traces.slice(0, 5).map(row => {
+        const renderedSteps = stepCountMetadata(row.delivery).renderedStepCounts?.[row.position];
+        return { phase: row.phase, at: row.created_at,
+          revision: row.revision && Number.isSafeInteger(row.revision) && row.revision > 0 ? row.revision : null,
+          ...(renderedSteps === undefined ? {} : { renderedSteps }) };
+      });
+      return {
+        lessonId: lesson.lessonId, name: lesson.name, trigger: lesson.trigger, steps: lesson.steps,
+        failureModes: lesson.failureModes, scope: lesson.scope, validation: lesson.validation,
+        reconsiderWhen: lesson.reconsiderWhen, validVersions: lesson.validVersions, revision: lesson.revision,
+        recallEnabled: lesson.recallEnabled, sourceSessionIds: lesson.sourceSessionIds, sourceEventIds: lesson.sourceEventIds,
+        createdAt: lesson.createdAt.toISOString(), updatedAt: lesson.updatedAt.toISOString(),
+        lastSelectedAt: latest('selected'), lastDeliveredAt: latest('delivered'), lastReadAt: latest('read'), recentActivity
+      };
+    });
+    return { outcome: 'ok' as const, lessons: items, nextOffset: lessons.length > request.limit ? request.offset + request.limit : null };
   }
 
   async listTraces(input: unknown) {
@@ -431,8 +505,27 @@ export class LessonHostService {
     const binding = await this.readBinding(request.binding, 'lesson.manage');
     // A delivered row's selected trace is the traceId its ack response stored
     // in the idempotency ledger (same project/actor/request), not a column.
-    const rows = sqliteAll<TraceRow & { delivered_result_json: string | null }>(this.options.db, `SELECT t.trace_id, t.project_hash, t.session_id, t.actor_id, t.machine_id, t.turn_id, t.request_id, t.generation, t.lesson_ids_json, t.lesson_revisions_json, t.phase, t.outcome, t.created_at, i.result_json AS delivered_result_json FROM lesson_host_traces t LEFT JOIN lesson_host_idempotency i ON t.phase='delivered' AND i.operation='delivered' AND i.project_hash=t.project_hash AND i.actor_id=t.actor_id AND i.request_id=t.request_id WHERE t.project_hash=? ORDER BY t.created_at DESC LIMIT ? OFFSET ?`, [binding.projectHash, request.limit + 1, request.offset]);
-    return { outcome: 'ok' as const, traces: rows.slice(0, request.limit).map((row) => ({ traceId: row.trace_id, requestId: row.request_id, sessionId: row.session_id, actorId: row.actor_id, machineId: row.machine_id, turnId: row.turn_id, generation: row.generation, phase: row.phase, outcome: row.outcome, lessonIds: parseJson<string[]>(row.lesson_ids_json, []), lessonRevisions: parseJson<Array<{ lessonId: string; revision: number }>>(row.lesson_revisions_json, []), createdAt: row.created_at, ...(row.phase === 'delivered' ? { selectionTraceId: deliveredSelectionTraceId(row.delivered_result_json), ...stepCountMetadata(row.delivered_result_json) } : {}) })), nextOffset: rows.length > request.limit ? request.offset + request.limit : null };
+    const rows = sqliteAll<TraceRow & { trace_result_json: string | null }>(this.options.db, `
+      SELECT t.trace_id, t.project_hash, t.session_id, t.actor_id, t.machine_id, t.turn_id, t.request_id,
+        t.generation, t.lesson_ids_json, t.lesson_revisions_json, t.phase, t.outcome, t.created_at,
+        i.result_json AS trace_result_json
+      FROM lesson_host_traces t LEFT JOIN lesson_host_idempotency i
+        ON i.project_hash=t.project_hash AND i.actor_id=t.actor_id AND i.request_id=t.request_id
+        AND ((t.phase='delivered' AND i.operation='delivered')
+          OR (t.phase='selected' AND t.outcome='no_match' AND i.operation='recall'))
+      WHERE t.project_hash=? ORDER BY t.created_at DESC, t.rowid DESC LIMIT ? OFFSET ?`,
+    [binding.projectHash, request.limit + 1, request.offset]);
+    const traces = rows.slice(0, request.limit).map(row => ({
+      traceId: row.trace_id, requestId: row.request_id, sessionId: row.session_id, actorId: row.actor_id,
+      machineId: row.machine_id, turnId: row.turn_id, generation: row.generation, phase: row.phase, outcome: row.outcome,
+      lessonIds: parseJson<string[]>(row.lesson_ids_json, []),
+      lessonRevisions: parseJson<Array<{ lessonId: string; revision: number }>>(row.lesson_revisions_json, []),
+      createdAt: row.created_at,
+      ...(row.phase === 'delivered'
+        ? { selectionTraceId: deliveredSelectionTraceId(row.trace_result_json), ...stepCountMetadata(row.trace_result_json) }
+        : noMatchMetadata(row, row.trace_result_json))
+    }));
+    return { outcome: 'ok' as const, traces, nextOffset: rows.length > request.limit ? request.offset + request.limit : null };
   }
 
   private async transition(input: unknown, target: 'reviewed' | 'rejected', capability: 'lesson.review' | 'lesson.manage') {

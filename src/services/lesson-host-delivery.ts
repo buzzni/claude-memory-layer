@@ -18,11 +18,18 @@ const line = (label: string, text?: string) => text ? bytes('\n  ' + label + tex
 const lines = (label: string, items?: string[]) => items?.reduce((n, item) => n + line(label, item), 0) ?? 0;
 const shortened = (body: Body) => body.injectionMode !== 'direct' || body.truncated;
 
-function entryBytes(body: Body): number {
+type LookupFormat = 'turn' | undefined;
+
+function entryBytes(body: Body, format?: LookupFormat): number {
   const { name, lessonId, revision } = body;
   const mode = body.injectionMode === 'reference' ? 'reference only' : 'summary';
+  const lookup = format === 'turn'
+    ? body.injectionMode === 'direct'
+      ? `Read first: mcp__happy__read_project_lesson lessonId=${lessonId} (revision ${revision})`
+      : 'Restricted preview. Full text unavailable.'
+    : `Read the full lesson before applying: mem-lesson-get lessonId=${lessonId} (delivered revision ${revision})`;
   const pointer = shortened(body)
-    ? line('', `(${mode} — Read the full lesson before applying: mem-lesson-get lessonId=${lessonId} (delivered revision ${revision}))`)
+    ? line('', `(${mode} — ${lookup})`)
     : 0;
   return bytes(`- ${name} [lesson:${lessonId}] (revision ${revision})`) + pointer
     + line('when: ', body.trigger) + line('scope: ', body.scope)
@@ -31,18 +38,20 @@ function entryBytes(body: Body): number {
     + lines('! ', body.failureModes) + line('revisit when: ', body.reconsiderWhen);
 }
 
-export function lessonBlockBytes(bodies: Body[], projectPath?: string): number {
+export function lessonBlockBytes(bodies: Body[], projectPath?: string, format?: LookupFormat): number {
   if (!bodies.length) return 0;
   const path = projectPath ? JSON.stringify(projectPath) : '<this workspace>';
   const lookup = bodies.some(shortened)
-    ? bytes(`Look up a lesson with mem-lesson-get, projectPath=${path} and the lessonId shown.\n`) : 0;
-  return FRAME_BYTES + lookup + bodies.length - 1 + bodies.reduce((n, body) => n + entryBytes(body), 0);
+    ? format === 'turn' ? bytes('Only directly selected lessons can be read. Never apply an incomplete procedure.\n')
+      : bytes(`Look up a lesson with mem-lesson-get, projectPath=${path} and the lessonId shown.\n`) : 0;
+  return FRAME_BYTES + lookup + bodies.length - 1 + bodies.reduce((n, body) => n + entryBytes(body, format), 0);
 }
 
 /** Avoid the v1 renderer switching the entire selection to title-only previews. */
-export function fitLessonBodies(bodies: Body[], projectPath?: string, negotiatedLimit?: number): Body[] {
+export function fitLessonBodies(bodies: Body[], projectPath?: string, negotiatedLimit?: number, format?: LookupFormat): Body[] {
+  if (negotiatedLimit !== 3072) format = undefined;
   const limit = negotiatedLimit === 3072 ? 3072 : DEFAULT_BLOCK_LIMIT;
-  if (lessonBlockBytes(bodies, projectPath) <= limit) return bodies;
+  if (lessonBlockBytes(bodies, projectPath, format) <= limit) return bodies;
 
   const result = bodies.map((body): Body => {
     if (body.injectionMode === 'reference') return body;
@@ -54,9 +63,9 @@ export function fitLessonBodies(bodies: Body[], projectPath?: string, negotiated
       scope: body.scope, trigger: body.scope ? undefined : body.trigger,
       validVersions: body.validVersions, steps: []
     };
-    return entryBytes(body) <= entryBytes(compact) ? body : compact;
+    return entryBytes(body, format) <= entryBytes(compact, format) ? body : compact;
   });
-  let remaining = limit - lessonBlockBytes(result, projectPath);
+  let remaining = limit - lessonBlockBytes(result, projectPath, format);
   // When even the required fields do not fit, preserve the host's native
   // fallback. Dropping a lesson would invalidate its selection and ACK.
   if (remaining < 0) return bodies;
@@ -79,7 +88,7 @@ export function fitLessonBodies(bodies: Body[], projectPath?: string, negotiated
   for (const [i, body] of result.entries()) {
     const original = bodies[i];
     if (body === original) continue;
-    const extra = entryBytes(original) - entryBytes(body);
+    const extra = entryBytes(original, format) - entryBytes(body, format);
     if (extra <= remaining) {
       remaining -= extra;
       result[i] = original;
