@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from 'crypto';
 import { isAbsolute, join } from 'path';
 import { z } from 'zod';
+import { openHostStore, recordLessonHostStatus, storeFailure } from './host-store.js';
+import { fitLessonBodies } from './lesson-host-delivery.js';
 
 import { rankCuratedLessonsHybrid } from '../extensions/mcp/hybrid-lesson-ranking.js';
+import { normalizeUserPrompt } from '../core/prompt-normalizer.js';
 import { applyPrivacyFilter, applyPrivacyFilterUntilSettled } from '../core/privacy/index.js';
 import { CanonicalMemoryAccessService } from '../core/operations/canonical-memory-access-service.js';
 import { CanonicalMemoryInjectionService } from '../core/operations/canonical-memory-injection-service.js';
@@ -17,7 +20,7 @@ import { getProjectStoragePath, hashProjectPath, normalizeProjectPath } from '..
 // Hosts must check this installed-artifact capability before suppressing native lessons.
 // sessionStartRunbookIndex: under a host owner, SessionStart still lists consolidated runbooks.
 // lessonUpdates: a candidate may carry `updatesLesson` and is then approved as a revision CAS on that lesson.
-export const LESSON_HOST_CAPABILITIES = Object.freeze({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true });
+export const LESSON_HOST_CAPABILITIES = Object.freeze({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true, lessonDeliveryV2: true });
 
 const Identifier = z.string().trim().min(1).max(240);
 const Hash = z.string().regex(/^[a-f0-9]{64}$/i, 'payloadHash must be a SHA-256 hex digest');
@@ -59,7 +62,11 @@ export interface VerifiedLessonHostBinding {
 }
 
 export interface LessonHostServiceOptions {
+  /** Only the trusted host can opt in to the larger rendered frame. */
+  lessonBlockMaxBytes?: 3072;
   db: SQLiteDatabase;
+  /** Host lookup line uses this exact path, including any worktree suffix. */
+  projectPath?: string;
   verifyBinding(binding: unknown): Promise<VerifiedLessonHostBinding> | VerifiedLessonHostBinding;
   /** Existing canonical ingestion boundary, supplied by openLessonHostService. */
   eventStore?: Pick<SQLiteEventStore, 'importEvents' | 'getSessionEvents'>;
@@ -68,6 +75,8 @@ export interface LessonHostServiceOptions {
 }
 
 export interface OpenLessonHostServiceOptions {
+  /** Only the trusted host can opt in to the larger rendered frame. */
+  lessonBlockMaxBytes?: 3072;
   /** Canonical host-resolved project path; never accept this from a renderer DTO. */
   projectPath: string;
   verifyBinding(binding: unknown): Promise<VerifiedLessonHostBinding> | VerifiedLessonHostBinding;
@@ -122,6 +131,10 @@ function codedError(message: string, code: string): Error & { code: string } {
 function parseJson<T>(value: string, fallback: T): T {
   try { return JSON.parse(value) as T; } catch { return fallback; }
 }
+function stepCountMetadata(json: string | null) {
+  const counts = json && parseJson<{ renderedStepCounts?: unknown }>(json, {})?.renderedStepCounts;
+  return Array.isArray(counts) && counts.every(n => Number.isSafeInteger(n) && n >= 0) ? { renderedStepCounts: counts } : {};
+}
 function sameBinding(left: VerifiedLessonHostBinding, right: VerifiedLessonHostBinding): boolean {
   return left.projectHash === right.projectHash && left.actorId === right.actorId && left.machineId === right.machineId && left.sessionId === right.sessionId && left.generation === right.generation;
 }
@@ -149,13 +162,15 @@ export class LessonHostService {
   constructor(private readonly options: LessonHostServiceOptions) {}
 
   async recall(input: unknown) {
-    const request = BaseRequest.extend({ turnId: Identifier, query: z.string().trim().min(1).max(8_000), limit: z.number().int().min(1).max(3).default(3) }).strict().parse(input);
+    // Keep indentation for quoted code and the full host input for replay identity.
+    const request = BaseRequest.extend({ turnId: Identifier, query: z.string().max(8_000).regex(/\S/), limit: z.number().int().min(1).max(3).default(3) }).strict().parse(input);
     if (request.version !== 1) return { outcome: 'unsupported_version' as const };
     const binding = await this.readBinding(request.binding, 'lesson.read');
     const deadline = this.now() + 900;
+    const { requestText } = normalizeUserPrompt(request.query);
     const repo = new LessonRepository(this.options.db);
     const eligible: Array<{ lesson: MemoryLesson; injectionMode: 'direct' | 'summary' | 'reference' }> = [];
-    for (let offset = 0; ; offset += 100) {
+    for (let offset = 0; requestText.length > 0; offset += 100) {
       if (this.now() >= deadline) return { outcome: 'timeout' as const, lessonIds: [], lessons: [] };
       const page = await repo.list({ projectHash: binding.projectHash, limit: 100, offset });
       if (!page.length) break;
@@ -167,7 +182,10 @@ export class LessonHostService {
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     if (this.now() >= deadline) return { outcome: 'timeout' as const, lessonIds: [], lessons: [] };
-    const selected = await rankCuratedLessonsHybrid(eligible.map(({ lesson }) => lesson), request.query, request.limit);
+    // An empty query means "browse" to the shared ranker. Hosts only recall for a user request.
+    const selected = requestText
+      ? await rankCuratedLessonsHybrid(eligible.map(({ lesson }) => lesson), requestText, request.limit)
+      : [];
     const lessons = selected.map((lesson) => ({ lesson, injectionMode: eligible.find((item) => item.lesson.lessonId === lesson.lessonId)!.injectionMode }));
     if (this.now() >= deadline) return { outcome: 'timeout' as const, lessonIds: [], lessons: [] };
     const finalBinding = await this.readBinding(request.binding, 'lesson.read');
@@ -175,19 +193,51 @@ export class LessonHostService {
     if (this.now() >= deadline) return { outcome: 'timeout' as const, lessonIds: [], lessons: [] };
     if (!this.validRecallSelection(lessons, finalBinding)) return { outcome: 'no_match' as const, lessonIds: [], lessons: [] };
     const traceId = randomUUID();
-    const response = { outcome: lessons.length ? 'selected' as const : 'no_match' as const, traceId, lessonIds: lessons.map(({ lesson }) => lesson.lessonId), lessons: lessons.map(({ lesson, injectionMode }) => lessonBody(lesson, injectionMode)) };
+    const bodies = lessons.map(({ lesson, injectionMode }) => lessonBody(lesson, injectionMode));
+    const response = {
+      outcome: lessons.length ? 'selected' as const : 'no_match' as const,
+      traceId, lessonIds: lessons.map(({ lesson }) => lesson.lessonId),
+      lessons: fitLessonBodies(bodies, this.options.projectPath, this.options.lessonBlockMaxBytes)
+    };
     const fingerprint = requestFingerprint({ version: request.version, requestId: request.requestId, turnId: request.turnId, query: request.query, limit: request.limit });
     return this.options.db.transaction(() => { const replay = this.idempotent(request.requestId, finalBinding, 'recall', fingerprint); if (replay) return this.validRecallReplay(replay, finalBinding) ? replay : { outcome: 'no_match' as const, lessonIds: [], lessons: [] }; if (!this.validRecallSelection(lessons, finalBinding)) return { outcome: 'no_match' as const, lessonIds: [], lessons: [] }; this.writeTrace({ traceId, requestId: request.requestId, binding: finalBinding, turnId: request.turnId, phase: 'selected', outcome: response.outcome, lessons: lessons.map(({ lesson }) => lesson) }); this.remember(request.requestId, finalBinding, 'recall', fingerprint, response); return response; })();
   }
 
+  private recalledBodies(trace: TraceRow) {
+    const row = sqliteGet<{ result_json: string }>(this.options.db,
+      "SELECT result_json FROM lesson_host_idempotency WHERE project_hash=? AND actor_id=? AND request_id=? AND operation='recall'",
+      [trace.project_hash, trace.actor_id, trace.request_id]);
+    if (!row) return;
+    const result = parseJson<{ traceId?: string; lessons?: ReturnType<typeof lessonBody>[] }>(row.result_json, {});
+    return result?.traceId === trace.trace_id && Array.isArray(result.lessons) ? result.lessons : undefined;
+  }
+
   async get(input: unknown) {
-    const request = BaseRequest.extend({ lessonId: Identifier }).strict().parse(input);
+    const request = BaseRequest.extend({
+      lessonId: Identifier,
+      selection: z.object({ traceId: Identifier, turnId: Identifier, revision: z.number().int().positive() }).strict().optional()
+    }).strict().parse(input);
     if (request.version !== 1) return { outcome: 'unsupported_version' as const };
     const binding = await this.readBinding(request.binding, 'lesson.read');
     const lesson = new LessonRepository(this.options.db).get(request.lessonId);
     if (!lesson || lesson.projectHash !== binding.projectHash || !this.canReadLesson(binding, lesson.lessonId)) return { outcome: 'not_found' as const };
+    if (request.selection) {
+      const { traceId, turnId, revision } = request.selection;
+      const trace = sqliteGet<TraceRow>(this.options.db, 'SELECT * FROM lesson_host_traces WHERE trace_id = ?', [traceId]);
+      if (!trace || trace.phase !== 'selected' || trace.outcome !== 'selected' || trace.turn_id !== turnId
+        || trace.project_hash !== binding.projectHash || trace.session_id !== binding.sessionId
+        || trace.actor_id !== binding.actorId || trace.machine_id !== binding.machineId || trace.generation !== binding.generation
+        || lesson.sourceClass === 'imported' || lesson.revision !== revision
+        || !parseJson<Array<{ lessonId: string; revision: number }>>(trace.lesson_revisions_json, [])
+          .some(item => item.lessonId === lesson.lessonId && item.revision === revision)
+        || !this.recalledBodies(trace)?.some(body => body?.lessonId === lesson.lessonId
+          && body.revision === revision && body.injectionMode === 'direct')
+        || !this.validRecallSelection([{ lesson, injectionMode: 'direct' }], binding)) {
+        return { outcome: 'not_found' as const };
+      }
+    }
     const response = { outcome: 'found' as const, lesson: lessonBody(lesson) };
-    const fingerprint = requestFingerprint(request); return this.options.db.transaction(() => { const replay = this.idempotent(request.requestId, binding, 'get', fingerprint); if (replay) { const cached = replay as { lesson?: { lessonId?: string; revision?: number } }; return cached.lesson?.lessonId === lesson.lessonId && cached.lesson.revision === lesson.revision ? replay : { outcome: 'not_found' as const }; } this.writeTrace({ traceId: randomUUID(), requestId: request.requestId, binding, phase: 'read', outcome: 'read', lessons: [lesson] }); this.remember(request.requestId, binding, 'get', fingerprint, response); return response; })();
+    const fingerprint = requestFingerprint(request); return this.options.db.transaction(() => { const replay = this.idempotent(request.requestId, binding, 'get', fingerprint); if (replay) { const cached = replay as { lesson?: { lessonId?: string; revision?: number } }; return cached.lesson?.lessonId === lesson.lessonId && cached.lesson.revision === lesson.revision ? replay : { outcome: 'not_found' as const }; } this.writeTrace({ traceId: randomUUID(), requestId: request.requestId, binding, turnId: request.selection?.turnId, phase: 'read', outcome: 'read', lessons: [lesson] }); this.remember(request.requestId, binding, 'get', fingerprint, response); return response; })();
   }
 
   async recordRead(input: unknown) {
@@ -201,11 +251,10 @@ export class LessonHostService {
   }
 
   async ackDelivery(input: unknown) {
-    const request = BaseRequest.extend({ turnId: Identifier, traceId: Identifier, lessonIds: z.array(Identifier).max(3), lessonRevisions: z.array(z.object({ lessonId: Identifier, revision: z.number().int().positive() }).strict()).max(3) }).strict().parse(input);
+    const request = BaseRequest.extend({ renderedBodies: z.boolean().optional(), turnId: Identifier, traceId: Identifier, lessonIds: z.array(Identifier).max(3), lessonRevisions: z.array(z.object({ lessonId: Identifier, revision: z.number().int().positive() }).strict()).max(3) }).strict().parse(input);
     if (request.version !== 1) return { outcome: 'unsupported_version' as const };
     const binding = await this.readBinding(request.binding, 'lesson.read');
     const revisions = request.lessonRevisions.map(({ lessonId, revision }) => ({ lessonId, revision }));
-    const response = { outcome: 'delivered' as const, traceId: request.traceId };
     const fingerprint = requestFingerprint(request);
     return this.options.db.transaction(() => {
       // An ack that already succeeded is replayed before the lesson-revision
@@ -237,6 +286,17 @@ export class LessonHostService {
         }
         lessons.push(lesson);
       }
+      // Count only the projected steps. The original may contain withheld fields.
+      let renderedStepCounts: number[] | undefined;
+      if (request.renderedBodies !== undefined) {
+        const bodies = this.recalledBodies(selected);
+        if (!bodies || bodies.length !== revisions.length || bodies.some((body, i) =>
+          body?.lessonId !== revisions[i].lessonId || body.revision !== revisions[i].revision)) {
+          return { outcome: 'invalid_ack' as const };
+        }
+        renderedStepCounts = bodies.map(body => request.renderedBodies && Array.isArray(body.steps) ? body.steps.length : 0);
+      }
+      const response = { outcome: 'delivered' as const, traceId: request.traceId, ...(renderedStepCounts ? { renderedStepCounts } : {}) };
       this.writeTrace({ traceId: randomUUID(), requestId: request.requestId, binding, turnId: request.turnId, phase: 'delivered', outcome: 'delivered', lessons });
       this.remember(request.requestId, binding, 'delivered', fingerprint, response);
       return response;
@@ -372,7 +432,7 @@ export class LessonHostService {
     // A delivered row's selected trace is the traceId its ack response stored
     // in the idempotency ledger (same project/actor/request), not a column.
     const rows = sqliteAll<TraceRow & { delivered_result_json: string | null }>(this.options.db, `SELECT t.trace_id, t.project_hash, t.session_id, t.actor_id, t.machine_id, t.turn_id, t.request_id, t.generation, t.lesson_ids_json, t.lesson_revisions_json, t.phase, t.outcome, t.created_at, i.result_json AS delivered_result_json FROM lesson_host_traces t LEFT JOIN lesson_host_idempotency i ON t.phase='delivered' AND i.operation='delivered' AND i.project_hash=t.project_hash AND i.actor_id=t.actor_id AND i.request_id=t.request_id WHERE t.project_hash=? ORDER BY t.created_at DESC LIMIT ? OFFSET ?`, [binding.projectHash, request.limit + 1, request.offset]);
-    return { outcome: 'ok' as const, traces: rows.slice(0, request.limit).map((row) => ({ traceId: row.trace_id, requestId: row.request_id, sessionId: row.session_id, actorId: row.actor_id, machineId: row.machine_id, turnId: row.turn_id, generation: row.generation, phase: row.phase, outcome: row.outcome, lessonIds: parseJson<string[]>(row.lesson_ids_json, []), lessonRevisions: parseJson<Array<{ lessonId: string; revision: number }>>(row.lesson_revisions_json, []), createdAt: row.created_at, ...(row.phase === 'delivered' ? { selectionTraceId: deliveredSelectionTraceId(row.delivered_result_json) } : {}) })), nextOffset: rows.length > request.limit ? request.offset + request.limit : null };
+    return { outcome: 'ok' as const, traces: rows.slice(0, request.limit).map((row) => ({ traceId: row.trace_id, requestId: row.request_id, sessionId: row.session_id, actorId: row.actor_id, machineId: row.machine_id, turnId: row.turn_id, generation: row.generation, phase: row.phase, outcome: row.outcome, lessonIds: parseJson<string[]>(row.lesson_ids_json, []), lessonRevisions: parseJson<Array<{ lessonId: string; revision: number }>>(row.lesson_revisions_json, []), createdAt: row.created_at, ...(row.phase === 'delivered' ? { selectionTraceId: deliveredSelectionTraceId(row.delivered_result_json), ...stepCountMetadata(row.delivered_result_json) } : {}) })), nextOffset: rows.length > request.limit ? request.offset + request.limit : null };
   }
 
   private async transition(input: unknown, target: 'reviewed' | 'rejected', capability: 'lesson.review' | 'lesson.manage') {
@@ -464,7 +524,13 @@ export async function openLessonHostService(options: OpenLessonHostServiceOption
   const projectHash = hashProjectPath(projectPath);
   if (options.isolatedStorageRoot !== undefined && !isAbsolute(options.isolatedStorageRoot)) throw new Error('isolatedStorageRoot must be absolute');
   const storagePath = options.isolatedStorageRoot ? join(options.isolatedStorageRoot, projectHash) : getProjectStoragePath(projectPath);
-  const store = new SQLiteEventStore(join(storagePath, 'events.sqlite'));
-  await store.initialize();
-  return { projectHash, service: createLessonHostService({ db: store.getDatabase(), verifyBinding: options.verifyBinding, eventStore: store }), close: async () => store.close() };
+  let store: SQLiteEventStore;
+  try {
+    store = await openHostStore(() => new SQLiteEventStore(join(storagePath, 'events.sqlite')), owned => owned.close());
+  } catch (error) {
+    recordLessonHostStatus(storagePath, storeFailure(error) ?? 'open_failed');
+    throw error;
+  }
+  recordLessonHostStatus(storagePath);
+  return { projectHash, service: createLessonHostService({ db: store.getDatabase(), projectPath: options.projectPath, lessonBlockMaxBytes: options.lessonBlockMaxBytes, verifyBinding: options.verifyBinding, eventStore: store }), close: async () => store.close() };
 }
