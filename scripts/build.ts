@@ -145,6 +145,12 @@ async function build() {
     outfile: 'dist/services/codex-host-ingest.js'
   });
 
+  await esbuild.build({
+    ...commonOptions,
+    entryPoints: ['scripts/lesson-host-service-dist-smoke.ts'],
+    outfile: 'dist/services/host-check.js'
+  });
+
   // Build server
   console.log('📦 Building server...');
   await esbuild.build({
