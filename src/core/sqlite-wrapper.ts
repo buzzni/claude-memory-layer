@@ -4,6 +4,7 @@
  */
 
 import Database from 'better-sqlite3';
+import { createRequire as createSQLiteRequire } from 'node:module';
 import * as fs from 'fs';
 import * as nodePath from 'path';
 import { createSQLiteReadSnapshot } from './sqlite-read-snapshot.js';
@@ -28,9 +29,29 @@ export interface SQLiteOptions {
   canonicalMemoryRoot?: string;
 }
 
-/**
- * Creates a new SQLite database with WAL mode
- */
+// The signed macOS host can reject npm's ad-hoc native addon. Only use the
+// package shipped alongside that executable, never a cwd or PATH lookup.
+export function saycodeSQLiteEntry(error: unknown, platform: NodeJS.Platform, executable: string): string | null {
+  if (platform !== 'darwin' || !executable.endsWith('/Saycode.app/Contents/Resources/node-runtime/node')) return null;
+  if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== 'ERR_DLOPEN_FAILED'
+    || !error.message.includes('better_sqlite3.node') || !error.message.includes('different Team IDs')) return null;
+  return nodePath.posix.join(nodePath.posix.dirname(executable), '../app.asar.unpacked/node_modules/better-sqlite3/lib/index.js');
+}
+
+function openDatabase(filename: string, readonly: boolean): SQLiteDatabase {
+  const options = { readonly, fileMustExist: readonly };
+  try {
+    return new Database(filename, options);
+  } catch (error) {
+    const entry = saycodeSQLiteEntry(error, process.platform, process.execPath);
+    if (!entry || !fs.existsSync(entry) || fs.realpathSync(entry) !== entry) throw error;
+    // Keep the JS wrapper and its native binary together across major versions.
+    const BundledDatabase: typeof Database = createSQLiteRequire(import.meta.url)(entry);
+    return new BundledDatabase(filename, options);
+  }
+}
+
+/** Creates a new SQLite database with WAL mode. */
 export function createSQLiteDatabase(path: string, options?: SQLiteOptions): SQLiteDatabase {
   // Writable callers may create a new store. Read-only callers must never turn
   // a missing diagnostic target into an empty directory tree.
@@ -47,10 +68,7 @@ export function createSQLiteDatabase(path: string, options?: SQLiteOptions): SQL
     : null;
   let db: SQLiteDatabase;
   try {
-    db = new Database(snapshot?.databasePath ?? path, {
-      readonly: options?.readonly ?? false,
-      fileMustExist: options?.readonly ?? false,
-    });
+    db = openDatabase(snapshot?.databasePath ?? path, options?.readonly ?? false);
   } catch (error) {
     snapshot?.cleanup();
     throw error;
@@ -71,9 +89,14 @@ export function createSQLiteDatabase(path: string, options?: SQLiteOptions): SQL
 
   // Enable WAL mode for concurrent access (unless read-only)
   if (!options?.readonly && (options?.walMode ?? true)) {
-    db.pragma('journal_mode = WAL');
-    db.pragma('synchronous = NORMAL');
-    db.pragma('busy_timeout = 5000');
+    try {
+      db.pragma('journal_mode = WAL');
+      db.pragma('synchronous = NORMAL');
+      db.pragma('busy_timeout = 5000');
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
 
   return db;
