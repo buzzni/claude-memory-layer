@@ -1,10 +1,13 @@
+import { readLessonHostStatus } from '../../src/services/host-store.js';
+import { hashProjectPath } from '../../src/core/registry/project-path.js';
 import { randomUUID } from 'crypto';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as hostContract from '../../src/services/lesson-host-service.js';
+import { fitLessonBodies, lessonBlockBytes } from '../../src/services/lesson-host-delivery.js';
 import { createLessonHostService, hashLessonCandidatePayload } from '../../src/services/lesson-host-service.js';
 import { applyRunbookConsolidation } from '../../src/services/lesson-consolidation-service.js';
 import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
@@ -15,7 +18,7 @@ import { CANONICAL_MEMORY_PERMISSION_MODE_ENV } from '../../src/core/operations/
 
 const tempDirs: string[] = [];
 
-function fixture(now?: () => number) {
+function fixture(now?: () => number, projectPath?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'cml-host-lessons-'));
   tempDirs.push(dir);
   const store = new SQLiteEventStore(join(dir, 'events.sqlite'));
@@ -26,6 +29,7 @@ function fixture(now?: () => number) {
   ]);
   const service = createLessonHostService({
     db: store.getDatabase(),
+    projectPath,
     verifyBinding: async (binding: unknown) => {
       const verified = bindings.get(String(binding));
       if (!verified) throw new Error('untrusted host binding');
@@ -73,6 +77,165 @@ afterEach(() => {
 });
 
 describe('authenticated lesson host service', () => {
+  it('delivers five intact checks within the desktop budget without shortening the approved lesson', async () => {
+    const projectPath = '/' + 'p'.repeat(42);
+    const { store, service, cleanup } = fixture(undefined, projectPath);
+    await store.initialize();
+    try {
+      // Match the UTF-8 field lengths of the observed 2,274-byte block, without live content.
+      const field = (bytes: number) => '검'.repeat(Math.floor(bytes / 3)) + 'x'.repeat(bytes % 3);
+      const lesson = await new LessonRepository(store.getDatabase()).upsert({
+        projectHash: 'project-a', name: 'verifyNativeRuntime ' + 'a'.repeat(24),
+        trigger: field(121), scope: field(88), steps: [119, 183, 167, 159, 131].map(field),
+        failureModes: [108, 115, 151].map(field), validation: [92, 105, 128].map(field),
+        reconsiderWhen: field(123), sourceEventIds: [await seedSource(store)]
+      });
+      const turn = { version: 1, binding: 'reader', turnId: 'desktop-checks' };
+      const request = { ...turn, requestId: 'select-checks', query: 'Explain verifyNativeRuntime' };
+      const selected = await service.recall(request);
+      const original = { ...lesson, injectionMode: 'direct' as const };
+      expect(lessonBlockBytes([original], projectPath)).toBe(2274);
+      expect(lessonBlockBytes(selected.lessons, projectPath)).toBe(1488);
+      expect(selected).toMatchObject({ outcome: 'selected', lessonIds: [lesson.lessonId], lessons: [{
+        lessonId: lesson.lessonId, revision: lesson.revision, injectionMode: 'direct',
+        scope: lesson.scope, steps: lesson.steps, truncated: true, detailReference: 'mem-lesson-get'
+      }] });
+      expect(await service.recall(request)).toEqual(selected);
+      expect(await service.ackDelivery({
+        ...turn, requestId: 'deliver-checks', traceId: selected.traceId, lessonIds: selected.lessonIds,
+        lessonRevisions: [{ lessonId: lesson.lessonId, revision: lesson.revision }]
+      })).toMatchObject({ outcome: 'delivered' });
+      expect(store.getDatabase().prepare("SELECT count(*) AS n FROM lesson_host_traces WHERE phase='read'").get()).toEqual({ n: 0 });
+      const full = await service.get({ version: 1, binding: 'reader', requestId: 'get-checks', lessonId: lesson.lessonId });
+      expect(full).toMatchObject({ outcome: 'found', lesson: {
+        trigger: lesson.trigger, steps: lesson.steps, failureModes: lesson.failureModes,
+        validation: lesson.validation, reconsiderWhen: lesson.reconsiderWhen
+      } });
+    } finally { await cleanup(); }
+  });
+
+  it('negotiates the larger frame and ties detail reads to the original turn, selection and revision', async () => {
+    const { store, bindings, cleanup } = fixture();
+    await store.initialize();
+    try {
+      const db = store.getDatabase();
+      const service = createLessonHostService({
+        db, lessonBlockMaxBytes: 3072, verifyBinding: key => bindings.get(String(key))!
+      });
+      const lesson = await new LessonRepository(db).upsert({
+        projectHash: 'project-a', name: 'runtimeParityCheck', trigger: 'runtimeParityCheck',
+        steps: Array(5).fill('검'.repeat(96)), validation: ['run smoke checks'],
+        failureModes: ['runtime mismatch'], sourceEventIds: [await seedSource(store)]
+      });
+      const turn = { version: 1, binding: 'reader', turnId: 'turn-v2' };
+      const result = await service.recall({ ...turn, requestId: 'select-v2', query: 'runtimeParityCheck' });
+      expect(result.lessons[0]).toMatchObject({ steps: lesson.steps, validation: lesson.validation });
+      expect(result.lessons[0]).not.toHaveProperty('truncated');
+      const ack = { ...turn, requestId: 'ack-v2', traceId: result.traceId, lessonIds: result.lessonIds,
+        lessonRevisions: [{ lessonId: lesson.lessonId, revision: lesson.revision }], renderedBodies: true };
+      expect(await service.ackDelivery(ack)).toMatchObject({ outcome: 'delivered', renderedStepCounts: [5] });
+      const audit = await service.listTraces({ version: 1, requestId: 'audit-v2', binding: 'reviewer' });
+      expect(audit.traces).toContainEqual(expect.objectContaining({ phase: 'delivered', renderedStepCounts: [5] }));
+      const selection = { traceId: result.traceId, turnId: turn.turnId, revision: lesson.revision };
+      const get = { version: 1, binding: 'reader', requestId: 'detail-v2', lessonId: lesson.lessonId };
+      for (const change of [{ turnId: 'other' }, { traceId: 'missing' }, { revision: lesson.revision + 1 }]) {
+        expect(await service.get({ ...get, selection: { ...selection, ...change } })).toEqual({ outcome: 'not_found' });
+      }
+      expect(db.prepare("SELECT count(*) AS n FROM lesson_host_traces WHERE phase='read'").get()).toEqual({ n: 0 });
+      expect(await service.get({ ...get, selection })).toMatchObject({ outcome: 'found', lesson: { steps: lesson.steps } });
+      expect(db.prepare("SELECT turn_id FROM lesson_host_traces WHERE phase='read'").all()).toEqual([{ turn_id: turn.turnId }]);
+    } finally { await cleanup(); }
+  });
+
+  it('counts UTF-8 and escaped path bytes, never cuts a step or skips a prerequisite', () => {
+    const body = {
+      lessonId: randomUUID(), revision: 12, name: '앱 배포', injectionMode: 'direct' as const,
+      trigger: '배포 전', scope: '서명된 앱', validVersions: ['2.5', '3.0'],
+      steps: ['먼저 확인', '🧩'.repeat(100), '후속 검사'], validation: ['x'.repeat(1200)]
+    };
+    const path = '/프로젝트/"테스트"';
+    const [preview] = fitLessonBodies([body], path);
+    expect(preview.steps).toEqual(body.steps);
+    const exact = path + 'a'.repeat(1500 - lessonBlockBytes([preview], path));
+    expect(lessonBlockBytes(fitLessonBodies([body], exact), exact)).toBe(1500);
+    const longer = exact + '가'.repeat(20);
+    const reduced = fitLessonBodies([body], longer);
+    expect(reduced[0]).toMatchObject({ steps: [body.steps[0]], scope: body.scope, validVersions: body.validVersions, truncated: true });
+    expect(lessonBlockBytes(reduced, longer)).toBeLessThanOrEqual(1500);
+    expect(body.steps).toHaveLength(3);
+  });
+
+  it('shares one budget across allowed bodies and retains reference-only access and rank', () => {
+    const direct = {
+      lessonId: randomUUID(), revision: 1, name: 'first', trigger: 'signed application',
+      injectionMode: 'direct' as const, steps: ['a'.repeat(110), 'b'.repeat(210)], validation: ['x'.repeat(1200)]
+    };
+    const summary = { ...direct, lessonId: randomUUID(), name: 'second', injectionMode: 'summary' as const };
+    const reference = { lessonId: randomUUID(), revision: 3, name: 'third', injectionMode: 'reference' as const };
+    const bodies = [direct, summary, reference];
+    const fitted = fitLessonBodies(bodies, '/app');
+    expect(fitted.map(entry => entry.lessonId)).toEqual(bodies.map(entry => entry.lessonId));
+    expect(fitted[0].steps?.[0]).toBe(direct.steps[0]);
+    expect(fitted[1]).toMatchObject({ injectionMode: 'summary', steps: [summary.steps[0]], truncated: true });
+    expect(fitted[2]).toEqual(reference);
+    expect(lessonBlockBytes(fitted, '/app')).toBeLessThanOrEqual(1500);
+    expect(fitLessonBodies(bodies, '/app/' + '가'.repeat(600))).toEqual(bodies);
+  });
+
+  it('keeps complete blocks through 1500 bytes and defers unbreakable steps to the host preview', () => {
+    const body = { lessonId: randomUUID(), name: 'tiny', revision: 1, injectionMode: 'direct' as const, steps: ['run'] };
+    const exact = { ...body, steps: ['run' + 'x'.repeat(1500 - lessonBlockBytes([body]))] };
+    expect(lessonBlockBytes([exact])).toBe(1500);
+    expect(fitLessonBodies([exact])).toEqual([exact]);
+    const tooLong = { ...exact, steps: [exact.steps[0] + 'x', 'never show this step alone'] };
+    expect(fitLessonBodies([tooLong])).toEqual([tooLong]);
+  });
+
+  it('ranks the user request inside work mode and keeps the original request identity', async () => {
+    const { store, service, cleanup } = fixture();
+    await store.initialize();
+    try {
+      const lesson = await new LessonRepository(store.getDatabase()).upsert({
+        projectHash: 'project-a', name: 'macos-native-module-compatibility-validation',
+        trigger: 'macOS 앱에 포함된 런타임이 네이티브 모듈을 사용하거나 앱을 다시 배포할 때',
+        steps: ['Node와 SQLite 연동을 확인한다'], confidence: 0.9, sourceEventIds: [await seedSource(store)]
+      });
+      const role = [
+        '<role-context role="developer">',
+        '당신은 현재 "작업 모드"에서 구현, 수정, 검증을 수행하는 개발 어시스턴트입니다.',
+        '', '규칙:', '- 추가 기획이 반드시 필요한 차단 조건이 아니라면 기획 질문을 반복하지 않습니다.',
+        '</role-context>'
+      ].join('\n');
+      const question = 'macOS 앱 배포 전 Node와 SQLite 연동 안정성은 어떻게 검증해야 할까? 코드 변경이나 별도 검색 없이 검토만 해줘. 자동으로 제공된 프로젝트 교훈이 있으면 그 이름을 알려줘.';
+      const recall = (requestId: string, query: string) =>
+        service.recall({ version: 1, binding: 'reader', turnId: 'work-mode', requestId, query });
+      const wrapped = role + '\n\n' + question;
+      const expected = { outcome: 'selected', lessonIds: [lesson.lessonId] };
+      expect(await recall('plain', question)).toMatchObject(expected);
+      const selected = await recall('wrapped', wrapped);
+      expect(selected).toMatchObject(expected);
+      expect(await recall('wrapped', wrapped)).toEqual(selected);
+      await expect(recall('wrapped', question)).rejects.toThrow(/requestId payload conflict/);
+
+      const excluded = [
+        role, '<task-notification>macOS 앱 배포</task-notification>',
+        wrapped + ' 교훈을 사용하지 마세요.', wrapped + ' Do not use lessons.',
+        role + '\n\n오늘의 날씨를 알려줘.', '    ' + wrapped,
+        role.replace('</role-context>', '') + '\n\n' + question,
+      ];
+      for (const [index, query] of excluded.entries()) {
+        expect(await recall('excluded-' + index, query)).toMatchObject({ outcome: 'no_match', lessonIds: [], lessons: [] });
+      }
+      const traces = store.getDatabase()
+        .prepare<[], { phase: string; outcome: string; query_text: string | null }>(
+          'SELECT phase, outcome, query_text FROM lesson_host_traces'
+        ).all();
+      expect(traces).toHaveLength(2 + excluded.length);
+      expect(traces.filter(trace => trace.outcome === 'no_match')).toHaveLength(excluded.length);
+      expect(traces.every(trace => trace.phase === 'selected' && trace.query_text === null)).toBe(true);
+    } finally { await cleanup(); }
+  });
+
   it.each([
     ['도구 호출/파일 수정은 하지 마세요.', 'applyHttpCachePolicy를 적용하지 마세요.'],
     ['Do not call tools or edit files.', 'Do not apply applyHttpCachePolicy.'],
@@ -328,6 +491,14 @@ describe('authenticated lesson host service', () => {
       expect(row.fingerprint).not.toContain(request.query);
       await permissions.bind({ ...binding, injectionMode: 'reference' });
       expect(await service.recall(request)).toMatchObject({ outcome: 'no_match', lessons: [] });
+      const preview = await service.recall({ ...request, requestId: 'reference-preview' });
+      expect(preview.lessons[0]).toMatchObject({ injectionMode: 'reference' });
+      await permissions.bind({ ...binding, injectionMode: 'direct' });
+      const lookup = await service.get({
+        version: 1, binding: 'reader', requestId: 'read-old-preview', lessonId: lesson.lessonId,
+        selection: { traceId: preview.traceId, turnId: request.turnId, revision: lesson.revision }
+      });
+      expect(lookup).toEqual({ outcome: 'not_found' });
     } finally { await cleanup(); }
   });
 
@@ -460,7 +631,7 @@ describe('authenticated lesson host service', () => {
 });
 
 it('advertises native lesson ownership support on the stable host entry', () => {
-  expect((hostContract as Record<string, unknown>).LESSON_HOST_CAPABILITIES).toEqual({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true });
+  expect((hostContract as Record<string, unknown>).LESSON_HOST_CAPABILITIES).toEqual({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true, lessonDeliveryV2: true });
 });
 
 // specs/host-lesson-matching-2026-10-18 P0: a reviewed proposal may update an
@@ -696,4 +867,47 @@ describe('lesson update proposals', () => {
       await expect(again.approve()).rejects.toMatchObject({ code: 'merge_required' });
     } finally { await cleanup(); }
   });
+});
+
+it('closes a locked lesson store and opens a fresh handle without touching live storage', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cml-lesson-retry-'));
+  const init = vi.spyOn(SQLiteEventStore.prototype, 'initialize')
+    .mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' }));
+  const close = vi.spyOn(SQLiteEventStore.prototype, 'close');
+  try {
+    const opened = await hostContract.openLessonHostService({
+      projectPath: root, isolatedStorageRoot: root, verifyBinding: () => { throw new Error('unused'); }
+    });
+    await opened.close();
+    expect(init).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(close.mock.instances[0]).not.toBe(close.mock.instances[1]);
+  } finally {
+    init.mockRestore();
+    close.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('separates the most recent lesson open from a probe and records only safe error categories', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cml-open-status-'));
+  const storage = join(root, hashProjectPath(root));
+  const file = join(storage, 'lesson-host-status.json');
+  const options = { projectPath: root, isolatedStorageRoot: root, verifyBinding: () => { throw new Error('unused'); } };
+  const init = vi.spyOn(SQLiteEventStore.prototype, 'initialize')
+    .mockRejectedValueOnce(Object.assign(new Error('private path'), { code: 'SQLITE_NOTADB' }));
+  try {
+    expect(readLessonHostStatus(storage)).toBeNull();
+    await expect(hostContract.openLessonHostService(options)).rejects.toThrow();
+    expect(readLessonHostStatus(storage)).toMatchObject({ status: 'failed', reason: 'store_corrupt' });
+    expect(readFileSync(file, 'utf8')).not.toContain('private');
+    const opened = await hostContract.openLessonHostService(options);
+    await opened.close();
+    expect(readLessonHostStatus(storage)).toMatchObject({ status: 'opened' });
+    writeFileSync(file, JSON.stringify({ status: 'failed', updatedAt: new Date().toISOString(), reason: 'private path' }));
+    expect(readLessonHostStatus(storage)).toBeNull();
+  } finally {
+    init.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
