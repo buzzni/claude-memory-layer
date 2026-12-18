@@ -129,6 +129,9 @@ describe('authenticated lesson host service', () => {
       });
       const turn = { version: 1, binding: 'reader', turnId: 'turn-v2' };
       const result = await service.recall({ ...turn, requestId: 'select-v2', query: 'runtimeParityCheck' });
+      const retry = { ...turn, requestId: 'select-v2', query: 'runtimeParityCheck', lookupFormat: 'turn' };
+      expect(await service.recall(retry)).toEqual(result);
+      await expect(service.recall({ ...retry, query: 'other' })).rejects.toThrow(/requestId payload conflict/);
       expect(result.lessons[0]).toMatchObject({ steps: lesson.steps, validation: lesson.validation });
       expect(result.lessons[0]).not.toHaveProperty('truncated');
       const ack = { ...turn, requestId: 'ack-v2', traceId: result.traceId, lessonIds: result.lessonIds,
@@ -143,6 +146,11 @@ describe('authenticated lesson host service', () => {
       }
       expect(db.prepare("SELECT count(*) AS n FROM lesson_host_traces WHERE phase='read'").get()).toEqual({ n: 0 });
       expect(await service.get({ ...get, selection })).toMatchObject({ outcome: 'found', lesson: { steps: lesson.steps } });
+      const history = await service.listLessons({ version: 1, binding: 'reviewer', requestId: 'history' });
+      expect(history.lessons[0].recentActivity).toMatchObject([
+        { phase: 'read', revision: lesson.revision }, { phase: 'delivered', renderedSteps: 5 }, { phase: 'selected' }
+      ]);
+      expect(JSON.stringify(history.lessons[0].recentActivity)).not.toContain(turn.turnId);
       expect(db.prepare("SELECT turn_id FROM lesson_host_traces WHERE phase='read'").all()).toEqual([{ turn_id: turn.turnId }]);
     } finally { await cleanup(); }
   });
@@ -189,6 +197,80 @@ describe('authenticated lesson host service', () => {
     expect(fitLessonBodies([exact])).toEqual([exact]);
     const tooLong = { ...exact, steps: [exact.steps[0] + 'x', 'never show this step alone'] };
     expect(fitLessonBodies([tooLong])).toEqual([tooLong]);
+  });
+
+  it('matches deployment variants while rejecting platform-only mentions and opt-outs', async () => {
+    const { store, service, cleanup } = fixture();
+    await store.initialize();
+    try {
+      const recall = (requestId: string, query: string) =>
+        service.recall({ version: 1, binding: 'reader', turnId: 'mac', requestId, query });
+      expect(await recall('empty', '배포 전 확인')).toMatchObject({ noMatchReason: 'no_eligible_lessons' });
+      await new LessonRepository(store.getDatabase()).upsert({
+        projectHash: 'project-a', name: 'macos-native-module-compatibility-validation',
+        trigger: 'macOS 앱에 포함된 런타임이 네이티브 모듈을 사용하거나 앱을 다시 배포할 때',
+        steps: ['내장 Node로 임시 DB를 검증한다'], confidence: 0.9, sourceEventIds: [await seedSource(store)]
+      });
+      const query = 'macOS 데스크톱 앱 배포 전에 Node.js와 SQLite 호환성을 어떻게 검증해야 해?';
+      expect(await recall('alias', query)).toMatchObject({ outcome: 'selected' });
+      expect(await recall('korean', '맥 앱을 배포할 때 Node.js와 SQLite 연동 검증 방법')).toMatchObject({ outcome: 'selected' });
+      expect(await recall('icon', 'macOS 앱 아이콘 변경해줘')).toMatchObject({ noMatchReason: 'insufficient_match' });
+      expect(await recall('optout', query + ' 교훈을 사용하지 마세요.')).toMatchObject({ noMatchReason: 'prohibited' });
+      expect(await recall('skip-search', query + ' 교훈 검색 금지.')).toMatchObject({ noMatchReason: 'prohibited' });
+      expect(await recall('skip-memory', query + ' 메모리는 조회하지 말고 답해줘.')).toMatchObject({ noMatchReason: 'prohibited' });
+      expect(await recall('bare', '앱 배포')).toMatchObject({ noMatchReason: 'insufficient_match' });
+      const { traces } = await service.listTraces({ version: 1, requestId: 'audit', binding: 'reviewer' });
+      expect(traces).toContainEqual(expect.objectContaining({ requestId: 'icon', noMatchReason: 'insufficient_match' }));
+      expect(JSON.stringify(traces)).not.toContain('아이콘');
+    } finally { await cleanup(); }
+  });
+
+  it('limits history per lesson, keeps older timestamps and distinguishes zero from unknown counts', async () => {
+    const { store, service, cleanup } = fixture();
+    await store.initialize();
+    try {
+      const repo = new LessonRepository(store.getDatabase());
+      const source = await seedSource(store);
+      const lessons = await Promise.all([1, 2].map(n => repo.upsert({
+        projectHash: 'project-a', name: 'verifyRuntimeCheck ' + n, trigger: 'verifyRuntimeCheck',
+        steps: Array(n).fill('Check runtime'), sourceEventIds: [source]
+      })));
+      const turn = { version: 1, binding: 'reader', turnId: 'two-items' };
+      const recall = (requestId: string) => service.recall({ ...turn, requestId, query: 'verifyRuntimeCheck' });
+      const selection = await recall('pair');
+      expect(selection.lessonIds).toHaveLength(2);
+      const ack = { ...turn, traceId: selection.traceId, lessonIds: selection.lessonIds,
+        lessonRevisions: selection.lessons.map(({ lessonId, revision }) => ({ lessonId, revision })) };
+      const list = async () => (await service.listLessons({ version: 1, requestId: 'list', binding: 'reviewer' })).lessons;
+      await service.ackDelivery({ ...ack, requestId: 'show', renderedBodies: true });
+      for (const item of await list()) expect(item.recentActivity[0].renderedSteps).toBe(item.steps.length);
+      await service.ackDelivery({ ...ack, requestId: 'legacy' });
+      await service.ackDelivery({ ...ack, requestId: 'preview', renderedBodies: false });
+      for (const item of await list()) {
+        expect(item.recentActivity[0].renderedSteps).toBe(0);
+        expect(item.recentActivity[1]).not.toHaveProperty('renderedSteps');
+      }
+      await service.get({ version: 1, requestId: 'one', binding: 'reader', lessonId: lessons[0].lessonId });
+      for (let n = 0; n < 6; n++) await recall('more-' + n);
+      for (const item of await list()) {
+        expect(item.recentActivity).toHaveLength(5);
+        expect(item.recentActivity.every(event => event.phase === 'selected')).toBe(true);
+        expect(item.lastDeliveredAt).toBeTruthy();
+        expect(Boolean(item.lastReadAt)).toBe(item.lessonId === lessons[0].lessonId);
+      }
+    } finally { await cleanup(); }
+  });
+
+  it('budgets a scoped lookup independently of the project path and keeps whole steps', () => {
+    const bodies = [{ lessonId: 'd', revision: 2, name: 'check', injectionMode: 'direct' as const,
+      steps: Array(10).fill('검'.repeat(120)) }, { lessonId: 's', revision: 3, name: 'restricted', injectionMode: 'summary' as const }];
+    const path = '/project/' + 'x'.repeat(2800);
+    const scoped = fitLessonBodies(bodies, path, 3072, 'turn');
+    expect(lessonBlockBytes(scoped, path, 'turn')).toBe(lessonBlockBytes(scoped, '/', 'turn'));
+    expect(lessonBlockBytes(scoped, path, 'turn')).toBeLessThanOrEqual(3072);
+    expect(scoped[0].steps).toEqual(bodies[0].steps?.slice(0, 6));
+    expect(scoped[1]).toEqual(bodies[1]);
+    expect(fitLessonBodies(bodies, path, undefined, 'turn')).toEqual(fitLessonBodies(bodies, path));
   });
 
   it('ranks the user request inside work mode and keeps the original request identity', async () => {
@@ -631,7 +713,7 @@ describe('authenticated lesson host service', () => {
 });
 
 it('advertises native lesson ownership support on the stable host entry', () => {
-  expect((hostContract as Record<string, unknown>).LESSON_HOST_CAPABILITIES).toEqual({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true, lessonDeliveryV2: true });
+  expect((hostContract as Record<string, unknown>).LESSON_HOST_CAPABILITIES).toEqual({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true, lessonDeliveryV2: true, lessonLookupFormat: true });
 });
 
 // specs/host-lesson-matching-2026-10-18 P0: a reviewed proposal may update an

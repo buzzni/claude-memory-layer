@@ -30,6 +30,26 @@ const oldest = lesson(
 const byRecency = [newest, middle, oldest];
 
 describe('rankCuratedLessons', () => {
+  it.each(['맥 앱을 배포할 때', 'macOS 앱 배포하기 전에', '맥 앱을 배포하려면', '맥 앱을 배포할지 결정할 때'])(
+    'matches runtime evidence for Korean triggers and deployment variants (%s)', prefix => {
+      const mac = lesson('mac', '런타임 호환성', '맥 앱을 배포할 때', '2026-09-01', ['내장 Node.js로 DB를 연다']);
+      expect(rankCuratedLessons([mac], prefix + ' Node.js와 SQLite 호환성 검증 방법', 3)).toEqual([mac]);
+      expect(rankCuratedLessons([mac], prefix + ' 아이콘을 교체해줘', 3)).toEqual([]);
+    });
+
+  it('preserves compound identifier constraints when normalizing runtime aliases', () => {
+    const hook = lesson('hook', 'useEffect', 'useEffect rendering', '2026-09-01');
+    expect(rankCuratedLessons([hook], 'Node.js에서 useEffect 문제를 조사해줘', 3)).toEqual([]);
+    expect(rankCuratedLessons([hook], 'src/Node.js useEffect 문제를 조사해줘', 3)).toEqual([]);
+    expect(rankCuratedLessons([hook], 'useEffect 문제를 조사해줘', 3)).toEqual([hook]);
+  });
+
+  it('requires a matching platform, deployment and runtime for a short deployment trigger', () => {
+    const linux = lesson('linux', '런타임 호환성', 'Linux 서버 배포', '2026-09-01', ['Python으로 연결을 검증한다']);
+    expect(rankCuratedLessons([linux], 'Linux 배포 전에 Python 패키지 호환성을 확인해줘', 3)).toEqual([linux]);
+    expect(rankCuratedLessons([linux], 'Linux 배포 전에 Node.js 패키지 호환성을 확인해줘', 3)).toEqual([]);
+  });
+
   it.each([
     'Explain applyHttpCachePolicy. 도구 호출/파일 수정은 하지 마세요.',
     'applyHttpCachePolicy 설정을 설명해 주세요. 도구 호출 및 파일 수정은 하지 마세요.',

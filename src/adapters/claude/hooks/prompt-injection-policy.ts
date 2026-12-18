@@ -412,6 +412,7 @@ export function isExplicitlyProhibitedLessonQuery(query: string): boolean {
   // An exact identifier is not permission to suggest a procedure the caller
   // explicitly prohibited. Abstain conservatively; ordinary "without" clauses
   // remain searchable because they may describe the desired safety condition.
+  if (/(?:교훈|메모리|과거\s*대화)(?:은|는|을|를|의)?\s*(?:검색|조회|참조|참고|활용|사용)(?:은|는|을|를)?\s*(?:금지|하지\s*(?:말|마|않))/u.test(query)) return true;
   return /\b(?:do[ -]+not|don't|never)\b|(?:^|[.!?;]\s*)(?:please\s+)?(?:skip|omit|ignore)\b|(?:사용|적용|실행|호출|설치|활성화|재시도)(?:\s*금지|하지\s*(?:않|말))|건너뛰|무시(?:해|하|할)|지\s*마(?:라|세요|십시오)?(?:[.!?\s]|$)/iu.test(query);
 }
 
@@ -433,13 +434,28 @@ function lessonScoringQuery(query: string): string {
   }).join(' ');
 }
 
+export function lessonQueryProhibited(query: string): boolean {
+  return isExplicitlyProhibitedLessonQuery(lessonScoringQuery(query));
+}
+
+// Normalize only standalone runtime/platform names for scoring. Preserve paths,
+// dotted identifiers and the original text presented to the caller.
+const nodeRuntime = /(?<![\w./-])node\.js(?![\w/-]|\.\w)/i;
+const nodeRuntimeAliases = new RegExp(nodeRuntime, 'gi');
+const platforms = new Set(['macos', 'linux', 'windows', 'android', 'ios']);
+const runtimeTerms = new Set(['node', 'sqlite', 'python', 'java', 'bun', 'deno', 'ruby']);
+function lessonVocabulary(text: string): string {
+  return text.replace(nodeRuntimeAliases, 'Node')
+    .replace(/(?<![가-힣\w])맥(?=\s+앱)/gu, 'macOS');
+}
+
 const lessonSymbolTokens = (value: string): string[] => value.match(/\b[A-Za-z][A-Za-z0-9_$]*(?:[./:-][A-Za-z0-9_$]+)*/g) ?? [];
 
 /** A sole exact code symbol in the subject is stronger than question boilerplate.
  * Keep this lesson-only: transcript alignment retains its independent policy. */
 function hasExactLessonSubject(query: string, lesson: LessonEvidenceInput): boolean {
   const anchors = [...new Set(lessonSymbolTokens(query).filter((token) => /[a-z][A-Z]|[_$./:-]|\d/.test(token)))];
-  if (anchors.length !== 1 || !/[a-z][A-Z]/.test(anchors[0])) return false;
+  if (anchors.length !== 1 || platforms.has(anchors[0].toLowerCase()) || !/[a-z][A-Z]/.test(anchors[0])) return false;
   // Do not turn a mention of a forbidden/alternative procedure into a match.
   if (/\b(?:not|without|skip|omit|ignore|never)\b|하지\s*않|말고|금지|건너뛰|무시/iu.test(query)) return false;
   return lessonSymbolTokens([lesson.name, lesson.trigger ?? ''].join(' ')).includes(anchors[0]);
@@ -451,34 +467,45 @@ export function scoreLessonEvidence(
 ): HookMemoryCandidate | null {
   query = lessonScoringQuery(query);
   if (!query.trim() || isExplicitlyProhibitedLessonQuery(query)) return null;
-  const content = formatLessonContent(lesson);
-  const queriedSymbols = lessonSymbolTokens(query).filter((token) => /[a-z][A-Z]/.test(token));
-  const contentSymbols = new Set(lessonSymbolTokens(content));
-  if (queriedSymbols.some((symbol) => !contentSymbols.has(symbol))) return null;
+  // Preserve original identifier constraints before normalizing runtime aliases.
   const exactSubject = hasExactLessonSubject(query, lesson);
-  if (!exactSubject && !hasQueryMemoryAlignment(query, content, 2)) return null;
+  const requiresNode = nodeRuntime.test(query);
+  query = lessonVocabulary(query);
+  const content = formatLessonContent(lesson);
+  const scoringContent = lessonVocabulary(content);
+  const queriedSymbols = lessonSymbolTokens(query).filter((token) => /[a-z][A-Z]/.test(token));
+  const contentSymbols = new Set(lessonSymbolTokens(scoringContent));
+  if (queriedSymbols.some((symbol) => !contentSymbols.has(symbol))) return null;
+  if (!exactSubject && !hasQueryMemoryAlignment(query, scoringContent, 2)) return null;
 
   // A narrow technical noun equivalence, confined to lesson scoring. It does
   // not lower the overlap gate: a product mention alone still cannot match.
   const lessonTerms = (value: string) => [...new Set(meaningfulTerms(value)
     // A separated Korean particle is grammar, not applicability evidence.
-    .filter(term => term.replace(KOREAN_PARTICLE_SUFFIX, '') !== '')
-    .map(term => term === '버전' || term === 'versions' ? 'version'
+    .filter(term => !['', '앱'].includes(term.replace(KOREAN_PARTICLE_SUFFIX, '')))
+    .map(term => ['배포할', '배포하기', '배포하려면', '배포할지'].includes(term) ? '배포'
+      : term === '버전' || term === 'versions' ? 'version'
       : ['충돌', 'conflicts', 'conflicting'].includes(term) ? 'conflict' : term))];
   const queryTerms = lessonTerms(query);
   // Procedure text often mentions commit/push/PR as a downstream step. It is
   // not evidence that this turn meets the runbook's special condition. Require
   // subject overlap and at least one clue beyond generic delivery vocabulary.
   // Keep this gate lesson-only; transcript retrieval has a different contract.
-  const subjectTerms = new Set(lessonTerms([lesson.name, lesson.trigger ?? ''].join(' ')));
+  const subjectTerms = new Set(lessonTerms(lessonVocabulary([lesson.name, lesson.trigger ?? ''].join(' '))));
   const subjectMatches = queryTerms.filter(term => subjectTerms.has(term));
+  if (subjectMatches.length === 1 && (platforms.has(subjectMatches[0]) || subjectMatches[0] === '배포') && !exactSubject) return null;
   const deliveryTerms = new Set([
     'git', 'commit', 'push', 'pr', 'pull', 'request', 'branch', 'branches', 'worktree', 'main', 'merge',
     '커밋', '푸시', '브랜치', '워크트리', '머지', '병합',
   ]);
-  if (!exactSubject && (subjectMatches.length < Math.min(3, queryTerms.length)
+  const contentTerms = new Set(lessonTerms(scoringContent));
+  // A platform alone is not a procedure. Deployment needs a corroborating
+  // runtime in the lesson when the trigger only names the platform and action.
+  if (requiresNode && !contentTerms.has('node')) return null;
+  const deployment = subjectMatches.some(term => platforms.has(term)) && subjectMatches.includes('배포')
+    && queryTerms.some(term => runtimeTerms.has(term) && contentTerms.has(term));
+  if (!exactSubject && !deployment && (subjectMatches.length < Math.min(3, queryTerms.length)
     || !subjectMatches.some(term => !deliveryTerms.has(term)))) return null;
-  const contentTerms = new Set(lessonTerms(content));
   const overlap = queryTerms.filter((term) => contentTerms.has(term)).length;
   // A query with no meaningful term ("응 진행 해줘") has nothing to match; without
   // this, min(3, 0) lets every lesson through at the base score.
@@ -486,7 +513,7 @@ export function scoreLessonEvidence(
 
   const coverage = exactSubject ? 1 : overlap / Math.max(1, Math.min(queryTerms.length, 8));
   const anchors = identifierAnchors(query);
-  const lowered = content.toLowerCase();
+  const lowered = scoringContent.toLowerCase();
   const matchedAnchors = anchors.filter((anchor) => lowered.includes(anchor.toLowerCase())).length;
   const anchorCoverage = exactSubject ? 1 : anchors.length === 0 ? 0 : matchedAnchors / anchors.length;
   if (!exactSubject && anchors.length >= 2 && matchedAnchors < Math.ceil(anchors.length * 0.6)) return null;
