@@ -362,7 +362,7 @@ describe('importer prompt normalization', () => {
     const { prompts, responses } = await sessionEvents(service, 'claude-session');
     expect(prompts.map((event) => event.content)).toEqual([STORED_REQUEST]);
     expect(prompts[0].content).not.toContain('hunter2-fixture');
-    expect(prompts[0].metadata).toMatchObject({ promptClassifier: { version: 2, kind: 'user', removed: ['lesson_proposal_wrapper', 'title_directive'] } });
+    expect(prompts[0].metadata).toMatchObject({ promptClassifier: { version: 3, kind: 'user', removed: ['lesson_proposal_wrapper', 'title_directive'] } });
     const promptTurn = prompts[0].metadata?.turnId;
     const answer = responses.find((event) => event.content.startsWith('first answer'))!;
     const notificationReply = responses.find((event) => event.content.startsWith('notification reply'))!;
@@ -590,4 +590,14 @@ describe('importer prompt normalization', () => {
     ]);
     expect(new Set(replies.map((reply) => reply.turnId)).size).toBe(3);
   });
+});
+
+it('excludes Codex setup hidden behind a client prefix, while preserving mixed requests', async () => {
+  const service = realService();
+  const prefix = '<!-- saycode:client-turn-prompt:ab-123:start -->\nHost\n<!-- saycode:client-turn-prompt:ab-123:end -->';
+  const setup = '<environment_context>fixture</environment_context>';
+  await importPrompt(service, 'codex', 'setup-only', prefix + '\n\n' + setup);
+  await importPrompt(service, 'codex', 'mixed', prefix + '\n\n' + setup + '\n\n' + REQUEST);
+  expect((await sessionEvents(service, 'setup-only')).prompts).toHaveLength(0);
+  expect((await sessionEvents(service, 'mixed')).prompts.map(p => p.content)).toEqual([setup + '\n\n' + STORED_REQUEST]);
 });

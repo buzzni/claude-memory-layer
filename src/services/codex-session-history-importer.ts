@@ -15,7 +15,7 @@ import { MemoryService } from './memory-service.js';
 import { registerTerminalSession } from '../core/registry/session-registry.js';
 import { FORCE_REIMPORT_LIMIT_REFUSAL, sessionReimportAudit, type ImportOptions, type ImportResult } from './session-history-importer.js';
 import { mergeAgentResponseBlocks, truncateAgentResponse } from './turn-buffering.js';
-import { planPromptStorage, promptClassifierMetadata, redactPromptForStorage } from '../core/prompt-normalizer.js';
+import { isCodexSessionScaffold, planPromptStorage, promptClassifierMetadata, redactPromptForStorage } from '../core/prompt-normalizer.js';
 import type { TurnTrigger } from '../core/turn-state.js';
 
 type CodexLogLine = {
@@ -691,22 +691,6 @@ async function reachesSharedLimit(files: readonly string[], limit: number): Prom
   return false;
 }
 
-function isSessionScaffold(text: string): boolean {
-  let rest = text.trim();
-  if (rest.startsWith('# AGENTS.md instructions for ')) {
-    const open = rest.indexOf('\n<INSTRUCTIONS>\n');
-    const close = rest.indexOf('</INSTRUCTIONS>');
-    if (open < 0 || close < open) return false;
-    rest = rest.slice(close + '</INSTRUCTIONS>'.length).trim();
-  }
-  if (rest.startsWith('<environment_context>')) {
-    const close = rest.indexOf('</environment_context>');
-    if (close < 0) return false;
-    rest = rest.slice(close + '</environment_context>'.length).trim();
-  }
-  return rest.length === 0;
-}
-
 export class CodexSessionHistoryImporter {
   private readonly memoryService: HostGuardMemoryService;
   private readonly sessionsRoot: string;
@@ -1089,15 +1073,13 @@ export class CodexSessionHistoryImporter {
               const content = extractTextFromContent(payload.content);
               if (!content) continue;
 
-              // Shared normalizer -> privacy policy. Codex keeps its existing
-              // (no trivial-length) filter; environment/AGENTS envelopes are
-              // not classified by classifier v1 and stay user prompts.
-              if (isSessionScaffold(content)) {
+              // A client wrapper can precede a native setup message. Check the
+              // unwrapped text before changing the current turn's trigger.
+              const plan = planPromptStorage(content);
+              if (plan.normalized.kind === 'user' && isCodexSessionScaffold(plan.normalized.requestText)) {
                 result.skippedDuplicates++;
                 continue;
               }
-
-              const plan = planPromptStorage(content);
               currentTurnId = currentNativeTurnId ?? randomUUID();
               currentTurnTrigger = plan.normalized.kind;
               if (currentNativeTurnId) {

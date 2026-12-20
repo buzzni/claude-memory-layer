@@ -8,6 +8,7 @@ import {
   checkEmbeddingBackend,
   checkHooksInstalled,
   checkHostRuntime,
+  checkHostVersions,
   checkHostIngestion,
   checkMcpClientConfig,
   checkNodeVersion,
@@ -932,4 +933,22 @@ describe('host readiness and live ingestion are independent', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+it('distinguishes the active parent from a stale daemon record without printing private fields', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cml-versions-'));
+  try {
+    const pkg = join(root, 'happy-cli-runtime/node_modules/@buzzni/happy-cli');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ version: '1.1.10-aplus.488' }));
+    writeFileSync(join(root, 'daemon.state.json'), JSON.stringify({ pid: 567, startedWithCliVersion: '1.1.10-aplus.485', extra: 'private' }));
+    const stale = checkHostVersions('2.5.15', root, root, () => false);
+    expect(stale.detail).toContain('parent Happy CLI unverified');
+    expect(stale.detail).not.toContain('485');
+    const current = checkHostVersions('2.5.15', root, root, pid => pid === 567);
+    expect(current.status).toBe('warn');
+    expect(current.detail).toContain('bundled Happy CLI 1.1.10-aplus.488');
+    expect(current.detail).toContain('parent Happy CLI 1.1.10-aplus.485');
+    expect(current.detail).not.toContain('private');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

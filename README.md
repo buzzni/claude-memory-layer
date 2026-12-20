@@ -108,6 +108,22 @@ Hooks pick it up in the next session. Recall thresholds, retrieval mode, LLM sum
 - Context appears twice, or `doctor` warns that the hooks are registered twice: both `install` and the plugin are active. The plugin skips its own copy only when it can confirm the `settings.json` hook is the same one, so keep just one of them (see [Install](#install-in-60-seconds)).
 - Sessions from before you installed are not in memory: run `claude-memory-layer import` in that project to load them.
 
+### Client prompts and lesson delivery
+
+Run `claude-memory-layer doctor --host` to compare the CLI, PATH installation, and available app and Happy CLI versions. A daemon version is shown only when its process is an ancestor of the command. `claude-memory-layer audit` reports lesson selections, delivery, and missing matches separately. The review queue reflects the current state even when the audit covers a past date range.
+
+New prompts automatically omit complete, leading Saycode instruction blocks. To check an existing project, run these commands from its directory. Review the first result before opting in to the changes.
+
+```sh
+claude-memory-layer repair client-prompts
+# Apply only after reviewing the preview
+claude-memory-layer repair client-prompts --apply
+# Refresh pending semantic search entries without promoting memories
+claude-memory-layer process --no-recover-stuck --no-graduation
+```
+
+The repair keeps event IDs and skips ambiguous, quarantined, and in-progress records. The `clientOnly` count is the subset of skipped prompts that contain only host instructions. They stay unchanged. It creates a private directory beside the project database and reports its name as `backupDirectory`. The directory contains an unencrypted SQLite snapshot of the original text. Keep it private. The full-text index updates with the transaction. The last command processes all pending embeddings for this project, including earlier jobs.
+
 ## Uninstall
 
 ```bash

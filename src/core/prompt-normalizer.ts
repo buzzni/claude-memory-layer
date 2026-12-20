@@ -18,7 +18,7 @@
 import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, showsAllTextOf } from './privacy/index.js';
 import type { Config } from './types.js';
 
-export const PROMPT_CLASSIFIER_VERSION = 2;
+export const PROMPT_CLASSIFIER_VERSION = 3;
 
 export type PromptKind = 'user' | 'task_notification' | 'scaffold_only';
 
@@ -27,6 +27,7 @@ export type PromptScaffoldKind =
   | 'title_directive'
   | 'injected_lesson_list'
   | 'injected_memory_index'
+  | 'client_turn_prompt'
   | 'host_role_context'
   | 'task_notification';
 
@@ -35,6 +36,7 @@ export const PROMPT_SCAFFOLD_KINDS: readonly PromptScaffoldKind[] = [
   'title_directive',
   'injected_lesson_list',
   'injected_memory_index',
+  'client_turn_prompt',
   'host_role_context',
   'task_notification'
 ];
@@ -96,6 +98,23 @@ export function redactPromptAsStoredBeforeUnclosedMasking(text: string): string 
   return applyPrivacyFilter(text, PROMPT_PRIVACY_CONFIG, { maskUnclosed: false, nestTags: false }).content;
 }
 
+/** Native Codex adds these as separate user-role setup messages, not requests. */
+export function isCodexSessionScaffold(text: string): boolean {
+  let rest = text.trim();
+  if (rest.startsWith('# AGENTS.md instructions for ')) {
+    const open = rest.indexOf('\n<INSTRUCTIONS>\n');
+    const close = rest.indexOf('</INSTRUCTIONS>');
+    if (open < 0 || close < open) return false;
+    rest = rest.slice(close + '</INSTRUCTIONS>'.length).trim();
+  }
+  if (rest.startsWith('<environment_context>')) {
+    const close = rest.indexOf('</environment_context>');
+    if (close < 0) return false;
+    rest = rest.slice(close + '</environment_context>'.length).trim();
+  }
+  return rest.length === 0;
+}
+
 export interface PromptStoragePlan {
   normalized: NormalizedPrompt;
   /** normalizer -> privacy (-> writer-specific bounds); empty unless normalized.kind === 'user'. */
@@ -122,6 +141,10 @@ export function planPromptStorage(raw: string): PromptStoragePlan {
       ? [redactPromptAsStoredBeforeSettling(normalized.requestText), redactPromptAsStoredBeforeUnclosedMasking(normalized.requestText)]
       : [])
   ]);
+  // v2 could strip a proposal wrapper but leave every client block in storage.
+  if (normalized.removedScaffolds.includes('client_turn_prompt')) {
+    legacy.add(redactPromptForStorage(classifyPrompt(raw, false).requestText));
+  }
   legacy.delete(storedText);
   legacy.delete('');
   return { normalized, storedText, legacyContents: [...legacy].filter((content) => showsAllTextOf(content, storedText)) };
@@ -163,6 +186,10 @@ const MAX_MEMORY_INDEX_LENGTH = 32_000;
 const MAX_STRIP_PASSES = 16;
 
 export function normalizeUserPrompt(raw: unknown): NormalizedPrompt {
+  return classifyPrompt(raw, true);
+}
+
+function classifyPrompt(raw: unknown, stripClient: boolean): NormalizedPrompt {
   const text = typeof raw === 'string' ? raw.replace(/\r\n?/g, '\n') : '';
   const removed: PromptScaffoldKind[] = [];
   const note = (kind: PromptScaffoldKind) => {
@@ -172,7 +199,7 @@ export function normalizeUserPrompt(raw: unknown): NormalizedPrompt {
   let rest = trimPromptBoundary(text);
   let sawNotification = false;
   for (let pass = 0; pass < MAX_STRIP_PASSES && rest.length > 0; pass++) {
-    const next = stripLeadingScaffold(rest);
+    const next = (stripClient && stripClientBlocks(rest)) || stripLeadingScaffold(rest);
     if (!next) break;
     note(next.kind);
     if (next.kind === 'task_notification') sawNotification = true;
@@ -208,6 +235,26 @@ function trimPromptBoundary(text: string): string {
   const indentation = text.slice(lineStart, contentStart);
   const indentedCode = indentation.startsWith('    ') || indentation.includes('\t');
   return (indentedCode ? text.slice(lineStart) : trimmedStart).trimEnd();
+}
+
+// Only whole leading lines from the host. Stop at a mismatched, nested or
+// incomplete marker. Treat a run as one pass so it cannot crowd out lesson lists.
+function stripClientBlocks(text: string): { kind: 'client_turn_prompt'; rest: string } | null {
+  const marker = '<!-- saycode:client-turn-prompt:';
+  if (!text.startsWith(marker)) return null;
+  let rest = text;
+  while (rest.startsWith(marker)) {
+    const start = /^<!-- saycode:client-turn-prompt:([a-z0-9]{1,16}-[a-z0-9]{1,32}):start -->\n/.exec(rest);
+    if (!start) break;
+    const end = rest.indexOf(marker, start[0].length);
+    const closing = marker + start[1] + ':end -->';
+    if (end < 0 || end > 65_536 || rest[end - 1] !== '\n' || !rest.startsWith(closing, end)
+      || endsInsideOpenFence(rest.slice(0, end))) break;
+    const after = rest.slice(end + closing.length);
+    if (!startsAtLineBoundary(after)) break;
+    rest = trimPromptBoundary(after);
+  }
+  return rest === text ? null : { kind: 'client_turn_prompt', rest };
 }
 
 function stripLeadingScaffold(text: string): { kind: PromptScaffoldKind; rest: string } | null {

@@ -845,6 +845,19 @@ function formatLessonUsageMarkdown(stores: MemoryAuditStoreReport[]): string[] {
   lines.push('', 'MCP body lookups are observed only through Claude PostToolUse; Codex/Hermes lookups are unobserved (not 0%). '
     + 'mem-lesson-get navigation coverage is unsupported because it reads a snapshot.');
 
+  lines.push('', '## Lesson recall misses and current review queue', '',
+    '| Store | Empty / prohibited / insufficient match / no eligible lessons / unknown | Pending review / awaiting approval / flagged as similar (subset) |',
+    '|---|---|---|');
+  for (const store of stores) {
+    const misses = store.lessonUsage?.host.noMatch;
+    const queue = store.lessonUsage?.reviewQueue;
+    const reasons = !misses || misses === 'unsupported' ? 'unsupported'
+      : [misses.empty_request, misses.prohibited, misses.insufficient_match, misses.no_eligible_lessons, misses.unknown].join(' / ');
+    const counts = !queue || queue === 'unsupported' ? 'unsupported'
+      : [queue.pending, queue.reviewed, queue.possibleDuplicates].join(' / ');
+    lines.push(`| ${store.storeHash} | ${reasons} | ${counts} |`);
+  }
+
   lines.push('', '## Session-start lesson listings: what followed (observed signals, not application)', '',
     'Within the evaluation window after a listing reached the model. A matched command may have another cause; '
     + 'a lesson can be applied without running any of its commands.', '',

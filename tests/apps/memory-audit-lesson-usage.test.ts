@@ -171,7 +171,7 @@ describe('memory audit lesson usage', () => {
     const store = report.stores[0];
 
     expect(store.promptQuality).toMatchObject({
-      support: 'supported', timeBasis: 'events.timestamp', classifierVersion: 2,
+      support: 'supported', timeBasis: 'events.timestamp', classifierVersion: 3,
       userPrompts: 5, automatedEnvelopes: 1, scaffoldOnly: 1, withRecognizedScaffold: 3,
       requestAfterNormalization: 3, withProposalWrapper: 2, storedWithClassifierMetadata: 1,
       scaffoldKinds: { lesson_proposal_wrapper: 2, task_notification: 1, title_directive: 0, injected_lesson_list: 0 }
@@ -303,6 +303,47 @@ describe('memory audit lesson usage edge cases', () => {
     await store.close();
     return createSQLiteDatabase(dbPath);
   }
+
+  it('separates misses from selections and limits review counts to current candidates', async () => {
+    const homeDir = makeHome();
+    const db = await currentStore(homeDir);
+    for (const id of ['matched', 'miss', 'stale', 'legacy']) {
+      hostTrace(db, { traceId: id, phase: 'selected', requestId: id, lessons: id === 'matched' ? ['one'] : [] });
+    }
+    sqliteRun(db, "UPDATE lesson_host_traces SET outcome='no_match' WHERE trace_id!='matched'");
+    for (const request of ['miss', 'stale']) {
+      sqliteRun(db, `INSERT INTO lesson_host_idempotency VALUES (?, 'actor-private', ?, 'recall', 'fp', ?, ?)`,
+        [STORE, request, JSON.stringify({ outcome: 'no_match', traceId: 'miss', noMatchReason: 'insufficient_match' }), IN]);
+    }
+    for (const [id, status, expiry] of [['a', 'reviewed', null], ['b', 'pending', BEFORE], ['c', 'accepted', null]]) {
+      sqliteRun(db, `INSERT INTO lesson_review_candidates(candidate_id,project_hash,evidence_key,payload_hash,payload_json,
+        evidence_refs_json,duplicate_lesson_ids_json,status,generation,expires_at,created_at,updated_at)
+        VALUES (?,?,?,'hash','{}','[]','["one"]',?,1,?,?,?)`, [id, STORE, id, status, expiry, IN, IN]);
+    }
+    sqliteClose(db);
+    const report = buildMemoryAuditReport({ homeDir, allProjects: true, since: SINCE, until: UNTIL });
+    expect(report.stores[0].lessonUsage).toMatchObject({
+      host: { selected: { traces: 1 }, noMatch: { insufficient_match: 1, unknown: 2 } },
+      reviewQueue: { reviewed: 1, pending: 0, possibleDuplicates: 1 }
+    });
+    expect(formatMemoryAuditMarkdown(report)).toContain('0 / 0 / 1 / 0 / 2');
+  });
+
+  it('never certifies a no-match trace as evidence for delivery, even outside the window', async () => {
+    const homeDir = makeHome();
+    const db = await currentStore(homeDir);
+    for (const key of ['exact', 'legacy']) {
+      hostTrace(db, { traceId: key, phase: 'selected', requestId: key, turnId: key, lessons: [], createdAt: BEFORE });
+      hostTrace(db, { traceId: 'd-' + key, phase: 'delivered', requestId: 'd-' + key, turnId: key, lessons: [] });
+    }
+    sqliteRun(db, "UPDATE lesson_host_traces SET outcome='no_match' WHERE phase='selected'");
+    ackRecord(db, 'd-exact', 'exact');
+    sqliteClose(db);
+    const report = buildMemoryAuditReport({ homeDir, allProjects: true, since: SINCE, until: UNTIL });
+    expect(report.stores[0].lessonUsage?.host.deliveryLineage).toMatchObject({
+      exact: 0, legacyUnique: 0, inconsistent: 1, unlinked: 1
+    });
+  });
 
   it('counts only exact lookup aliases, including underscore and plugin spellings', async () => {
     const homeDir = makeHome();
