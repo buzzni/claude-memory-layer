@@ -5,6 +5,8 @@ export interface CodexCompletedTurn {
   turnId: string;
   cwd: string;
   userMessages: string[];
+  /** Do not retain attachment payloads, filenames or URLs. */
+  hasUserAttachment?: true;
   assistantResponse: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -179,6 +181,7 @@ class CompletedTurnReader {
       if (!this.completedIds.has(pending.turnId)) {
         this.turns.push({
           turnId: pending.turnId, cwd: pending.cwd, userMessages: pending.userMessages,
+          ...(pending.hasUserAttachment ? { hasUserAttachment: true as const } : {}),
           assistantResponse: finalText,
           startedAt: pending.startedAt, completedAt: timestamp(payload.completed_at, entry.timestamp)
         });
@@ -199,6 +202,12 @@ class CompletedTurnReader {
     if (payload.role !== 'user' && payload.role !== 'assistant') return false;
     const text = messageText(payload.content);
     if (text === null) { this.pending.invalid = true; return false; }
+    if (payload.role === 'user' && Array.isArray(payload.content) && payload.content.some(block => {
+      const item = record(block);
+      if (item?.type === 'input_image') return nonempty(item.image_url) || nonempty(item.file_id);
+      if (item?.type === 'input_file') return nonempty(item.file_id) || nonempty(item.file_data) || nonempty(item.file_url);
+      return false;
+    })) this.pending.hasUserAttachment = true;
     if (!text.trim()) return false;
     if (payload.role === 'user') this.pending.userMessages.push(text);
     else if (payload.role === 'assistant') {

@@ -1116,3 +1116,69 @@ export function checkLessonHost(storage: string): DoctorCheckResult {
   }
   return { name, status: 'pass', detail: `Store opened at ${last.updatedAt}. This does not verify account grants or approval.` };
 }
+
+function safeVersion(value: unknown): string | undefined {
+  return typeof value === 'string' && /^\d+\.\d+\.\d+(?:-aplus\.\d+)?$/.test(value) && value.length < 50 ? value : undefined;
+}
+
+// A leftover daemon.state.json from another process is not evidence of the
+// version serving this command. Only read PIDs, never process arguments.
+function hasAncestor(pid: number): boolean {
+  const result = spawnSync('/bin/ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 2000 });
+  if (result.status !== 0) return false;
+  const parents = new Map<number, number>();
+  for (const row of result.stdout.trim().split('\n')) {
+    const [child, parent] = row.trim().split(/\s+/).map(Number);
+    parents.set(child, parent);
+  }
+  let current = process.ppid;
+  while (current > 1 && parents.has(current)) {
+    if (current === pid) return true;
+    const next = parents.get(current)!;
+    parents.delete(current);
+    current = next;
+  }
+  return false;
+}
+
+export function checkHostVersions(
+  cml: string | undefined,
+  resources = '/Applications/Saycode.app/Contents/Resources',
+  daemonHome = process.env.HAPPY_LESSON_DAEMON_HOME || process.env.HAPPY_HOME_DIR,
+  isAncestor = hasAncestor,
+  pathEnv = process.env.PATH ?? ''
+): DoctorCheckResult {
+  const parts = [`CML ${safeVersion(cml) ?? 'unknown'}`, `Node ${process.versions.node} (${process.arch})`];
+  const binary = findPathInstalls('claude-memory-layer', pathEnv)[0];
+  const installed = binary && safeVersion(findClaudeMemoryPackage(binary.resolvedPath, file => fs.readFileSync(file, 'utf8'))?.version);
+  if (installed) parts.push(`PATH CML ${installed}`);
+  const hasApp = fs.existsSync(resources);
+  let bundled: string | undefined;
+  let active: string | undefined;
+  if (hasApp) {
+    const plist = spawnSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString',
+      path.join(resources, '../Info.plist')], { encoding: 'utf8', timeout: 2000 });
+    parts.push(`Saycode ${safeVersion(plist.stdout?.trim()) ?? 'unknown'}`);
+    try {
+      const file = path.join(resources, 'happy-cli-runtime/node_modules/@buzzni/happy-cli/package.json');
+      bundled = safeVersion(JSON.parse(fs.readFileSync(file, 'utf8')).version);
+    } catch { /* Missing or invalid package. */ }
+    parts.push(`bundled Happy CLI ${bundled ?? 'unknown'}`);
+  }
+  if (daemonHome && path.isAbsolute(daemonHome)) {
+    try {
+      const state = JSON.parse(fs.readFileSync(path.join(daemonHome, 'daemon.state.json'), 'utf8'));
+      if (Number.isSafeInteger(state.pid) && state.pid > 1 && isAncestor(state.pid)) {
+        active = safeVersion(state.startedWithCliVersion);
+      }
+    } catch { /* No verified parent daemon. */ }
+  }
+  parts.push(`parent Happy CLI ${active ?? 'unverified'}`);
+  const mismatch = bundled && active && bundled !== active;
+  const differentCml = installed && installed !== cml;
+  return {
+    name: 'host-versions', detail: parts.join(' · '),
+    status: mismatch || differentCml || (daemonHome && !active) || (hasApp && !bundled) ? 'warn' : 'pass',
+    ...(mismatch ? { fix: 'Check which Happy CLI launched this session before restarting.' } : {})
+  };
+}

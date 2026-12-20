@@ -24,7 +24,7 @@ import {
   type PromptScaffoldKind
 } from './prompt-normalizer.js';
 
-export const LESSON_USAGE_AUDIT_VERSION = 1;
+export const LESSON_USAGE_AUDIT_VERSION = 2;
 
 /**
  * Exact tool names whose observations are MCP lesson body lookups: the bare
@@ -98,7 +98,11 @@ export interface HostLineageSummary {
   unlinked: number;
 }
 
+const NO_MATCH_REASONS = ['empty_request', 'prohibited', 'insufficient_match', 'no_eligible_lessons'] as const;
+type NoMatchReason = typeof NO_MATCH_REASONS[number] | 'unknown';
+
 export interface HostTraceSummary {
+  noMatch: Record<NoMatchReason, number> | 'unsupported';
   support: Support;
   timeBasis: 'lesson_host_traces.created_at';
   selected: { traces: number; items: number };
@@ -150,6 +154,8 @@ export interface LessonUsageSummary {
   selection: SelectionSummary;
   sessionStartEngagement: SessionStartEngagementSummary;
   host: HostTraceSummary;
+  /** Current queue, independent of the historical trace window. */
+  reviewQueue: { pending: number; reviewed: number; possibleDuplicates: number } | 'unsupported';
   mcpBodyLookups: LessonLookupSummary;
   /** mem-lesson-get reads a snapshot, so canonical navigation rows are never written for it. */
   mcpNavigation: 'unsupported';
@@ -202,6 +208,7 @@ export function auditLessonUsage(db: SQLiteDatabase, options: LessonUsageAuditOp
       selection,
       sessionStartEngagement: summarizeSessionStartEngagement(db, options),
       host,
+      reviewQueue: summarizeReviewQueue(db, options),
       mcpBodyLookups: summarizeLessonLookups(db, options, pageSize),
       mcpNavigation: 'unsupported',
       applied: 'unknown',
@@ -538,7 +545,23 @@ function summarizeRuntimeVersions(db: SQLiteDatabase, options: LessonUsageAuditO
 // Lesson host traces and delivery lineage
 // ---------------------------------------------------------------------------
 
+function summarizeReviewQueue(db: SQLiteDatabase, options: LessonUsageAuditOptions): LessonUsageSummary['reviewQueue'] {
+  const columns = tableColumns(db, 'lesson_review_candidates');
+  if (!['status', 'expires_at', 'project_hash', 'duplicate_lesson_ids_json'].every(key => columns.has(key))) return 'unsupported';
+  const scope = options.projectHash ? ' AND project_hash = ?' : '';
+  const rows = sqliteAll<{ status: string; duplicate_lesson_ids_json: string }>(db,
+    `SELECT status, duplicate_lesson_ids_json FROM lesson_review_candidates
+     WHERE status IN ('pending', 'reviewed') AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))${scope}`,
+    options.projectHash ? [options.projectHash] : []);
+  return {
+    pending: rows.filter(row => row.status === 'pending').length,
+    reviewed: rows.filter(row => row.status === 'reviewed').length,
+    possibleDuplicates: rows.filter(row => stringArray(row.duplicate_lesson_ids_json).length > 0).length
+  };
+}
+
 interface HostTraceRow {
+  outcome: string | null;
   trace_id: string;
   project_hash: string;
   session_id: string;
@@ -558,6 +581,7 @@ function summarizeHostTraces(db: SQLiteDatabase, options: LessonUsageAuditOption
   const summary: HostTraceSummary = {
     support: 'unsupported',
     timeBasis: 'lesson_host_traces.created_at',
+    noMatch: 'unsupported',
     selected: { traces: 0, items: 0 },
     delivered: { traces: 0, items: 0 },
     read: { traces: 0, items: 0 },
@@ -569,14 +593,32 @@ function summarizeHostTraces(db: SQLiteDatabase, options: LessonUsageAuditOption
   const revisions = columns.has('lesson_revisions_json') ? 'lesson_revisions_json' : `'[]' AS lesson_revisions_json`;
   const scope = options.projectHash ? ' AND project_hash = ?' : '';
   const window = windowSql('created_at', options);
-  const select = `SELECT trace_id, project_hash, session_id, actor_id, machine_id, generation, turn_id, request_id, phase, lesson_ids_json, ${revisions} FROM lesson_host_traces`;
+  const outcome = columns.has('outcome') ? 'outcome' : 'NULL AS outcome';
+  if (columns.has('outcome')) summary.noMatch = {
+    empty_request: 0, prohibited: 0, insufficient_match: 0, no_eligible_lessons: 0, unknown: 0
+  };
+  const select = `SELECT ${outcome}, trace_id, project_hash, session_id, actor_id, machine_id, generation, turn_id, request_id, phase, lesson_ids_json, ${revisions} FROM lesson_host_traces`;
   const rows = sqliteAll<HostTraceRow>(
     db,
     `${select} WHERE 1 = 1${scope}${window.sql}`,
     [...(options.projectHash ? [options.projectHash] : []), ...window.params]
   );
+  const idempotency = tableColumns(db, 'lesson_host_idempotency');
+  const hasLedger = ['project_hash', 'actor_id', 'request_id', 'operation', 'result_json'].every(key => idempotency.has(key));
   const delivered: HostTraceRow[] = [];
   for (const row of rows) {
+    if (row.phase === 'selected' && row.outcome === 'no_match' && summary.noMatch !== 'unsupported') {
+      const record = hasLedger && sqliteGet<{ result_json: string }>(db,
+        `SELECT result_json FROM lesson_host_idempotency
+         WHERE project_hash=? AND actor_id=? AND request_id=? AND operation='recall'`,
+        [row.project_hash, row.actor_id, row.request_id]);
+      const result = record && parseJson(record.result_json);
+      const reason = isRecord(result) && result.traceId === row.trace_id && result.outcome === 'no_match'
+        ? NO_MATCH_REASONS.find(key => key === result.noMatchReason) : undefined;
+      summary.noMatch[reason ?? 'unknown']++;
+      continue;
+    }
+    if (row.outcome !== null && row.outcome !== row.phase) continue;
     const items = stringArray(row.lesson_ids_json);
     const bucket = row.phase === 'selected' ? summary.selected : row.phase === 'delivered' ? summary.delivered : row.phase === 'read' ? summary.read : null;
     if (!bucket) continue;
@@ -588,14 +630,13 @@ function summarizeHostTraces(db: SQLiteDatabase, options: LessonUsageAuditOption
 
   // Without recorded revisions a full binding/revision match cannot be
   // verified, so lineage is unsupported rather than matched on '[]'.
-  const idempotency = tableColumns(db, 'lesson_host_idempotency');
-  if (!columns.has('lesson_revisions_json')
-    || !['project_hash', 'actor_id', 'request_id', 'operation', 'result_json'].every((column) => idempotency.has(column))) {
+  if (!columns.has('lesson_revisions_json') || !hasLedger) {
     return summary;
   }
   const lineage: HostLineageSummary = { exact: 0, exactDistinctSelections: 0, inconsistent: 0, legacyUnique: 0, ambiguous: 0, unlinked: 0 };
   const exactSelections = new Set<string>();
   const matchesBinding = (selected: HostTraceRow, row: HostTraceRow) => selected.phase === 'selected'
+    && (selected.outcome === null || selected.outcome === 'selected')
     && selected.project_hash === row.project_hash
     && selected.session_id === row.session_id
     && selected.actor_id === row.actor_id

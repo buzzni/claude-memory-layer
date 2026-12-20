@@ -4,6 +4,7 @@
  * Command-line interface for memory operations
  */
 
+import { repairClientPrompts } from '../../core/repair-client-prompts.js';
 import { Command } from 'commander';
 import { exec } from 'child_process';
 import * as fs from 'fs';
@@ -87,6 +88,7 @@ import {
   checkHooksInstalled,
   checkHostIngestion,
   checkHostRuntimes,
+  checkHostVersions,
   checkLessonHost,
   checkMcpClientConfig,
   checkNodeVersion,
@@ -1193,7 +1195,7 @@ program
   .action(async (options: { fix?: boolean; host?: boolean }) => {
     if (options.host) {
       const entry = path.join(__dirname, '..', 'services', 'host-check.js');
-      const checks = checkHostRuntimes(entry);
+      const checks = [checkHostVersions(program.version()), ...checkHostRuntimes(entry)];
       checks.push(checkLessonHost(getProjectStoragePath(process.cwd())));
       checks.push(checkHostIngestion(readCodexHostIngestStatus(process.cwd())));
       console.log(formatDoctorReport(checks));
@@ -1773,6 +1775,28 @@ program
 const repairCommand = program
   .command('repair')
   .description('Repair or quarantine legacy memory metadata');
+
+repairCommand
+  .command('client-prompts')
+  .description('Preview removal of leading Saycode instructions from stored user prompts')
+  .option('-p, --project <path>', 'Project path', process.cwd())
+  .option('--apply', 'Back up the project database and update prompts and their search index')
+  .action(async (options) => {
+    try {
+      const store = resolveExistingStore(path.resolve(options.project));
+      if (store.status !== 'existing' || !store.databasePath) throw new Error('An existing project store is required');
+      const result = await repairClientPrompts(store.databasePath, !!options.apply);
+      if ('backup' in result) {
+        const { backup, ...summary } = result;
+        console.log(JSON.stringify({ ...summary, backupDirectory: path.basename(path.dirname(backup)) }));
+      } else {
+        console.log(JSON.stringify(result));
+      }
+    } catch (error) {
+      console.error(formatPreviewableCommandFailure('Prompt repair failed', error));
+      process.exitCode = 1;
+    }
+  });
 
 repairCommand
   .command('legacy-project-scope')

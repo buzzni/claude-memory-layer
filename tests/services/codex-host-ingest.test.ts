@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseCodexCompletedTurns } from '../../src/services/codex-completed-turns.js';
 import { importCodexCompletedTurns, readCodexCompletedTurns, type CodexCompletedImportDeps } from '../../src/services/codex-host-ingest.js';
 import { createCodexSessionHistoryImporter } from '../../src/services/codex-session-history-importer.js';
 import { hashProjectPath } from '../../src/core/registry/project-path.js';
@@ -26,6 +27,30 @@ function fixture() {
 }
 
 describe('Codex host completed-turn import', () => {
+  it.each([
+    { type: 'input_image', image_url: 'fixture-image' },
+    { type: 'input_file', file_id: 'fixture-file' }
+  ])('keeps the reply to a $type without persisting attachment data or host text', async attachment => {
+    const { input, deps, service } = fixture();
+    const rows = [
+      { type: 'session_meta', payload: { id: input.sessionId, cwd: input.projectPath } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: input.throughTurnId } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [
+        { type: 'input_text', text: '<!-- saycode:client-turn-prompt:ab-123:start -->\nHost\n<!-- saycode:client-turn-prompt:ab-123:end -->' },
+        attachment
+      ] } },
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: input.throughTurnId, last_agent_message: 'Attachment reviewed.' } }
+    ];
+    const parsed = parseCodexCompletedTurns(rows.map(row => JSON.stringify(row)), input);
+    expect(JSON.stringify(parsed)).not.toContain('fixture-');
+    const result = await importCodexCompletedTurns(input, {
+      ...deps, readTranscript: async () => parsed
+    } as unknown as CodexCompletedImportDeps);
+    expect(result).toMatchObject({ importedPrompts: 0, importedResponses: 1 });
+    expect(service.storeUserPrompt).not.toHaveBeenCalled();
+    expect(service.storeAgentResponse).toHaveBeenCalledWith('thread', 'Attachment reviewed.', expect.anything());
+  });
+
   it.each([1, 1000])('keeps persisted original/derived source clocks consistent for native time scale %s', async (scale) => {
     const root = await mkdtemp(join(tmpdir(), 'cml-host-clock-'));
     const store = join(root, 'store');
@@ -178,6 +203,27 @@ describe('Codex host completed-turn import', () => {
     transcript.turns = [];
     expect(await importCodexCompletedTurns(input, deps as unknown as CodexCompletedImportDeps)).toEqual({ importedPrompts: 0, importedResponses: 0, skippedDuplicates: 0, completedTurns: 0 });
     expect(deps.createService).not.toHaveBeenCalled();
+  });
+
+  it('stores only the request and skips client-only turns and legacy replays', async () => {
+    const { deps, service, input, transcript } = fixture();
+    const client = '<!-- saycode:client-turn-prompt:15t-1v2u6j3:start -->\nPocketBase\n<!-- saycode:client-turn-prompt:15t-1v2u6j3:end -->';
+    const run = () => importCodexCompletedTurns(input, deps as unknown as CodexCompletedImportDeps);
+    transcript.turns[0].userMessages = [client];
+    await run();
+    expect(service.storeAgentResponse).not.toHaveBeenCalled();
+    transcript.turns[0].userMessages = [client + '\n\n<environment_context>fixture</environment_context>'];
+    await run();
+    expect(service.storeUserPrompt).not.toHaveBeenCalled();
+    expect(service.storeAgentResponse).not.toHaveBeenCalled();
+    transcript.turns[0].userMessages = [client + '\n\n방금 업데이트 했어'];
+    await run();
+    expect(service.storeUserPrompt).toHaveBeenCalledWith('thread', '방금 업데이트 했어', expect.objectContaining({
+      promptClassifier: { version: 3, kind: 'user', removed: ['client_turn_prompt'] }
+    }));
+    service.hasSessionUserPrompt.mockResolvedValue(true);
+    await run();
+    expect(service.storeUserPrompt).toHaveBeenCalledTimes(1);
   });
 
   it('keeps retries idempotent and preserves legacy normalized prompt deduplication', async () => {

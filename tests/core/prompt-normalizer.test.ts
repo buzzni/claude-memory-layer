@@ -42,7 +42,7 @@ describe('normalizeUserPrompt', () => {
       kind: 'user',
       requestText: '배포 스크립트의 버그를 고쳐줘',
       removedScaffolds: ['lesson_proposal_wrapper', 'title_directive'],
-      classifierVersion: 2
+      classifierVersion: 3
     });
     expect(JSON.stringify(result)).not.toContain(TOKEN);
     expect(JSON.stringify(promptClassifierMetadata(result))).not.toContain(TOKEN);
@@ -199,5 +199,30 @@ describe('normalizeUserPrompt', () => {
 
     const userCopy = `질문:\n\n${MODERN_TITLE}`;
     expect(normalizeUserPrompt(`${userCopy}\n\n${MODERN_TITLE}`)).toMatchObject({ kind: 'user', requestText: userCopy });
+  });
+});
+
+describe('Saycode client prompt boundaries', () => {
+  const block = '<!-- saycode:client-turn-prompt:2ab-134xyz:start -->\n자동 안내 PocketBase\n<!-- saycode:client-turn-prompt:2ab-134xyz:end -->';
+  it('handles a whole run between the wrapper and lessons without leaving injected text', () => {
+    const raw = [WRAPPER, ...Array(20).fill(block), LESSONS, '업데이트 했어'].join('\r\n\r\n');
+    expect(normalizeUserPrompt(raw)).toMatchObject({ requestText: '업데이트 했어',
+      removedScaffolds: ['lesson_proposal_wrapper', 'client_turn_prompt', 'injected_lesson_list'] });
+    expect(normalizeUserPrompt(block).kind).toBe('scaffold_only');
+  });
+  it('preserves quotations, embedded markers, code and malformed pairs', () => {
+    for (const text of ['질문\n' + block, '    ' + block, '> ' + block, '```html\n' + block + '\n```',
+      block.replace(':end', 'x:end'), block.split('\n')[0], block + ' same line',
+      block.replace('자동 안내', block), block.replace('자동 안내', '```')]) {
+      expect(normalizeUserPrompt(text).requestText).toBe(text);
+    }
+  });
+  it('preserves privacy filtering and recognizes v2 content on replay', async () => {
+    const { planPromptStorage } = await import('../../src/core/prompt-normalizer.js');
+    const legacy = block + '\n\n다음 진행';
+    const plan = planPromptStorage(WRAPPER + '\n\n' + legacy);
+    expect(plan.storedText).toBe('다음 진행');
+    expect(plan.legacyContents).toContain(legacy);
+    expect(planPromptStorage(block + '\n\n요청 <private>do-not-store</private>').storedText).not.toContain('do-not-store');
   });
 });

@@ -3,7 +3,7 @@ import { openHostStore, STORE_FAILURES, storeFailure, writeHostStatus } from './
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getProjectStoragePath, hashProjectPath } from '../core/registry/project-path.js';
-import { planPromptStorage, promptClassifierMetadata, redactPromptForStorage } from '../core/prompt-normalizer.js';
+import { isCodexSessionScaffold, planPromptStorage, promptClassifierMetadata, redactPromptForStorage } from '../core/prompt-normalizer.js';
 import { truncateAgentResponse } from './turn-buffering.js';
 import { readCodexCompletedTurns, type CodexCompletedTurns } from './codex-completed-turns.js';
 import type { MemoryService } from './memory-service.js';
@@ -82,23 +82,6 @@ const realDeps: CodexCompletedImportDeps = {
   writeStatus,
 };
 
-/** Native Codex adds these as separate user-role setup messages, not requests. */
-function isSessionScaffold(text: string): boolean {
-  let rest = text.trim();
-  if (rest.startsWith('# AGENTS.md instructions for ')) {
-    const open = rest.indexOf('\n<INSTRUCTIONS>\n');
-    const close = rest.indexOf('</INSTRUCTIONS>');
-    if (open < 0 || close < open) return false;
-    rest = rest.slice(close + '</INSTRUCTIONS>'.length).trim();
-  }
-  if (rest.startsWith('<environment_context>')) {
-    const close = rest.indexOf('</environment_context>');
-    if (close < 0) return false;
-    rest = rest.slice(close + '</environment_context>'.length).trim();
-  }
-  return rest.length === 0;
-}
-
 /** Import only explicitly completed provider turns; never close the live session. */
 export async function importCodexCompletedTurns(
   input: CodexCompletedImportInput,
@@ -126,11 +109,10 @@ export async function importCodexCompletedTurns(
       service = await openHostStore(() => deps.createService(input.projectPath), owned => owned.shutdown());
       await service.startSession(input.sessionId, input.projectPath);
       for (const turn of transcript.turns) {
-        let hasUserRequest = false;
+        let hasUserRequest = turn.hasUserAttachment === true;
         for (const message of turn.userMessages) {
-          if (isSessionScaffold(message)) continue;
           const plan = planPromptStorage(message);
-          if (plan.normalized.kind !== 'user' || !plan.storedText.trim()) continue;
+          if (plan.normalized.kind !== 'user' || !plan.storedText.trim() || isCodexSessionScaffold(plan.normalized.requestText)) continue;
           hasUserRequest = true;
           if (plan.legacyContents.length && await service.hasSessionUserPrompt(input.sessionId, plan.legacyContents)) {
             result.skippedDuplicates++; continue;
