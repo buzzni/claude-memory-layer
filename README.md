@@ -110,7 +110,7 @@ Hooks pick it up in the next session. Recall thresholds, retrieval mode, LLM sum
 
 ### Client prompts and lesson delivery
 
-Run `claude-memory-layer doctor --host` to compare the CLI, PATH installation, and available app and Happy CLI versions. A daemon version is shown only when its process is an ancestor of the command. `claude-memory-layer audit` reports lesson selections, delivery, and missing matches separately. The review queue reflects the current state even when the audit covers a past date range.
+Run `claude-memory-layer doctor --host` to compare the CLI, PATH installation, and available app and Happy CLI versions. A daemon version is shown only when its process is an ancestor of the command. When the session reports who handles lessons, the `session-lessons` check warns if host recall is inactive. A host assignment alone does not confirm that a lesson was delivered or a turn was saved. `claude-memory-layer audit` reports lesson selections, delivery, and missing matches separately. The review queue reflects the current state even when the audit covers a past date range.
 
 New prompts automatically omit complete, leading Saycode instruction blocks. To check an existing project, run these commands from its directory. Review the first result before opting in to the changes.
 

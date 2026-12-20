@@ -1106,6 +1106,24 @@ export function checkHostIngestion(status: CodexHostIngestStatus | null): Doctor
   return { name, status: 'pass', detail: `Last import at ${status.updatedAt}: ${status.importedPrompts} prompts, ${status.importedResponses} responses, ${status.skippedDuplicates} duplicates skipped.` };
 }
 
+/** Launch marker only. A prior store open or a successful isolated probe cannot prove live delivery. */
+export function checkSessionLessonOwner(env: NodeJS.ProcessEnv = process.env): DoctorCheckResult | undefined {
+  const name = 'session-lessons';
+  if (env.HAPPY_LESSON_HOST_DISABLED) {
+    return { name, status: 'warn', detail: 'Host lesson handling is disabled for this session.' };
+  }
+  const owner = env.CLAUDE_MEMORY_LESSON_OWNER;
+  if (!owner) return undefined;
+  if (owner === 'host') {
+    return { name, status: 'pass', detail: 'Session assigned lessons to the host. This does not verify delivery.' };
+  }
+  if (owner === 'native') {
+    return { name, status: 'warn', detail: 'Session selected native lesson handling. Host recall is inactive.',
+      fix: 'Check whether Happy CLI can locate the installed CML package, then verify a new session.' };
+  }
+  return { name, status: 'warn', detail: 'Unrecognized session lesson owner.' };
+}
+
 export function checkLessonHost(storage: string): DoctorCheckResult {
   const name = 'lesson-last-open';
   const last = readLessonHostStatus(storage);

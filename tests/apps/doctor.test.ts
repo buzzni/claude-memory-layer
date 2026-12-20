@@ -8,6 +8,7 @@ import {
   checkEmbeddingBackend,
   checkHooksInstalled,
   checkHostRuntime,
+  checkSessionLessonOwner,
   checkHostVersions,
   checkHostIngestion,
   checkMcpClientConfig,
@@ -898,6 +899,23 @@ describe('checkCapturePolicy', () => {
     expect(checkCapturePolicy({ skipSubagentTypes: ['*'] }).detail).toBe(
       'tool calls inside any subagent or in-process teammate are not stored; memory-audit counts them'
     );
+  });
+});
+
+describe('session lesson owner marker', () => {
+  it('separates a native fallback from past successful imports and isolated probes', () => {
+    const result = checkSessionLessonOwner({ CLAUDE_MEMORY_LESSON_OWNER: 'native' });
+    expect(result).toMatchObject({ name: 'session-lessons', status: 'warn' });
+    expect(result?.detail).toContain('native');
+    expect(checkSessionLessonOwner({ CLAUDE_MEMORY_LESSON_OWNER: 'host' })?.status).toBe('pass');
+    expect(checkSessionLessonOwner({})).toBeUndefined();
+  });
+
+  it('reports policy exclusions without revealing environment values', () => {
+    const result = checkSessionLessonOwner({ CLAUDE_MEMORY_LESSON_OWNER: 'host', HAPPY_LESSON_HOST_DISABLED: 'private' });
+    expect(result?.status).toBe('warn');
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(checkSessionLessonOwner({ CLAUDE_MEMORY_LESSON_OWNER: 'private' })?.status).toBe('warn');
   });
 });
 

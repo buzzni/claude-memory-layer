@@ -89,6 +89,7 @@ import {
   checkHostIngestion,
   checkHostRuntimes,
   checkHostVersions,
+  checkSessionLessonOwner,
   checkLessonHost,
   checkMcpClientConfig,
   checkNodeVersion,
@@ -1196,6 +1197,8 @@ program
     if (options.host) {
       const entry = path.join(__dirname, '..', 'services', 'host-check.js');
       const checks = [checkHostVersions(program.version()), ...checkHostRuntimes(entry)];
+      const sessionOwner = checkSessionLessonOwner();
+      if (sessionOwner) checks.push(sessionOwner);
       checks.push(checkLessonHost(getProjectStoragePath(process.cwd())));
       checks.push(checkHostIngestion(readCodexHostIngestStatus(process.cwd())));
       console.log(formatDoctorReport(checks));
