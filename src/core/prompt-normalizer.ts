@@ -18,7 +18,7 @@
 import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, showsAllTextOf } from './privacy/index.js';
 import type { Config } from './types.js';
 
-export const PROMPT_CLASSIFIER_VERSION = 3;
+export const PROMPT_CLASSIFIER_VERSION = 4;
 
 export type PromptKind = 'user' | 'task_notification' | 'scaffold_only';
 
@@ -27,6 +27,7 @@ export type PromptScaffoldKind =
   | 'title_directive'
   | 'injected_lesson_list'
   | 'injected_memory_index'
+  | 'turn_reference'
   | 'client_turn_prompt'
   | 'host_role_context'
   | 'task_notification';
@@ -36,6 +37,7 @@ export const PROMPT_SCAFFOLD_KINDS: readonly PromptScaffoldKind[] = [
   'title_directive',
   'injected_lesson_list',
   'injected_memory_index',
+  'turn_reference',
   'client_turn_prompt',
   'host_role_context',
   'task_notification'
@@ -141,9 +143,12 @@ export function planPromptStorage(raw: string): PromptStoragePlan {
       ? [redactPromptAsStoredBeforeSettling(normalized.requestText), redactPromptAsStoredBeforeUnclosedMasking(normalized.requestText)]
       : [])
   ]);
+  if (normalized.removedScaffolds.includes('turn_reference')) {
+    legacy.add(redactPromptForStorage(classifyPrompt(raw, true, false).requestText));
+  }
   // v2 could strip a proposal wrapper but leave every client block in storage.
   if (normalized.removedScaffolds.includes('client_turn_prompt')) {
-    legacy.add(redactPromptForStorage(classifyPrompt(raw, false).requestText));
+    legacy.add(redactPromptForStorage(classifyPrompt(raw, false, false).requestText));
   }
   legacy.delete(storedText);
   legacy.delete('');
@@ -189,14 +194,37 @@ export function normalizeUserPrompt(raw: unknown): NormalizedPrompt {
   return classifyPrompt(raw, true);
 }
 
-function classifyPrompt(raw: unknown, stripClient: boolean): NormalizedPrompt {
+// Happy flattens a second input block into the transcript. Its checksum is
+// over UTF-16 code units and detects accidental marker matches, not authorship.
+function stripTurnReference(text: string): string {
+  // Bound checksum work even when many markers claim the exact remaining length.
+  let checks = 0;
+  for (const match of text.matchAll(/\n\n\[Saycode context for this request ([a-z0-9]{1,8})-([a-z0-9]{1,7})\]\n/g)) {
+    const start = match.index + match[0].length;
+    const length = text.length - start;
+    if (!length || length.toString(36) !== match[1]) continue;
+    if (++checks > MAX_STRIP_PASSES) return text;
+    let hash = 0x811c9dc5;
+    for (let i = start; i < text.length; i++) {
+      hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+    }
+    if ((hash >>> 0).toString(36) !== match[2]) continue;
+    const prefix = text.slice(0, match.index);
+    return endsInsideOpenFence(prefix) ? text : prefix.trimEnd();
+  }
+  return text;
+}
+
+function classifyPrompt(raw: unknown, stripClient: boolean, stripReference = true): NormalizedPrompt {
   const text = typeof raw === 'string' ? raw.replace(/\r\n?/g, '\n') : '';
   const removed: PromptScaffoldKind[] = [];
   const note = (kind: PromptScaffoldKind) => {
     if (!removed.includes(kind)) removed.push(kind);
   };
 
-  let rest = trimPromptBoundary(text);
+  const request = stripReference ? stripTurnReference(text) : text;
+  if (request !== text) note('turn_reference');
+  let rest = trimPromptBoundary(request);
   let sawNotification = false;
   for (let pass = 0; pass < MAX_STRIP_PASSES && rest.length > 0; pass++) {
     const next = (stripClient && stripClientBlocks(rest)) || stripLeadingScaffold(rest);

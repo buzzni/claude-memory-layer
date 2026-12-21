@@ -207,3 +207,10 @@ describe('honest retrieval outcome reasons (specs R2)', () => {
   });
 });
 
+
+it('retains only numeric host checkpoints and leaves legacy diagnostics unmarked', () => {
+  expect(normalizeRetrievalOutcomeDiagnostics({}).hostElapsedMs).toBeUndefined();
+  expect(normalizeRetrievalOutcomeDiagnostics({
+    hostElapsedMs: { service: 0, semantic: 100, semantic_timeout: 1700, other: 100, semantic_error: -5, selection_complete: 'private' }
+  }).hostElapsedMs).toEqual({ service: 0, semantic: 100, semantic_timeout: 1700 });
+});

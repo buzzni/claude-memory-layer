@@ -1,3 +1,4 @@
+import type { HostCheckpoint, HostTimings } from '../../../core/retrieval-telemetry.js';
 import type { ClaudeContextHookEvent } from './hook-output.js';
 
 type RecallStage = 'input' | 'registry' | 'service' | 'retrieval' | 'complete' | 'runtime';
@@ -34,4 +35,18 @@ export function reportRecallDiagnostic(input: {
   } catch {
     // Diagnostics must not interfere with the single safe stdout envelope.
   }
+}
+
+// Happy 496 terminates the whole child after 3 s. Reserve 1.3 s for launch
+// overhead, local retrieval, disclosure, trace writes and stdout delivery.
+export function hostSemanticBudget(configuredMs: number, elapsedMs: number): number {
+  return Math.max(0, Math.min(configuredMs, 1700 - Math.ceil(elapsedMs)));
+}
+
+export function reportHostCheckpoint(timings: HostTimings, stage: HostCheckpoint | 'output'): void {
+  try {
+    const elapsedMs = Math.round(process.uptime() * 1000);
+    if (stage !== 'output') timings[stage] = elapsedMs;
+    process.stderr.write('[cml-recall-timing] ' + JSON.stringify({ stage, elapsedMs }) + '\n');
+  } catch { /* Timing must not interrupt a hook. */ }
 }
