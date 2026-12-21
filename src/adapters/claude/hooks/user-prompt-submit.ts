@@ -23,7 +23,7 @@ import { writeTurnState, readLastAssistantSnippet, writePendingPrompt, clearPend
 import { recoverPendingPrompt } from './pending-prompt-recovery.js';
 import { retrieveSemanticMemories, scheduleSemanticGraduation, type SemanticMemory } from './semantic-daemon-client.js';
 import { readStdin, readNumberEnv } from './hook-runtime.js';
-import { reportRecallDiagnostic } from './recall-diagnostics.js';
+import { hostSemanticBudget, reportHostCheckpoint, reportRecallDiagnostic } from './recall-diagnostics.js';
 import {
   formatClaudeContextHookOutput,
   isHookEvaluationMode,
@@ -33,6 +33,7 @@ import type { MemoryKind } from '../../../core/memory-ref.js';
 import { memoryContentHash } from '../../../core/retrieval-trace-ledger.js';
 import type {
   RetrievalLaneFailure,
+  HostTimings,
   RetrievalOutcomeDiagnostics,
   RetrievalOutcomeReason
 } from '../../../core/retrieval-telemetry.js';
@@ -900,6 +901,7 @@ export async function selectHookInjection(
 }
 
 export async function main(options: UserPromptSubmitMainOptions = {}): Promise<string> {
+  const hostTimings: HostTimings | undefined = options.deliveryClient === 'codex-host' ? {} : undefined;
   let stage: 'input' | 'service' | 'retrieval' = 'input';
   try {
     // Read input from stdin (parse inside try so malformed JSON still emits a safe envelope)
@@ -940,6 +942,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
     // Native hooks always carry cwd. An absent auxiliary session registration
     // must never silently move recall to the global store or another project.
     stage = 'service';
+    if (hostTimings) reportHostCheckpoint(hostTimings, 'service');
     const memoryService = getLightweightMemoryServiceForProject(input.cwd);
     // An earlier prompt whose hook was killed mid-retrieval and whose turn
     // never reached Stop (interrupted) is stored now, before it is overwritten.
@@ -1008,11 +1011,26 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
       } = await selectHookInjection(
         {
           memoryService,
-          retrieveSemantic: (request) => retrieveSemanticMemories(
-            { sessionId: input.session_id, projectPath: input.cwd, ...request },
-            SEMANTIC_TIMEOUT_MS,
-            { allowDaemonStart: options.allowDaemonStart }
-          )
+          retrieveSemantic: async (request) => {
+            const timeout = hostTimings ? hostSemanticBudget(SEMANTIC_TIMEOUT_MS, process.uptime() * 1000) : SEMANTIC_TIMEOUT_MS;
+            if (hostTimings && timeout === 0) {
+              reportHostCheckpoint(hostTimings, 'budget_exhausted');
+              return [];
+            }
+            if (hostTimings) reportHostCheckpoint(hostTimings, 'semantic');
+            try {
+              const hits = await retrieveSemanticMemories(
+                { sessionId: input.session_id, projectPath: input.cwd, ...request },
+                timeout,
+                { allowDaemonStart: options.allowDaemonStart }
+              );
+              if (hostTimings) reportHostCheckpoint(hostTimings, 'semantic_complete');
+              return hits;
+            } catch (error) {
+              if (hostTimings) reportHostCheckpoint(hostTimings, classifySemanticLaneFailure(error) === 'timeout' ? 'semantic_timeout' : 'semantic_error');
+              throw error;
+            }
+          }
         },
         {
           prompt,
@@ -1023,6 +1041,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
         }
       );
 
+      if (hostTimings) reportHostCheckpoint(hostTimings, 'selection_complete');
       // One trace id shared by the query trace and every helpfulness row it
       // produced, so the dashboard can show question -> memories -> evidence.
       const retrievalTraceId = randomUUID();
@@ -1177,7 +1196,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
             deliveryClient,
             requestId: retrievalRequestId,
             runtimeVersion: process.env.CLAUDE_MEMORY_LAYER_VERSION,
-            outcomeDiagnostics
+            outcomeDiagnostics: hostTimings ? { ...outcomeDiagnostics, hostElapsedMs: hostTimings } : outcomeDiagnostics
           });
         } catch { /* non-critical */ }
 
@@ -1229,6 +1248,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
     }
 
     const output: UserPromptSubmitOutput = JSON.parse(formatClaudeContextHookOutput('UserPromptSubmit', context));
+    if (hostTimings) reportHostCheckpoint(hostTimings, 'output');
     if (!retrievalFailed) {
       reportRecallDiagnostic({ event: 'UserPromptSubmit', stage: 'complete', outcome: context ? 'selected' : 'empty', contextChars: context.length });
     }

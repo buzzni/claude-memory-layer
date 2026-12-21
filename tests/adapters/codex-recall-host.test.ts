@@ -177,3 +177,10 @@ describe('privacy-safe recall diagnostics', () => {
     ]);
   });
 });
+
+it('reserves host time for local recall without raising a smaller configured timeout', async () => {
+  const { hostSemanticBudget } = await import('../../src/adapters/claude/hooks/recall-diagnostics.js');
+  expect(hostSemanticBudget(2000, 300)).toBe(1400);
+  expect(hostSemanticBudget(50, 400)).toBe(50);
+  expect(hostSemanticBudget(2000, 1800)).toBe(0);
+});

@@ -219,7 +219,7 @@ describe('Codex host completed-turn import', () => {
     transcript.turns[0].userMessages = [client + '\n\n방금 업데이트 했어'];
     await run();
     expect(service.storeUserPrompt).toHaveBeenCalledWith('thread', '방금 업데이트 했어', expect.objectContaining({
-      promptClassifier: { version: 3, kind: 'user', removed: ['client_turn_prompt'] }
+      promptClassifier: { version: 4, kind: 'user', removed: ['client_turn_prompt'] }
     }));
     service.hasSessionUserPrompt.mockResolvedValue(true);
     await run();
@@ -327,4 +327,31 @@ describe('host storage recovery', () => {
     expect(service.storeUserPrompt).toHaveBeenCalledOnce();
     expect(deps.createService).toHaveBeenCalledOnce();
   });
+});
+
+it('does not duplicate a v3 flattened prompt or its answer on SQLite replay', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cml-reference-replay-'));
+  const { MemoryService, DISABLED_SHARED_STORE_CONFIG } = await import('../../src/services/memory-service.js');
+  const createService = () => new MemoryService({
+    storagePath: root, projectPath: root, projectHash: hashProjectPath(root),
+    lightweightMode: true, analyticsEnabled: false, sharedStoreConfig: DISABLED_SHARED_STORE_CONFIG
+  });
+  const { input, transcript, deps } = fixture();
+  const raw = '질문을 저장하고 확인해줘.\n\n\n[Saycode context for this request 5-84l2q5]\n안내 🔍';
+  transcript.turns[0].userMessages = [raw];
+  try {
+    const service = createService();
+    try {
+      await service.initialize();
+      await service.startSession(input.sessionId, root);
+      await service.storeUserPrompt(input.sessionId, raw, { turnId: 'turn' });
+    } finally {
+      await service.shutdown();
+    }
+    const replay = () => importCodexCompletedTurns(input, { ...deps, createService: async () => createService() });
+    expect(await replay()).toMatchObject({ importedPrompts: 0, importedResponses: 1 });
+    expect(await replay()).toMatchObject({ importedPrompts: 0, importedResponses: 0 });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

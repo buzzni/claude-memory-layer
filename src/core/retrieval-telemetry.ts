@@ -230,7 +230,27 @@ export type RetrievalLaneFailure = 'timeout' | 'unavailable' | 'error';
 
 const RETRIEVAL_LANE_FAILURES = new Set<string>(['timeout', 'unavailable', 'error']);
 
+const HOST_CHECKPOINTS = [
+  'service', 'semantic', 'budget_exhausted', 'semantic_timeout', 'semantic_error',
+  'semantic_complete', 'selection_complete'
+] as const;
+
+export type HostCheckpoint = typeof HOST_CHECKPOINTS[number];
+export type HostTimings = Partial<Record<HostCheckpoint, number>>;
+
+function normalizeHostTimings(value: unknown): { hostElapsedMs?: HostTimings } {
+  if (!value || typeof value !== 'object') return {};
+  const timings: HostTimings = {};
+  for (const key of HOST_CHECKPOINTS) {
+    const ms = (value as Record<string, unknown>)[key];
+    if (typeof ms === 'number' && Number.isSafeInteger(ms) && ms >= 0) timings[key] = ms;
+  }
+  return Object.keys(timings).length ? { hostElapsedMs: timings } : {};
+}
+
 export interface RetrievalOutcomeDiagnostics {
+  /** Cumulative elapsed milliseconds from child startup through selection. */
+  hostElapsedMs?: HostTimings;
   outcomeReason: RetrievalOutcomeReason;
   laneCandidateCounts: Record<string, number>;
   /** Lanes that failed. A lane that ran and found nothing is a 0 in laneCandidateCounts and absent here. */
@@ -278,6 +298,7 @@ export function normalizeRetrievalOutcomeDiagnostics(
     ...(raw.injectedByOrigin && typeof raw.injectedByOrigin === 'object'
       ? { injectedByOrigin: normalizeOriginCounts(raw.injectedByOrigin as Record<string, unknown>) }
       : {}),
+    ...normalizeHostTimings(raw.hostElapsedMs),
     ...normalizeLaneFailures(raw.laneFailures)
   };
 }

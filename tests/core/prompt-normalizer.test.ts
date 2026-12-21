@@ -42,7 +42,7 @@ describe('normalizeUserPrompt', () => {
       kind: 'user',
       requestText: '배포 스크립트의 버그를 고쳐줘',
       removedScaffolds: ['lesson_proposal_wrapper', 'title_directive'],
-      classifierVersion: 3
+      classifierVersion: 4
     });
     expect(JSON.stringify(result)).not.toContain(TOKEN);
     expect(JSON.stringify(promptClassifierMetadata(result))).not.toContain(TOKEN);
@@ -224,5 +224,16 @@ describe('Saycode client prompt boundaries', () => {
     expect(plan.storedText).toBe('다음 진행');
     expect(plan.legacyContents).toContain(legacy);
     expect(planPromptStorage(block + '\n\n요청 <private>do-not-store</private>').storedText).not.toContain('do-not-store');
+  });
+});
+
+describe('flattened Saycode turn references', () => {
+  const suffix = '\n\n[Saycode context for this request 5-84l2q5]\n안내 🔍';
+  it('strips one verified UTF-16 suffix after a flattened input separator', () => {
+    expect(normalizeUserPrompt('검색 확인\n' + suffix).requestText).toBe('검색 확인');
+  });
+  it.each(['문서' + suffix + '!', '문서' + suffix.replace('안내', '변경'), '~~~text' + suffix,
+    '인용' + suffix + '\n본문', '문서' + suffix.replace('5-', '6-')])('preserves literal or damaged text %#', raw => {
+    expect(normalizeUserPrompt(raw).requestText).toBe(raw);
   });
 });
