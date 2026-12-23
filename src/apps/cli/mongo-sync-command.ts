@@ -1,8 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { MongoClient } from 'mongodb';
-
 import {
   auditMongoSync,
   type MongoAuditCollection,
@@ -259,6 +257,7 @@ function parsePositiveIntegerOption(raw: string, flagName: string): number {
 }
 
 async function connectMongoForAudit(uri: string, dbName: string): Promise<MongoAuditConnection> {
+  const { MongoClient } = await import('mongodb');
   const client = new MongoClient(uri, { appName: 'claude-memory-layer' });
   try {
     await client.connect();

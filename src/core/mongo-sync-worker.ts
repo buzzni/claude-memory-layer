@@ -14,8 +14,7 @@
 import { randomUUID } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
-import { MongoClient } from 'mongodb';
-import type { Collection, Db } from 'mongodb';
+import type { Collection, Db, MongoClient } from 'mongodb';
 
 import type { MemoryEvent } from './types.js';
 import { SQLiteEventStore } from './sqlite-event-store.js';
@@ -172,6 +171,7 @@ export class MongoSyncWorker {
   private events: Collection<RemoteEventDoc> | null = null;
   private origins: Collection<OriginDoc> | null = null;
   private indexesEnsured = false;
+  private shutdowns = 0;
 
   private stats: MongoSyncStats = {
     lastSyncAt: null,
@@ -228,6 +228,7 @@ export class MongoSyncWorker {
 
   async shutdown(): Promise<void> {
     this.stop();
+    this.shutdowns++;
     await this.disconnect();
   }
 
@@ -291,6 +292,11 @@ export class MongoSyncWorker {
   private async ensureConnected(): Promise<void> {
     if (this.client && this.db && this.counters && this.events && this.origins) return;
 
+    // Loaded here, not with the module: everything that loads the core library would wait for the driver too.
+    const shutdowns = this.shutdowns;
+    const { MongoClient } = await import('mongodb');
+    // That shutdown had no client to close yet, so connecting now would leave one open.
+    if (this.shutdowns !== shutdowns) throw new Error('Mongo sync was shut down before it connected');
     try {
       // The driver's own 30s server selection limit applies (or the URI's): a loaded machine or a VPN that is just
       // coming back can take longer than a few seconds to connect.

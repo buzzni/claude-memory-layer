@@ -108,6 +108,24 @@ describe('hook entry bundles', () => {
   });
 });
 
+describe('library and CLI bundles', () => {
+  // A host loads the core bundle to check that SQLite opens before it turns recall on for a conversation, and gives
+  // that check one second. The MongoDB driver was about half of the load time, and only `mongo-sync` uses it.
+  it.each(['src/core/index.ts', 'src/index.ts', 'src/apps/cli/index.ts'])('%s leaves the MongoDB driver to the sync that connects', async (entry) => {
+    const { metafile } = await esbuild.build({
+      ...commonOptions,
+      entryPoints: [path.join(repoRoot, entry)],
+      outdir: path.join(root, 'library'),
+      sourcemap: false,
+      metafile: true,
+      write: false,
+      logLevel: 'silent'
+    });
+    const imports = Object.values(metafile.outputs).flatMap((output) => output.imports).filter((ref) => ref.path === 'mongodb');
+    expect([...new Set(imports.map((ref) => ref.kind))]).toEqual(['dynamic-import']);
+  });
+});
+
 describe('processes the hook tests wait for', () => {
   const node = '/opt/node/bin/node';
   const dirs = ['/var/t/root/pkg', '/private/var/t/root/pkg'];
