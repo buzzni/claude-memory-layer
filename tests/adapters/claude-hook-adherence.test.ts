@@ -313,12 +313,34 @@ describe('formatMemoryContext', () => {
     expect(context).not.toMatch(/[가-힣]/);
   });
 
+  it('numbers the memories and asks for the number, so a citation can be told from one of the client\'s own notes', () => {
+    const context = formatMemoryContext([
+      { type: 'agent_response', content: 'first answer', id: 'aaaaaaaa-1111', origin: 'assistant' },
+      { type: 'agent_response', content: 'second answer', id: 'aaaaaaaa-2222', origin: 'assistant' }
+    ], 'question');
+
+    expect(context).toContain('- [1] [agent_response] first answer [event:aaaaaaaa-1111]');
+    expect(context).toContain('- [2] [agent_response] second answer [event:aaaaaaaa-2222]');
+    expect(context).toMatch(/📎 Recalled: \[2\] /);
+    expect(context).toMatch(/not your own notes/i);
+    expect(scrapeMemoryIds(context)).toEqual(['aaaaaaaa-1111', 'aaaaaaaa-2222']);
+  });
+
+  it('leaves out the citation line of a recalled answer, which names the sources of another question', () => {
+    const context = formatMemoryContext([
+      { type: 'agent_response', content: 'The port is 5433.\n\n📎 Recalled: [2] staging access steps', id: 'aaaaaaaa-1111', origin: 'assistant' }
+    ], 'staging access steps');
+
+    expect(context).toContain('- [1] [agent_response] The port is 5433. [event:aaaaaaaa-1111]');
+    expect(context).not.toContain('staging access steps');
+  });
+
   it('keeps the lines and relative indentation of a direct lesson, indented under its item', () => {
     const content = 'Release lesson\n```python\nif ready:\n    publish()\nelse:\n    abort()\n```';
     const context = formatMemoryContext([{ type: 'lesson', id: 'lesson-code', content, origin: 'derived' }], 'release');
 
     expect(context).toContain(
-      '- [lesson] Release lesson\n  ```python\n  if ready:\n      publish()\n  else:\n      abort()\n  ``` [lesson:lesson-code]'
+      '- [1] [lesson] Release lesson\n  ```python\n  if ready:\n      publish()\n  else:\n      abort()\n  ``` [lesson:lesson-code]'
     );
   });
 

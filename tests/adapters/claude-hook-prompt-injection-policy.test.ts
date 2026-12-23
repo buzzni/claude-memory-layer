@@ -45,6 +45,16 @@ describe('Claude hook prompt injection policy', () => {
     expect(summarizeHookInjectionConfidence([])).toBe('none');
   });
 
+  it('gives the slot of an answer that states nothing to the next one that does', () => {
+    const query = 'Studio 오류 카드에서 예약 확인';
+    const candidates: HookMemoryCandidate[] = [
+      { id: 'card', type: 'agent_response', content: 'Studio 오류 문구와 예약은 아래 카드에서 확인해 주세요.', score: 0.95, source: 'semantic' },
+      { id: 'answer', type: 'agent_response', content: 'Studio 오류는 예약 카드의 만료 시간이 원인이었습니다.', score: 0.80, source: 'semantic' }
+    ];
+
+    expect(filterHookInjectableMemories(candidates, getHookInjectionPolicy({}), query).map(({ id }) => id)).toEqual(['answer']);
+  });
+
   it('splits the hook selection into an eligible order and a budget without changing it', () => {
     const query = 'sqlite fts query latency tail';
     const policy = getHookInjectionPolicy({});

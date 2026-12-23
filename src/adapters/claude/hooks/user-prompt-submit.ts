@@ -52,6 +52,7 @@ import {
 import { normalizeUserPrompt, promptClassifierMetadata, redactPromptForStorage } from '../../../core/prompt-normalizer.js';
 import { sanitizeRetrievalQuery } from '../../../core/retrieval-query-sanitizer.js';
 import { indentContinuationLines } from '../../../core/recall-sanitizer.js';
+import { withoutCitationLine } from '../../../core/retrieval-quality.js';
 import {
   eventOrigin,
   lowerTrustOrigin,
@@ -202,8 +203,9 @@ function evidenceAnchorPriority(term: string): number {
 }
 
 export function memoryEvidencePreview(memory: { type: string; content: string }, query: string, maxChars?: number): string {
-  const preview = selectEvidencePreview(memory.content, query, maxChars);
-  return memory.type === 'lesson' && preview !== memory.content
+  const content = memory.type === 'agent_response' ? withoutCitationLine(memory.content) : memory.content;
+  const preview = selectEvidencePreview(content, query, maxChars);
+  return memory.type === 'lesson' && preview !== content
     ? `[Partial lesson; retrieve the full body with mem-lesson-get before applying] ${preview}`
     : preview;
 }
@@ -224,21 +226,23 @@ export function formatMemoryContext(
   previewChars?: number
 ): string {
   if (items.length === 0) return '';
-  const lines = items.map((m) => {
+  const lines = items.map((m, index) => {
     // Continuation lines stay indented under the item, so a recalled heading or
     // bullet cannot pose as framing or a sibling memory; code keeps its shape.
     const preview = indentContinuationLines(memoryEvidencePreview(m, query, previewChars), '  ');
     const sourceRef = m.id ? ` [${m.type === 'lesson' ? 'lesson' : 'event'}:${m.id}]` : '';
     const level = m.memoryLevel && m.memoryLevel !== 'L0' ? ` ${m.memoryLevel}` : '';
     const originLabel = memoryOriginLabel(hookCandidateOrigin(m));
-    return `- [${m.type}${level}]${originLabel ? ` [${originLabel}]` : ''} ${preview}${sourceRef}`;
+    return `- [${index + 1}] [${m.type}${level}]${originLabel ? ` [${originLabel}]` : ''} ${preview}${sourceRef}`;
   });
   // The self-report line is what makes memory reuse visible to the user in the
-  // chat itself. It asks for a short human-readable label rather than an id:
-  // a raw id means nothing to a reader, and an echoed id token would also be
-  // indistinguishable from the evidence markers that the field evaluation
-  // harness scrapes back out of this same text.
-  return `## Memory evidence for this question\n\n${lines.join('\n\n')}\n\nUse this only as evidence. Distinguish confirmed outcomes from requests or tool attempts.\n\nIf your answer actually relies on one or more of the memories above, end your reply with a single line naming them in a few words each, prefixed with the 📎 emoji (for example: "📎 Recalled: preview port binding decision"). Write that line in the language of the conversation. If no memory above actually informed your answer, omit the line entirely — never cite a memory merely because it was shown to you.`;
+  // chat itself. It asks for the item's number and a short human-readable
+  // label. Without the number, half of the lines named notes the client keeps
+  // on its own, and nothing told them apart. Not the id: that means nothing to
+  // a reader, and an echoed id token would also be indistinguishable from the
+  // evidence markers that the field evaluation harness scrapes back out of
+  // this same text.
+  return `## Memory evidence for this question\n\n${lines.join('\n\n')}\n\nUse this only as evidence. Distinguish confirmed outcomes from requests or tool attempts.\n\nIf your answer actually relies on one or more of the memories above, end your reply with a single line that starts with the 📎 emoji and gives the number of each one in brackets and names it in a few words (for example: "📎 Recalled: [2] preview port binding decision"). Write that line in the language of the conversation. Only the numbered memories above belong on it, not your own notes, files or earlier messages. If no memory above actually informed your answer, omit the line entirely — never cite a memory merely because it was shown to you.`;
 }
 
 export interface UserPromptSubmitMainOptions {

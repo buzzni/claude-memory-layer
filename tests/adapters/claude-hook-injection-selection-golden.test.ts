@@ -218,7 +218,7 @@ describe('UserPromptSubmit source trust through main()', () => {
 
     const result = await runHook(TOOL_QUERY) as { stdout: string };
 
-    expect(result.stdout).toContain('- [tool_observation] [low-trust: tool output] ');
+    expect(result.stdout).toMatch(/- \[\d\] \[tool_observation\] \[low-trust: tool output\] /);
     expect(lastTraceDiagnostics(result).injectedByOrigin).toEqual({ assistant: 1, tool: 1 });
   });
 

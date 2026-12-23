@@ -30,6 +30,7 @@ import {
 import { isPromptOnlySessionSummary } from './prompt-injection-policy.js';
 import { formatCompactionCheckpointContext, readCompactionCheckpoint } from './compaction-checkpoint.js';
 import { singleLineRecallText } from '../../../core/recall-sanitizer.js';
+import { isContentFreeAnswer, withoutCitationLine } from '../../../core/retrieval-quality.js';
 import { countMemoryOrigins, eventOrigin, isAutoInjectionExcludableOrigin, lessonOrigin, memoryOriginLabel } from '../../../core/memory-origin.js';
 import { excludesUntrustedFromAutoInjection } from '../../../services/operations-config-loader.js';
 import type {
@@ -136,6 +137,7 @@ export function selectSessionStartMemories(events: MemoryEvent[], limit: number)
     // already excludes it; this lane must too or it takes the summary slot away
     // from a real one.
     && !(event.eventType === 'session_summary' && isPromptOnlySessionSummary(event.content))
+    && !(event.eventType === 'agent_response' && isContentFreeAnswer(event.content))
     && event.content.trim().length > 0
   ));
 
@@ -176,7 +178,7 @@ export function selectSessionStartMemories(events: MemoryEvent[], limit: number)
  * backs off to the last sentence/clause boundary when there is one nearby.
  */
 export function sessionStartExcerpt(event: MemoryEvent): string {
-  const collapsed = event.content.trim().replace(/\s*\n+\s*/g, ' / ');
+  const collapsed = withoutCitationLine(event.content).trim().replace(/\s*\n+\s*/g, ' / ');
   const budget = SESSION_START_EXCERPT_BUDGET[event.eventType] ?? DEFAULT_EXCERPT_BUDGET;
   if (collapsed.length <= budget) return collapsed;
 

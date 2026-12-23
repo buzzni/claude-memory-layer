@@ -2,11 +2,68 @@ import { describe, expect, it } from 'vitest';
 import {
   buildRetrievalQualityQuery,
   hasDiscriminativeTermOverlap,
+  isContentFreeAnswer,
   isGenericContinuationQuery,
   isLowConfidenceContextFallbackQuery,
   isLowSignalContextContent,
-  isRetrievalPrivacyDecisionQuery
+  isRetrievalPrivacyDecisionQuery,
+  withoutCitationLine
 } from '../../src/core/retrieval-quality.js';
+
+describe('withoutCitationLine', () => {
+  it('drops the closing citation line, also when a hidden comment follows it', () => {
+    expect(withoutCitationLine('The port is 5433.\n\n📎 Recalled: [2] port decision')).toBe('The port is 5433.');
+    expect(withoutCitationLine('포트는 5433입니다.\n\n📎 기억: [1] 포트\n<!--memory: none-->')).toBe('포트는 5433입니다.');
+  });
+
+  it('keeps a 📎 line inside the answer', () => {
+    const content = '1. Security questions\n📎 mail thread of 09-21\n\n2. Briefing at 11:00';
+    expect(withoutCitationLine(content)).toBe(content);
+  });
+});
+
+describe('isContentFreeAnswer', () => {
+  it.each([
+    'ready',
+    'OK',
+    'No response requested.',
+    'Still waiting on the remaining checks.',
+    'CI 완료 알림을 기다리는 중입니다.',
+    "I'll start by setting the chat title, then begin the review procedure.",
+    'Now removing the progress reaction and posting the result comment.',
+    '현재 코드 상태를 먼저 파악해 보겠습니다. 끝나면 정리해 드릴게요.',
+    '다음에 할 일은 아래 카드에서 골라 주세요.',
+    '원하는 다음 작업을 골라 주세요.',
+    'The card is shown with the next options.',
+    "I've summarized the work and the next steps in the card below.",
+    '어느 방법으로 진행할지 아래 카드에서 골라 주세요. <!--sc-memory: none-->',
+    "You've hit your weekly limit · resets 2am (Asia/Seoul)",
+    'Failed to authenticate: OAuth session expired and could not be refreshed',
+    '📎 참고한 기억: 운영 DB 읽기 전용 조회 방법'
+  ])('is true for an answer that states nothing: %s', (content) => {
+    expect(isContentFreeAnswer(content)).toBe(true);
+  });
+
+  it.each([
+    '포트는 5433입니다.',
+    'Merged PR #15 and synced local main.',
+    '`electron-probes` passed. Waiting on the other checks and the e2e lock.',
+    '검사 8건이 통과했습니다. 이제 커밋하겠습니다.',
+    '1·2단계 구현을 마쳤고, 다음 할 일은 아래 카드에서 골라 주세요.',
+    "Let me check the kiosk answers first. In the current code a server with no headers is left out of the session's config.",
+    'The login limit resets at 2am, so the nightly job must run after it.',
+    'DB는 PostgreSQL로 하겠습니다.',
+    '윈도우는 지원하지 않겠습니다.',
+    'The payment card is shown twice on mobile.',
+    'ポートは設定ファイルで変更できます。',
+    '서버가 토큰의 만료 시간을 확인합니다.',
+    "Let's go with PostgreSQL for the store.",
+    "I'll keep the old column, because the dashboard still reads it.",
+    `I'll ${'explain the design in detail and '.repeat(12)}stop.`
+  ])('is false for an answer that states something: %s', (content) => {
+    expect(isContentFreeAnswer(content)).toBe(false);
+  });
+});
 
 describe('retrieval quality guards', () => {
   it('recognizes short generic continuation prompts', () => {

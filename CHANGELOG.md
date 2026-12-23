@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.22] - 2026-12-23
+
+### Added
+
+- feat(recall): number recalled memories so answers can cite them, and leave out answers that state nothing (2.5.22) ([#345](https://github.com/buzzni/claude-memory-layer/pull/345))
+
 ## [2.5.21] - 2026-12-23
 
 ### Fixed
