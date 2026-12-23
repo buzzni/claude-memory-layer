@@ -196,6 +196,52 @@ export function isLowSignalContextContent(content: string): boolean {
   return false;
 }
 
+/** A longer answer is taken to state something: these are one or two sentences. */
+const CONTENT_FREE_ANSWER_MAX_CHARS = 300;
+
+/** What the client prints in place of an answer. */
+const SERVICE_NOTICE = /^(?:you've hit your\b.{0,40}\blimit\b|failed to authenticate: oauth\b|not logged in\b|your account is on hold\b|no response requested\b)/i;
+
+/** Statements about what comes next, not about what is so. Matched without the final punctuation. */
+const ANNOUNCEMENTS = [
+  /^(?:now\s+|next,?\s+|first,?\s+|then\s+)?(?:i'll|i\s+will|i'm\s+going\s+to|let\s+me|let's)\b/i,
+  /^now\s+(?:cleanup\b|[a-z]+ing\s+the\b)/i,
+  /^(?:still\s+)?waiting\b/i,
+  /(?:(?<!모르)겠습니다|게요|기다립니다|기다리는 중(?:입니다|이에요)|기다리고 있(?:습니다|어요))$/u,
+  /(?:골라|선택해|카드에서\s.*(?:정해|확인해))\s*(?:주세요|주시면)/u,
+  /\bin the card (?:below|above)\b|\bcard is shown (?:under this reply|with the next)\b/i
+];
+
+/** A choice is worth recalling even when it is phrased as the next step. */
+const DECISION = /\b(?:use|keep|go with|stick with|because)\b|로\s*(?:하|가|쓰|정하|진행하)겠|로\s*(?:할|갈|쓸|정할|진행할)게|않(?:겠|을게)/iu;
+
+/**
+ * Drops the last line when it names the memories an answer used. It belongs to
+ * that answer: read again as evidence, it points at the sources of another
+ * question. A 📎 line inside the answer is its own content, such as a link.
+ */
+export function withoutCitationLine(content: string): string {
+  return content.replace(/(?:^|\n)[ \t]*📎[^\n]*(?:\s*<!--[^\n]*-->)*\s*$/u, '').trimEnd();
+}
+
+/**
+ * An answer that states nothing: a status word, an announcement of the next
+ * step, a pointer to a card, or a service notice. One statement of fact, or a
+ * number, keeps it.
+ */
+export function isContentFreeAnswer(content: string): boolean {
+  if (content.length > CONTENT_FREE_ANSWER_MAX_CHARS) return false;
+  const text = withoutCitationLine(content.replace(/<!--[\s\S]*?-->/g, '').replace(/’/g, "'")).trim();
+  if (SERVICE_NOTICE.test(text)) return true;
+  const rest = text
+    .split(/\n+|(?<=[.!?])\s+|(?<=고),\s+/u)
+    .map((statement) => statement.replace(/[\s.!?:…]+$/u, ''))
+    .filter((statement) => DECISION.test(statement) || !ANNOUNCEMENTS.some((pattern) => pattern.test(statement)))
+    .join(' ');
+  if (/\d/.test(rest)) return false;
+  return (rest.match(/\p{L}/gu) ?? []).length <= 6;
+}
+
 export function isGenericContinuationQuery(query: string): boolean {
   const trimmed = query.trim();
   if (!trimmed) return false;

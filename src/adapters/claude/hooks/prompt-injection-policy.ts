@@ -1,4 +1,5 @@
 import { lessonOrigin, type MemoryOrigin } from '../../../core/memory-origin.js';
+import { isContentFreeAnswer } from '../../../core/retrieval-quality.js';
 
 export type HookMemorySource = 'semantic' | 'keyword' | 'graduated' | 'episode' | 'lesson' | 'unknown';
 
@@ -214,6 +215,7 @@ function rankHookCandidates(
     .filter(({ candidate }) =>
       candidate.type !== 'session_summary' || !isPromptOnlySessionSummary(candidate.content)
     )
+    .filter(({ candidate }) => candidate.type !== 'agent_response' || !isContentFreeAnswer(candidate.content))
     .map(({ candidate, index }) => ({
       candidate,
       index,

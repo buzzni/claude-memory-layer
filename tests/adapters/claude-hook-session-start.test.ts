@@ -126,6 +126,19 @@ describe('selectSessionStartMemories', () => {
     expect(selected).toEqual([]);
   });
 
+  it('drops answers that state nothing, such as a bare status reply or a pointer to a card', () => {
+    const selected = selectSessionStartMemories(
+      [
+        event('agent_response', 'ready', '2026-08-06T10:00:00.000Z'),
+        event('agent_response', '다음에 할 일은 아래 카드에서 골라 주세요.', '2026-08-05T10:00:00.000Z'),
+        event('agent_response', 'Root cause: the outbox lock was never released.', '2026-08-01T10:00:00.000Z')
+      ],
+      3
+    );
+
+    expect(selected.map((e) => e.content)).toEqual(['Root cause: the outbox lock was never released.']);
+  });
+
   it('drops the rule-based table-of-contents session summary', () => {
     const selected = selectSessionStartMemories(
       [
@@ -247,9 +260,9 @@ describe('selectSessionStartMemories', () => {
   it('honours the limit', () => {
     const selected = selectSessionStartMemories(
       [
-        event('agent_response', 'a', '2026-08-06T10:00:00.000Z'),
-        event('agent_response', 'b', '2026-08-05T10:00:00.000Z'),
-        event('agent_response', 'c', '2026-08-04T10:00:00.000Z')
+        event('agent_response', 'finding number 1', '2026-08-06T10:00:00.000Z'),
+        event('agent_response', 'finding number 2', '2026-08-05T10:00:00.000Z'),
+        event('agent_response', 'finding number 3', '2026-08-04T10:00:00.000Z')
       ],
       2
     );
