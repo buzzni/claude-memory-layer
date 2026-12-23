@@ -88,6 +88,9 @@ const ERRNO_CODES = new Set([
  * redacted URI printed next to it.
  */
 export function describeMongoConnectionError(error: unknown, uri: string): string {
+  if ((error as { code?: unknown } | null)?.code === 'ERR_MODULE_NOT_FOUND') {
+    return 'the mongodb package is missing; reinstall claude-memory-layer';
+  }
   const name = error instanceof Error ? error.name : 'Error';
   if (!splitMongoUri(uri) || PARSE_ERROR_NAMES.has(name)) return `${name}: ${PARSE_HINT}`;
   const facts = connectionErrorFacts(error);

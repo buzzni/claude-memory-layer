@@ -53,6 +53,13 @@ describe('redactMongoUri', () => {
 });
 
 describe('describeMongoConnectionError', () => {
+  it('names an incomplete install, so nobody looks for the fault in the URI or the network', () => {
+    const missing = Object.assign(new Error("Cannot find package 'mongodb'"), { code: 'ERR_MODULE_NOT_FOUND' });
+    expect(describeMongoConnectionError(missing, 'mongodb://localhost/')).toBe(
+      'the mongodb package is missing; reinstall claude-memory-layer'
+    );
+  });
+
   it('drops the driver text of a parse failure, which quotes the connection string', () => {
     const uri = 'mongodb://u:pa55word@/?tlsCertificateKeyFilePassword=s3cr3t';
     const reason = describeMongoConnectionError(
