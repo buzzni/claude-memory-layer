@@ -144,6 +144,7 @@ export function clearTurnState(sessionId: string): void {
 // ---------------------------------------------------------------------------
 
 const LAST_RESPONSE_SNIPPET_CHARS = 500;
+const LAST_RESPONSE_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 interface LastResponseState {
   sessionId: string;
@@ -153,6 +154,17 @@ interface LastResponseState {
 
 function getLastResponsePath(sessionId: string): string {
   return path.join(TURN_STATE_DIR, `.last-response-${sessionId}.json`);
+}
+
+/** An answer from before this belongs to a session the user left. */
+export function oldestUsableAnswerTime(): Date {
+  return new Date(Date.now() - LAST_RESPONSE_MAX_AGE_MS);
+}
+
+/** The part of an answer the next prompt may be read with; null once it is too old. */
+export function lastAssistantSnippet(text: string, answeredAt: Date): string | null {
+  if (answeredAt < oldestUsableAnswerTime()) return null;
+  return text.slice(0, LAST_RESPONSE_SNIPPET_CHARS) || null;
 }
 
 export function writeLastAssistantSnippet(sessionId: string, text: string): void {
@@ -177,9 +189,7 @@ export function readLastAssistantSnippet(sessionId: string): string | null {
     if (!fs.existsSync(filePath)) return null;
     const state: LastResponseState = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
     if (state.sessionId !== sessionId) return null;
-    // Ignore if older than 2 hours (stale session)
-    if (Date.now() - new Date(state.createdAt).getTime() > 2 * 60 * 60 * 1000) return null;
-    return state.snippet || null;
+    return lastAssistantSnippet(state.snippet, new Date(state.createdAt));
   } catch {
     return null;
   }

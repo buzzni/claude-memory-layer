@@ -57,7 +57,7 @@ describe('client prompt repair', () => {
       db.exec("UPDATE embedding_outbox SET status='pending' WHERE id='job'");
       expect(await repairClientPrompts(file, true)).toMatchObject({ updated: 1, skipped: 2 });
       expect(JSON.parse(db.prepare("SELECT metadata FROM events WHERE id='a'").pluck().get() as string)).toEqual({
-        source: 'codex', promptClassifier: { version: 4, kind: 'user', removed: ['lesson_proposal_wrapper', 'client_turn_prompt'] }
+        source: 'codex', promptClassifier: { version: 5, kind: 'user', removed: ['lesson_proposal_wrapper', 'client_turn_prompt'] }
       });
       expect(db.prepare("SELECT content FROM events WHERE id='b'").pluck().get()).toContain(prefix.replace('PocketBase', 'other'));
     } finally { db.close(); }

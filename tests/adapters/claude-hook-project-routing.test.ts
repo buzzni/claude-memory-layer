@@ -79,6 +79,8 @@ beforeEach(() => {
   vi.stubEnv('CLAUDE_MEMORY_EVAL_DISABLE_SESSION_CONTEXT', '');
   vi.stubEnv('CLAUDE_MEMORY_SEARCH', 'true');
   vi.stubEnv('CLAUDE_MEMORY_DEBUG', '1');
+  // A host-owned hook counts its time limits from the start of its process; this one is the test worker's.
+  vi.spyOn(process, 'uptime').mockReturnValue(0.1);
   diagnostics = [];
   vi.spyOn(console, 'error').mockImplementation((...args) => { diagnostics.push(args.map(String).join(' ')); });
   fixture.services.clear();
@@ -114,7 +116,7 @@ const hooks = [
 async function invoke(module: string, input: unknown): Promise<{ hookSpecificOutput: { hookEventName: string; additionalContext?: string } }> {
   fixture.input = typeof input === 'string' ? input : JSON.stringify(input);
   const { main } = await import(module);
-  return JSON.parse(await main({ persistPrompt: false, contextPresentation: 'reference' }));
+  return JSON.parse(await main({ persistPrompt: false }));
 }
 
 function input(cwd: unknown = '/repo/a') {
@@ -183,7 +185,7 @@ describe('cwd-authoritative automatic recall', () => {
     vi.stubEnv('CLAUDE_MEMORY_RECALL_OWNER', 'host-worker');
     fixture.input = JSON.stringify(input());
     const { main } = await import('../../src/adapters/claude/hooks/session-start.js');
-    const output = JSON.parse(await main({ contextPresentation: 'reference', deliveryClient: 'codex-host', maintenance: false }));
+    const output = JSON.parse(await main({ deliveryClient: 'codex-host', maintenance: false }));
     const service = fixture.services.get('/repo/a')!;
 
     expect(output.hookSpecificOutput.additionalContext).toContain('Project a');
@@ -202,7 +204,7 @@ describe('cwd-authoritative automatic recall', () => {
     fixture.deliveryService.mockReturnValue(fresh);
     fixture.input = JSON.stringify(input());
     const { main } = await import('../../src/adapters/claude/hooks/session-start.js');
-    await main({ contextPresentation: 'reference', deliveryClient: 'codex-host', maintenance: false });
+    await main({ deliveryClient: 'codex-host', maintenance: false });
     const closed = fixture.services.get('/repo/a')!;
     expect(closed.close).toHaveBeenCalledTimes(1);
     expect(fixture.deliveryService).not.toHaveBeenCalled();
@@ -234,7 +236,7 @@ describe('cwd-authoritative automatic recall', () => {
     vi.stubEnv('CLAUDE_MEMORY_RETRIEVAL_MODE', 'hybrid');
     fixture.input = JSON.stringify(input());
     const { main } = await import('../../src/adapters/claude/hooks/user-prompt-submit.js');
-    const output = JSON.parse(await main({ contextPresentation: 'reference', deliveryClient: 'codex-host', persistPrompt: false, maintenance: false, allowDaemonStart: false }));
+    const output = JSON.parse(await main({ deliveryClient: 'codex-host', persistPrompt: false, maintenance: false, allowDaemonStart: false }));
     const service = fixture.services.get('/repo/a')!;
 
     expect(output.hookSpecificOutput.additionalContext).toContain('Project a');

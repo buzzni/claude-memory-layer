@@ -1035,8 +1035,10 @@ claude-memory-layer codex hooks status --project /path/to/project
 claude-memory-layer codex hooks uninstall
 ```
 
-- `SessionStart`: 해당 프로젝트의 core memory와 최근 작업 메모리 인덱스를 Codex에 주입합니다. 일반 메모리는 제목·짧은 요약·`mem:` source ref·세션/턴 위치만 제공하며, 새 세션뿐 아니라 resume/clear/compact에도 적용됩니다.
-- `UserPromptSubmit`: 질문마다 관련 메모리 인덱스를 검색합니다. Codex는 필요할 때만 `mem-source-ref`/`mem-details`로 원문을 확장하고, 실제로 사용한 경우에만 답변 끝에 `📎 Recalled memories: <title> ([mem:ID])`를 표시합니다.
+- `SessionStart`: 해당 프로젝트의 core memory와 최근 작업 메모리 발췌를 Codex에 주입합니다. Claude Code가 받는 내용과 같으며, 새 세션뿐 아니라 resume/clear/compact에도 적용됩니다.
+- `UserPromptSubmit`: 질문마다 프로젝트 메모리를 검색해, 맞는 메모리의 본문을 하나당 최대 1,000자까지 주입합니다. Claude Code는 300자를 받고 나머지는 메모리 도구로 열 수 있지만, Codex에는 MCP 서버를 등록한 경우에만 그 도구가 있기 때문입니다. "다음 단계 진행해줘"처럼 무엇에 대한 말인지 드러나지 않는 질문은, 직전 턴이 적재돼 있으면 직전 답변의 앞부분과 함께 검색합니다. 실제로 사용한 경우에만 답변 끝에 `📎 Recalled: …`를 표시합니다.
+- 두 블록은 `<recalled-project-memory>`로 감쌉니다. Codex는 이 블록을 사용자 요청과 따로 남기지만, Codex를 대신 실행하는 앱은 요청과 한 메시지로 보낼 수 있으므로, importer가 이 태그를 보고 요청을 저장할 때 제외합니다.
+- 2.5.19 이전에 설치한 `UserPromptSubmit` 훅은 컨텍스트 한도가 1,800토큰이라, 긴 메모리가 여러 개면 Codex가 앞뒤만 보여주고 전문은 파일로 저장합니다. `codex hooks install`을 다시 실행하고 바뀐 정의를 신뢰하면 한도가 5,000토큰으로 올라갑니다.
 - `SessionEnd`: 완료된 현재 transcript 하나만 별도 worker에 전달해 프로젝트 저장소로 적재합니다. Codex 종료, 대화 archive/delete, 또는 열려 있지 않은 대화의 30분 유휴 종료 시 실행됩니다.
 - 자동 import는 콘텐츠 해시로 중복을 건너뛰며, embedding 계산은 hook 제한 시간 밖의 기존 vector worker가 처리합니다.
 - `codex hooks status --project <path>`는 해당 프로젝트의 마지막 자동 import 성공/실패 시각과 집계 결과를 보여줍니다. transcript 본문은 상태 파일에 기록하지 않습니다.

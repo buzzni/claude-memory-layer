@@ -73,7 +73,9 @@ describe('keywordSearch tool_observation noise', () => {
   it('applies the same default exclusion on the LIKE fallback when FTS is unavailable', async () => {
     // Force the FTS path to fail so keywordSearch falls back to LIKE.
     const db = store.getDatabase();
-    db.exec('DROP TRIGGER IF EXISTS events_fts_insert; DROP TRIGGER IF EXISTS events_fts_delete; DROP TRIGGER IF EXISTS events_fts_update; DROP TABLE IF EXISTS events_fts;');
+    for (const table of ['events_fts', 'events_conversation_fts']) {
+      db.exec(`DROP TRIGGER ${table}_insert; DROP TRIGGER ${table}_delete; DROP TRIGGER ${table}_update; DROP TABLE ${table};`);
+    }
 
     const results = await store.keywordSearch('browser cookie import', 5);
     expect(results.length).toBeGreaterThan(0);

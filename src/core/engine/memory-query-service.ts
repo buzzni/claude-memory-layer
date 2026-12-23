@@ -49,8 +49,8 @@ export interface MemoryStats {
 }
 
 interface QueryStore {
-  keywordSearch(query: string, topK: number, options?: { includeToolObservations?: boolean }): Promise<RankedKeywordResult[]>;
-  searchGraduatedEvidence?(query: string, limit: number): Promise<GraduatedEvidenceResult[]>;
+  keywordSearch(query: string, topK: number, options?: { includeToolObservations?: boolean; excludeSessionId?: string }): Promise<RankedKeywordResult[]>;
+  searchGraduatedEvidence?(query: string, limit: number, options?: { excludeSessionId?: string }): Promise<GraduatedEvidenceResult[]>;
   getEvent(id: string): Promise<MemoryEvent | null>;
   getSessionEvents(sessionId: string): Promise<MemoryEvent[]>;
   getRecentEvents(limit: number, options?: RecentEventsReadOptions): Promise<MemoryEvent[]>;
@@ -253,12 +253,13 @@ export class MemoryQueryService {
 
   async keywordSearch(
     query: string,
-    options?: { topK?: number; minScore?: number; includeToolObservations?: boolean }
+    options?: { topK?: number; minScore?: number; includeToolObservations?: boolean; excludeSessionId?: string }
   ): Promise<Array<{ event: MemoryEvent; score: number }>> {
     await this.initialize();
 
     const results = await this.queryStore.keywordSearch(query, options?.topK ?? 10, {
-      includeToolObservations: options?.includeToolObservations
+      includeToolObservations: options?.includeToolObservations,
+      excludeSessionId: options?.excludeSessionId
     });
     if (results.length === 0) return [];
 
@@ -270,10 +271,14 @@ export class MemoryQueryService {
       .filter((r) => !options?.minScore || r.score >= options.minScore);
   }
 
-  async searchGraduatedEvidence(query: string, limit: number = 10): Promise<GraduatedEvidenceResult[]> {
+  async searchGraduatedEvidence(
+    query: string,
+    limit: number = 10,
+    options?: { excludeSessionId?: string }
+  ): Promise<GraduatedEvidenceResult[]> {
     await this.initialize();
     if (!this.queryStore.searchGraduatedEvidence) return [];
-    return this.queryStore.searchGraduatedEvidence(query, limit);
+    return this.queryStore.searchGraduatedEvidence(query, limit, options);
   }
 
   async getEvent(id: string): Promise<MemoryEvent | null> {

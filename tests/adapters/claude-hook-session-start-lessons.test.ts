@@ -103,7 +103,7 @@ afterEach(async () => {
 async function sessionStartContext(deliveryClient?: string): Promise<string> {
   fixture.input = JSON.stringify({ cwd: '/repo/a', session_id: 'session-lessons', hook_event_name: 'SessionStart', source: 'startup' });
   const { main } = await import('../../src/adapters/claude/hooks/session-start.js');
-  const output = JSON.parse(await main({ persistPrompt: false, contextPresentation: 'reference', ...(deliveryClient ? { deliveryClient } : {}) }));
+  const output = JSON.parse(await main(deliveryClient ? { deliveryClient } : {}));
   return output.hookSpecificOutput.additionalContext ?? '';
 }
 

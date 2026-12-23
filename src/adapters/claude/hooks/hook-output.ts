@@ -1,4 +1,4 @@
-import { sanitizeRecallText } from '../../../core/recall-sanitizer.js';
+import { RECALLED_MEMORY_TAG, sanitizeRecallText } from '../../../core/recall-sanitizer.js';
 
 export type ClaudeContextHookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse';
 
@@ -26,6 +26,23 @@ export function formatClaudeContextHookOutput(
     }
   };
   return JSON.stringify(output);
+}
+
+/**
+ * Enclose the injected context of a finished envelope in a tag.
+ *
+ * A host that runs Codex may send injected context and the user's request as
+ * one message, which is what the transcript then holds. The tag is how the
+ * importer (normalizeUserPrompt) tells the two apart; recalled text cannot
+ * close it, because sanitizeRecallText has already defused the tag name inside
+ * the envelope.
+ */
+export function tagRecalledMemory(output: string): string {
+  const envelope = JSON.parse(output) as ClaudeContextHookOutput;
+  const context = envelope.hookSpecificOutput.additionalContext?.trim();
+  if (!context) return output;
+  envelope.hookSpecificOutput.additionalContext = `<${RECALLED_MEMORY_TAG}>\n${context}\n</${RECALLED_MEMORY_TAG}>`;
+  return JSON.stringify(envelope);
 }
 
 export function isHookEvaluationMode(env: NodeJS.ProcessEnv = process.env): boolean {

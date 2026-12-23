@@ -25,6 +25,8 @@ export const RETRIEVAL_OUTCOME_REASONS = [
   'scope_filtered',
   'no_keyword_candidates',
   'no_vector_candidates',
+  // The full-text searches were not started, because the prompt had waited long enough.
+  'search_timeout',
   'stale_vector_schema',
   'below_score_threshold',
   'quality_filtered',

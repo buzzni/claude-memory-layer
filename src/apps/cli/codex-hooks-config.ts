@@ -73,7 +73,8 @@ export function getCodexMemoryHooks(pluginPath: string): Record<CodexMemoryHookN
             command: buildCodexHookCommand(pluginPath, CODEX_HOOK_FILES.UserPromptSubmit),
             commandWindows: buildCodexHookWindowsCommand(pluginPath, CODEX_HOOK_FILES.UserPromptSubmit),
             statusMessage: 'Searching memory index',
-            additionalContextLimit: 1800,
+            // About five memories of 1,000 characters. Codex cuts the middle out of anything longer.
+            additionalContextLimit: 5000,
             timeout: 10
           }
         ]

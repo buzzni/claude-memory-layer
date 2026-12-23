@@ -3545,8 +3545,8 @@ codexHooksCmd
       saveCodexHooksConfig(mergeCodexMemoryHooks(config, pluginPath), configPath);
 
       console.log('\n✅ Codex automatic memory hooks installed!\n');
-      console.log('  SessionStart: Load a compact project memory index');
-      console.log('  UserPromptSubmit: Find question-specific memory refs and report sources actually used');
+      console.log('  SessionStart: Load core memory and recent project memories');
+      console.log('  UserPromptSubmit: Find memories that match the question and report the ones actually used');
       console.log('  SessionEnd: Import the completed Codex transcript');
       console.log(`  Config: ${configPath}`);
       console.log(`  Plugin path: ${pluginPath}`);

@@ -83,16 +83,13 @@ function stable(value: unknown): unknown {
   }));
 }
 
-async function runHook(
-  prompt: string,
-  options: { contextPresentation?: 'evidence' | 'reference' } = {}
-): Promise<unknown> {
+async function runHook(prompt: string): Promise<unknown> {
   const stdin = JSON.stringify({ session_id: 'session-golden', prompt, cwd: '/repo/app' });
   vi.spyOn(process.stdin, 'setEncoding').mockReturnValue(process.stdin);
   const { main } = await import('../../src/adapters/claude/hooks/user-prompt-submit.js');
   const runtime = await import('../../src/adapters/claude/hooks/hook-runtime.js');
   vi.spyOn(runtime, 'readStdin').mockResolvedValue(stdin);
-  const stdout = await main({ persistPrompt: false, maintenance: false, ...options });
+  const stdout = await main({ persistPrompt: false, maintenance: false });
   return stable({
     stdout,
     semanticRequests: daemon.retrieveSemanticMemories.mock.calls,
@@ -240,7 +237,7 @@ describe('UserPromptSubmit source trust through main()', () => {
     expect(diagnostics.filteredCounts).toMatchObject({ source_trust: 1 });
   });
 
-  it('labels a reference card from the stored row when the semantic hit carried no origin', async () => {
+  it('labels a memory from the stored row when the semantic hit carried no origin', async () => {
     vi.stubEnv('CLAUDE_MEMORY_RETRIEVAL_MODE', 'semantic');
     const content = 'Codex: publish-npm.yml release workflow runs on tag push with provenance enabled.';
     daemon.retrieveSemanticMemories.mockResolvedValue([
@@ -248,9 +245,9 @@ describe('UserPromptSubmit source trust through main()', () => {
     ]);
     event('ev-codex', 'agent_response', content, { metadata: { mongoSync: { originHostname: 'machine-b' } } });
 
-    const result = await runHook('publish-npm.yml release workflow tag push provenance', { contextPresentation: 'reference' }) as { stdout: string };
+    const result = await runHook('publish-npm.yml release workflow tag push provenance') as { stdout: string };
 
-    expect(result.stdout).toContain('(agent_response; low-trust: imported)');
+    expect(result.stdout).toContain('[agent_response] [low-trust: imported]');
   });
 });
 

@@ -317,7 +317,7 @@ describe('runForgetTarget', () => {
     try {
       return {
         events: ids(`SELECT id FROM events`),
-        fts: ids(`SELECT event_id AS id FROM events_fts`),
+        fts: ids(`SELECT event_id AS id FROM events_fts UNION SELECT event_id FROM events_conversation_fts`),
         dedup: ids(`SELECT event_id AS id FROM event_dedup`),
         levels: ids(`SELECT event_id AS id FROM memory_levels`),
         embeddingOutbox: ids(`SELECT event_id AS id FROM embedding_outbox`),

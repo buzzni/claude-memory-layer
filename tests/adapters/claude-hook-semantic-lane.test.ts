@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+import type { UserPromptSubmitMainOptions } from '../../src/adapters/claude/hooks/user-prompt-submit.js';
+import { asStored } from '../helpers/stored-origin.js';
 
 /**
  * What the UserPromptSubmit hook asks of the semantic daemon, and what it
@@ -37,14 +39,14 @@ vi.mock('../../src/adapters/claude/hooks/semantic-daemon-client.js', () => ({
 
 const roots: string[] = [];
 
-async function runPromptHook(): Promise<void> {
+async function runPromptHook(options: UserPromptSubmitMainOptions = {}): Promise<string> {
   const stdin = JSON.stringify({
     session_id: 'session-lane', prompt: 'Please explain the deployment approval workflow in detail.', cwd: '/repo/app'
   });
   const { main } = await import('../../src/adapters/claude/hooks/user-prompt-submit.js');
   const hookRuntime = await import('../../src/adapters/claude/hooks/hook-runtime.js');
   vi.spyOn(hookRuntime, 'readStdin').mockResolvedValue(stdin);
-  await main({ persistPrompt: false });
+  return main({ persistPrompt: false, ...options });
 }
 
 const diagnostics = () => service.recordQueryTrace.mock.calls[0][0].outcomeDiagnostics;
@@ -96,5 +98,66 @@ describe('UserPromptSubmit semantic lane', () => {
 
     expect(diagnostics().laneFailures).toEqual({ vector: failure });
     expect(diagnostics().laneCandidateCounts.vector).toBe(0);
+  });
+});
+
+/**
+ * A prompt waits for its hook, and a host that ends the hook after 3 s drops
+ * whatever it had found. A running search cannot be interrupted, so the limit
+ * is on starting one.
+ */
+describe('UserPromptSubmit search time limit', () => {
+  const host = { deliveryClient: 'codex-host', maintenance: false, allowDaemonStart: false } as const;
+
+  /** Run the hook with a semantic lane that finds one memory and returns `elapsedMs` after the start. */
+  async function runWithSlowDaemon(elapsedMs: number, options: UserPromptSubmitMainOptions): Promise<string> {
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.spyOn(process, 'uptime').mockImplementation(() => now / 1000);
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const answer = { id: 'ev-1', eventType: 'agent_response', content: 'The deployment approval workflow in detail. It needs two reviewers.', sessionId: 'past', timestamp: new Date() };
+    service.getEvent.mockResolvedValueOnce(asStored(answer));
+    daemon.retrieve.mockImplementation(async () => {
+      now = elapsedMs;
+      return [{ id: answer.id, type: answer.eventType, content: answer.content, score: 0.9, sessionId: answer.sessionId }];
+    });
+    return runPromptHook(options);
+  }
+
+  it.each([['Claude', 4_999, {}], ['the Codex host', 1_999, host]])('runs every search for %s while there is time', async (_client, elapsedMs, options) => {
+    await runWithSlowDaemon(elapsedMs, options);
+
+    expect(service.searchGraduatedEvidence).toHaveBeenCalledTimes(1);
+    expect(service.keywordSearch).toHaveBeenCalledTimes(1);
+    expect(diagnostics().laneFailures).toBeUndefined();
+  });
+
+  it.each([['Claude', 5_000, {}], ['the Codex host', 2_000, host]])('answers %s with what it has once the time is up', async (_client, elapsedMs, options) => {
+    const output = await runWithSlowDaemon(elapsedMs, options);
+
+    expect(output).toContain('needs two reviewers');
+    expect(service.searchGraduatedEvidence).not.toHaveBeenCalled();
+    expect(service.keywordSearch).not.toHaveBeenCalled();
+    expect(diagnostics().laneFailures).toEqual({ summary: 'timeout', keyword: 'timeout' });
+  });
+
+  it('records a semantic search the Codex host left no time for', async () => {
+    vi.spyOn(process, 'uptime').mockReturnValue(1.75);
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    await runPromptHook(host);
+
+    expect(daemon.retrieve).not.toHaveBeenCalled();
+    expect(service.keywordSearch).toHaveBeenCalledTimes(1);
+    expect(diagnostics().laneFailures).toEqual({ vector: 'timeout' });
+  });
+
+  it('still runs the other searches after a semantic wait that was configured longer', async () => {
+    vi.stubEnv('CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS', '8000');
+
+    await runWithSlowDaemon(8_000, {});
+
+    expect(service.searchGraduatedEvidence).toHaveBeenCalledTimes(1);
+    expect(service.keywordSearch).toHaveBeenCalledTimes(1);
   });
 });

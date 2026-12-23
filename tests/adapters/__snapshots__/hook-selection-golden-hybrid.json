@@ -19,14 +19,18 @@
       "How does the release workflow publish-npm.yml run on tag push?",
       {
         "topK": 50,
-        "includeToolObservations": true
+        "includeToolObservations": false,
+        "excludeSessionId": "session-golden"
       }
     ]
   ],
   "graduatedRequests": [
     [
       "How does the release workflow publish-npm.yml run on tag push?",
-      60
+      60,
+      {
+        "excludeSessionId": "session-golden"
+      }
     ]
   ],
   "lessonRequests": [

@@ -19,11 +19,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { getLightweightMemoryServiceForProject } from '../../../services/memory-service.js';
-import { writeTurnState, readLastAssistantSnippet, writePendingPrompt, clearPendingPrompt } from '../../../core/turn-state.js';
+import { writeTurnState, lastAssistantSnippet, oldestUsableAnswerTime, readLastAssistantSnippet, writePendingPrompt, clearPendingPrompt } from '../../../core/turn-state.js';
 import { recoverPendingPrompt } from './pending-prompt-recovery.js';
 import { retrieveSemanticMemories, scheduleSemanticGraduation, type SemanticMemory } from './semantic-daemon-client.js';
 import { readStdin, readNumberEnv } from './hook-runtime.js';
-import { hostSemanticBudget, reportHostCheckpoint, reportRecallDiagnostic } from './recall-diagnostics.js';
+import { HOST_SEARCH_START_LIMIT_MS, hostSemanticBudget, reportHostCheckpoint, reportRecallDiagnostic } from './recall-diagnostics.js';
 import {
   formatClaudeContextHookOutput,
   isHookEvaluationMode,
@@ -37,13 +37,9 @@ import type {
   RetrievalOutcomeDiagnostics,
   RetrievalOutcomeReason
 } from '../../../core/retrieval-telemetry.js';
-import {
-  formatMemoryReferenceContext,
-  memoryReferenceSummary,
-  type MemoryReferenceItem
-} from '../../../core/memory-reference-context.js';
 import { resolveCanonicalMemoryActorId } from '../../../core/operations/canonical-memory-injection-service.js';
 import {
+  asksForToolOutput,
   filterHookInjectableMemories,
   getHookInjectionPolicy,
   scoreGraduatedEvidence,
@@ -92,6 +88,8 @@ const FALLBACK_MIN_SCORE = readNumberEnv('CLAUDE_MEMORY_FALLBACK_MIN_SCORE', 0.3
 const ENABLE_SEARCH = process.env.CLAUDE_MEMORY_SEARCH !== 'false';
 const RETRIEVAL_MODE = (process.env.CLAUDE_MEMORY_RETRIEVAL_MODE || 'hybrid') as 'keyword' | 'semantic' | 'hybrid';
 const SEMANTIC_TIMEOUT_MS = readNumberEnv('CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS', 2000, { integer: true, min: 0 });
+/** The prompt waits for its searches, so none starts later than this; the semantic lane's own wait comes on top. */
+const SEARCH_START_LIMIT_MS = SEMANTIC_TIMEOUT_MS + 3_000;
 const ADHERENCE_INTERVAL_TURNS = readNumberEnv('CLAUDE_MEMORY_ADHERENCE_INTERVAL_TURNS', 3, { integer: true, min: 1 });
 
 const ADHERENCE_STATE_DIR = path.join(os.homedir(), '.claude-code', 'memory');
@@ -191,7 +189,7 @@ export function selectEvidencePreview(content: string, query: string, maxChars: 
     .map((term) => lowered.indexOf(term.toLowerCase()))
     .find((index) => index >= 0);
   if (anchor === undefined) return content.slice(0, maxChars) + '...';
-  const start = Math.max(0, anchor - 80);
+  const start = Math.max(0, Math.min(anchor - 80, content.length - maxChars));
   const end = Math.min(content.length, start + maxChars);
   return `${start > 0 ? '...' : ''}${content.slice(start, end)}${end < content.length ? '...' : ''}`;
 }
@@ -203,8 +201,8 @@ function evidenceAnchorPriority(term: string): number {
   return Math.min(1, term.length / 20);
 }
 
-export function memoryEvidencePreview(memory: { type: string; content: string }, query: string): string {
-  const preview = selectEvidencePreview(memory.content, query);
+export function memoryEvidencePreview(memory: { type: string; content: string }, query: string, maxChars?: number): string {
+  const preview = selectEvidencePreview(memory.content, query, maxChars);
   return memory.type === 'lesson' && preview !== memory.content
     ? `[Partial lesson; retrieve the full body with mem-lesson-get before applying] ${preview}`
     : preview;
@@ -222,13 +220,14 @@ export function hookCandidateOrigin(candidate: { origin?: MemoryOrigin }): Memor
 
 export function formatMemoryContext(
   items: Array<{ type: string; content: string; id?: string; memoryLevel?: string; origin?: MemoryOrigin }>,
-  query: string
+  query: string,
+  previewChars?: number
 ): string {
   if (items.length === 0) return '';
   const lines = items.map((m) => {
     // Continuation lines stay indented under the item, so a recalled heading or
     // bullet cannot pose as framing or a sibling memory; code keeps its shape.
-    const preview = indentContinuationLines(memoryEvidencePreview(m, query), '  ');
+    const preview = indentContinuationLines(memoryEvidencePreview(m, query, previewChars), '  ');
     const sourceRef = m.id ? ` [${m.type === 'lesson' ? 'lesson' : 'event'}:${m.id}]` : '';
     const level = m.memoryLevel && m.memoryLevel !== 'L0' ? ` ${m.memoryLevel}` : '';
     const originLabel = memoryOriginLabel(hookCandidateOrigin(m));
@@ -243,7 +242,8 @@ export function formatMemoryContext(
 }
 
 export interface UserPromptSubmitMainOptions {
-  contextPresentation?: 'evidence' | 'reference';
+  /** Characters of each memory to inject. A client without memory tools cannot open the rest, so it needs more. */
+  previewChars?: number;
   /** Codex imports complete turns at SessionEnd, so prompt-time retrieval must not pre-store half a turn. */
   persistPrompt?: boolean;
   /** Foreground host workers cannot leave detached maintenance writers behind. */
@@ -496,7 +496,8 @@ function compactRetrievalContext(text: string | null | undefined): string {
 }
 
 function shouldEnrichRetrievalQuery(input: RetrievalQueryInput): boolean {
-  if (input.currentTurn <= 1) return false;
+  // The turn count misses turns whose hook was killed; an answer in this session proves there was one.
+  if (input.currentTurn <= 1 && !input.lastAssistantSnippet) return false;
   if (!input.adherenceDecision.run) return false;
   if (input.adherenceDecision.reason === 'topic-shift' || input.adherenceDecision.reason === 'first-turn') {
     return false;
@@ -532,6 +533,30 @@ export function buildRetrievalQuery(input: RetrievalQueryInput): string {
   return parts.join('\n\n');
 }
 
+/**
+ * The previous answer of a client that imports complete turns: it has no Stop
+ * hook to leave the snippet file. A host imports each turn when it completes,
+ * but without one that happens at the end of the session, so an answer from
+ * before the previous prompt is not the answer to it.
+ */
+async function readImportedAnswerSnippet(
+  memoryService: Pick<ReturnType<typeof getLightweightMemoryServiceForProject>, 'getRecentEvents'>,
+  state: AdherenceState
+): Promise<string | null> {
+  const previousPromptAt = state.turnCount > 0 ? new Date(state.updatedAt) : new Date(0);
+  const oldest = oldestUsableAnswerTime();
+  const [answer] = await memoryService.getRecentEvents(1, {
+    sessionId: state.sessionId,
+    eventTypes: ['agent_response'],
+    since: previousPromptAt > oldest ? previousPromptAt : oldest
+  });
+  if (!answer) return null;
+  // The row's own timestamp is when the turn was imported.
+  const importedFrom = answer.metadata?.originalTimestamp;
+  const answeredAt = typeof importedFrom === 'string' ? new Date(importedFrom) : answer.timestamp;
+  return answeredAt < previousPromptAt ? null : lastAssistantSnippet(answer.content, answeredAt);
+}
+
 function logAdherenceDecision(turn: number, run: boolean, reason: string): void {
   if (!process.env.CLAUDE_MEMORY_DEBUG) return;
   const mode = run ? 'enforced' : 'skipped';
@@ -556,9 +581,12 @@ export function hookMemoryRefKind(candidate: { source?: string; type?: string })
   return candidate.source === 'lesson' || candidate.type === 'lesson' ? 'lesson' : 'event';
 }
 
+/** Lanes that did not answer, by their name in the diagnostics (`summary` is the graduated lane). */
+export type HookLaneFailures = Partial<Record<'vector' | 'keyword' | 'summary', RetrievalLaneFailure>>;
+
 export interface HookRetrievalLaneCounts {
   semantic: number;
-  semanticFailure?: RetrievalLaneFailure;
+  laneFailures?: HookLaneFailures;
   keyword: number;
   graduated: number;
   lesson: number;
@@ -587,6 +615,7 @@ export function classifyHookOutcomeReason(counts: HookRetrievalLaneCounts): Retr
   const candidates = counts.semantic + counts.keyword + counts.graduated + counts.lesson;
   if (counts.projectHasEvents === false) return 'no_project_events';
   if (candidates === 0) {
+    if (counts.laneFailures?.keyword || counts.laneFailures?.summary) return 'search_timeout';
     if (counts.thresholdFiltered > 0) return 'below_score_threshold';
     return 'no_keyword_candidates';
   }
@@ -602,7 +631,7 @@ export function buildHookOutcomeDiagnostics(counts: HookRetrievalLaneCounts): Re
       keyword: counts.keyword,
       summary: counts.graduated
     },
-    ...(counts.semanticFailure ? { laneFailures: { vector: counts.semanticFailure } } : {}),
+    ...(counts.laneFailures && Object.keys(counts.laneFailures).length > 0 ? { laneFailures: counts.laneFailures } : {}),
     filteredCounts: {
       threshold: counts.thresholdFiltered,
       quality: counts.qualityFiltered,
@@ -630,6 +659,8 @@ export interface HookSelectionDeps {
     /** The prompt's own session, when its events are not injected back into it. */
     excludeSessionId?: string;
   }) => Promise<SemanticMemory[]>;
+  /** Whether it is too late to start another search. The replay has no limit. */
+  outOfTime?: () => boolean;
 }
 
 export interface HookSelectionInput {
@@ -649,8 +680,8 @@ export interface HookSelection {
   injectionPool: HookMemoryCandidate[];
   injectableMemories: HookMemoryCandidate[];
   semanticCandidateCount: number;
-  /** Set when the semantic lane did not answer; its count is then 0 for that reason. */
-  semanticLaneFailure?: RetrievalLaneFailure;
+  /** Lanes that did not answer or were not started in time; their count is 0 for that reason. */
+  laneFailures: HookLaneFailures;
   keywordCandidateCount: number;
   graduatedCandidateCount: number;
   lessonCandidateCount: number;
@@ -675,16 +706,23 @@ export async function selectHookInjection(
   // Lane counters feed the honest outcome reason for an empty selection
   // instead of the old runtime_error default (specs R2).
   let semanticCandidateCount = 0;
-  let semanticLaneFailure: RetrievalLaneFailure | undefined;
+  const laneFailures: HookLaneFailures = {};
+  const inTimeFor = (lane: keyof HookLaneFailures): boolean => {
+    if (!deps.outOfTime?.()) return true;
+    laneFailures[lane] = 'timeout';
+    return false;
+  };
   let keywordCandidateCount = 0;
   let graduatedCandidateCount = 0;
   let lessonCandidateCount = 0;
   let thresholdFilteredCount = 0;
 
+  // Left out by the searches themselves: scores are relative to the best match,
+  // and nothing matches a follow-up better than the session it continues.
+  const excludeSessionId = sessionExcludedFromInjection(input.sessionId);
   const canUseSemantic = RETRIEVAL_MODE === 'semantic' || RETRIEVAL_MODE === 'hybrid';
   if (canUseSemantic) {
     try {
-      const excludeSessionId = sessionExcludedFromInjection(input.sessionId);
       const semanticMemories = await deps.retrieveSemantic({
         prompt: retrievalQuery,
         topK: MAX_MEMORIES,
@@ -697,17 +735,18 @@ export async function selectHookInjection(
       semanticCandidateCount = mergedMemories.length;
     } catch (error) {
       // Semantic retrieval is best-effort; fallback below handles the rest
-      semanticLaneFailure = classifySemanticLaneFailure(error);
+      laneFailures.vector = classifySemanticLaneFailure(error);
     }
   }
 
   // Promotion is useful only if it changes recall. Add a bounded L1+
   // answer lane, but score by lexical/entity coverage before applying the
   // small level/access prior. Prompts and tool output never enter this lane.
-  const graduated = (await deps.memoryService.searchGraduatedEvidence(
+  const graduated = (inTimeFor('summary') ? await deps.memoryService.searchGraduatedEvidence(
     retrievalQuery,
-    Math.max(50, MAX_CANDIDATES * 4)
-  )).filter((result) => !isCurrentSessionEvent(result.event.sessionId, input.sessionId));
+    Math.max(50, MAX_CANDIDATES * 4),
+    { excludeSessionId }
+  ) : []).filter((result) => !isCurrentSessionEvent(result.event.sessionId, input.sessionId));
   const graduatedRanks = graduated.map((result) => result.rank);
   const bestGraduatedRank = graduatedRanks.length > 0 ? Math.min(...graduatedRanks) : 0;
   const worstGraduatedRank = graduatedRanks.length > 0 ? Math.max(...graduatedRanks) : 0;
@@ -784,16 +823,12 @@ export async function selectHookInjection(
     RETRIEVAL_MODE === 'hybrid' ||
     mergedMemories.length === 0;
 
-  if (shouldUseKeywordFallback) {
+  if (shouldUseKeywordFallback && inTimeFor('keyword')) {
     let usedFallbackFloor = false;
     const allKeywordResults = (await deps.memoryService.keywordSearch(retrievalQuery, {
       topK: MAX_EPISODE_SEED_CANDIDATES,
-      // Episode seeding intentionally accepts tool_observation matches:
-      // a tool call from the same turn is often the strongest anchor for
-      // finding that turn's answer (selectHookEpisodeSeeds handles the
-      // type-aware ranking). This opt-in preserves that behavior now that
-      // keywordSearch excludes tool_observation by default.
-      includeToolObservations: true
+      includeToolObservations: asksForToolOutput(prompt),
+      excludeSessionId
     })).filter((result) => !isCurrentSessionEvent(result.event.sessionId, input.sessionId));
     keywordCandidateCount = allKeywordResults.length;
     let results = allKeywordResults.filter((result) => result.score >= minScore);
@@ -891,7 +926,7 @@ export async function selectHookInjection(
     injectionPool: trustedPool,
     injectableMemories,
     semanticCandidateCount,
-    ...(semanticLaneFailure ? { semanticLaneFailure } : {}),
+    laneFailures,
     keywordCandidateCount,
     graduatedCandidateCount,
     lessonCandidateCount,
@@ -901,6 +936,7 @@ export async function selectHookInjection(
 }
 
 export async function main(options: UserPromptSubmitMainOptions = {}): Promise<string> {
+  const startedAt = performance.now();
   const hostTimings: HostTimings | undefined = options.deliveryClient === 'codex-host' ? {} : undefined;
   let stage: 'input' | 'service' | 'retrieval' = 'input';
   try {
@@ -987,7 +1023,9 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
     if (ENABLE_SEARCH && shouldRunMemorySearch(prompt, adherenceDecision)) { try {
       // On turn 2+, enrich ambiguous follow-up retrieval with the previous user prompt
       // and assistant response so short prompts ("그거 고쳐줘") resolve correctly.
-      const lastSnippet = currentTurn > 1 ? readLastAssistantSnippet(input.session_id) : null;
+      const lastSnippet = options.persistPrompt === false
+        ? await readImportedAnswerSnippet(memoryService, adherenceState)
+        : readLastAssistantSnippet(input.session_id);
       const retrievalQuery = buildRetrievalQuery({
         prompt: prompt,
         currentTurn,
@@ -1002,7 +1040,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
         mergedMemories,
         injectableMemories,
         semanticCandidateCount,
-        semanticLaneFailure,
+        laneFailures,
         keywordCandidateCount,
         graduatedCandidateCount,
         lessonCandidateCount,
@@ -1015,7 +1053,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
             const timeout = hostTimings ? hostSemanticBudget(SEMANTIC_TIMEOUT_MS, process.uptime() * 1000) : SEMANTIC_TIMEOUT_MS;
             if (hostTimings && timeout === 0) {
               reportHostCheckpoint(hostTimings, 'budget_exhausted');
-              return [];
+              throw Object.assign(new Error('no time left for semantic search'), { code: 'ETIMEDOUT' });
             }
             if (hostTimings) reportHostCheckpoint(hostTimings, 'semantic');
             try {
@@ -1030,7 +1068,11 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
               if (hostTimings) reportHostCheckpoint(hostTimings, classifySemanticLaneFailure(error) === 'timeout' ? 'semantic_timeout' : 'semantic_error');
               throw error;
             }
-          }
+          },
+          // The host's clock starts with the process.
+          outOfTime: () => hostTimings
+            ? process.uptime() * 1000 >= HOST_SEARCH_START_LIMIT_MS
+            : performance.now() - startedAt >= SEARCH_START_LIMIT_MS
         },
         {
           prompt,
@@ -1052,30 +1094,8 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
       const retrievalRequestId = `${deliveryClient}:${input.session_id}:${turnId}`;
 
       if (injectableMemories.length > 0) {
-        let referenceItems: MemoryReferenceItem[] = injectableMemories;
-        if (options.contextPresentation === 'reference') {
-          referenceItems = await Promise.all(injectableMemories.map(async (memory) => {
-            if (!memory.id) return memory;
-            if (memory.source === 'lesson') {
-              return { ...memory, sourceKind: 'lesson' as const };
-            }
-            try {
-              const event = await memoryService.getEvent(memory.id);
-              return event
-                ? {
-                    ...memory,
-                    timestamp: event.timestamp,
-                    sessionId: event.sessionId,
-                    metadata: event.metadata,
-                    origin: hookCandidateOrigin(memory),
-                    sourceKind: 'event' as const
-                  }
-                : { ...memory, origin: hookCandidateOrigin(memory), sourceKind: 'event' as const };
-            } catch {
-              return { ...memory, origin: hookCandidateOrigin(memory), sourceKind: 'event' as const };
-            }
-          }));
-        }
+        // Before the records below, which can fail on a store another process has locked.
+        context = formatMemoryContext(injectableMemories, retrievalQuery, options.previewChars);
 
         // Increment access count only for high-confidence memories injected into
         // the prompt, and only for the ones that are actually events: a lesson
@@ -1084,7 +1104,9 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
           .filter((m): m is HookMemoryCandidate & { id: string } => Boolean(m.id))
           .map((m) => ({ kind: hookMemoryRefKind(m), id: m.id }));
         if (!isHookEvaluationMode() && injectedRefs.length > 0) {
-          await memoryService.incrementMemoryAccess(injectedRefs);
+          try {
+            await memoryService.incrementMemoryAccess(injectedRefs);
+          } catch { /* non-critical */ }
         }
 
         // Record each injected retrieval for helpfulness tracking.
@@ -1104,24 +1126,15 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
                 // this to emitted only after stdout actually accepts the write.
                 deliveryStatus: 'formatted',
                 deliveryEvidence: 'context_formatted',
-                presentationMode: options.contextPresentation ?? 'evidence',
+                presentationMode: 'evidence',
                 triggerType: 'user_prompt',
                 deliveryClient,
                 requestId: retrievalRequestId,
-                injectedContent: options.contextPresentation === 'reference'
-                  ? memoryReferenceSummary(m.content, retrievalQuery)
-                  : memoryEvidencePreview(m, retrievalQuery)
+                injectedContent: memoryEvidencePreview(m, retrievalQuery, options.previewChars)
               }
             );
           } catch { /* non-critical */ }
         }
-
-        context = options.contextPresentation === 'reference'
-          ? formatMemoryReferenceContext(referenceItems, {
-              heading: 'Memory index for this question',
-              query: retrievalQuery
-            })
-          : formatMemoryContext(injectableMemories, retrievalQuery);
       }
 
       // Record query-level trace for dashboard stats (retrieval_traces table)
@@ -1144,9 +1157,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
             score: m.score ?? null,
             selected,
             contentHash: selected
-              ? memoryContentHash(options.contextPresentation === 'reference'
-                ? memoryReferenceSummary(m.content, retrievalQuery)
-                : selectEvidencePreview(m.content, retrievalQuery))
+              ? memoryContentHash(selectEvidencePreview(m.content, retrievalQuery, options.previewChars))
               : null
           };
         });
@@ -1163,7 +1174,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
         }
         const outcomeDiagnostics = buildHookOutcomeDiagnostics({
           semantic: semanticCandidateCount,
-          semanticFailure: semanticLaneFailure,
+          laneFailures,
           keyword: keywordCandidateCount,
           graduated: graduatedCandidateCount,
           lesson: lessonCandidateCount,
@@ -1191,7 +1202,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
             selectedEventIds: selectedIds,
             items: traceItems,
             confidence: summarizeHookInjectionConfidence(injectableMemories),
-            presentationMode: options.contextPresentation ?? 'evidence',
+            presentationMode: 'evidence',
             triggerType: 'user_prompt',
             deliveryClient,
             requestId: retrievalRequestId,

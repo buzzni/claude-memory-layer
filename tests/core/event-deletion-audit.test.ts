@@ -45,13 +45,13 @@ function deletionAuditRows(store: SQLiteEventStore): AuditRow[] {
 function ftsTriggers(store: SQLiteEventStore): string[] {
   return sqliteAll<{ name: string }>(
     store.getDatabase(),
-    `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'events_fts_%' ORDER BY name`
+    `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'events_%fts_%' ORDER BY name`
   ).map((row) => row.name);
 }
 
 function relatedRowCounts(store: SQLiteEventStore, eventId: string): Record<string, number> {
   const counts: Record<string, number> = {};
-  for (const table of ['events', 'events_fts', 'event_dedup', 'memory_levels', 'embedding_outbox', 'event_citations']) {
+  for (const table of ['events', 'events_fts', 'events_conversation_fts', 'event_dedup', 'memory_levels', 'embedding_outbox', 'event_citations']) {
     const column = table === 'events' ? 'id' : 'event_id';
     counts[table] = sqliteAll<{ n: number }>(store.getDatabase(), `SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`, [eventId])[0].n;
   }
@@ -174,7 +174,7 @@ describe('event deletes write a governance audit row in the same transaction', (
     const before = relatedRowCounts(store, eventId!);
     expect(Object.values(before).every((count) => count > 0)).toBe(true);
     const triggersBefore = ftsTriggers(store);
-    expect(triggersBefore).toHaveLength(3);
+    expect(triggersBefore).toHaveLength(6);
 
     // The audit INSERT itself fails, inside the delete transaction.
     db.exec(`CREATE TRIGGER block_audit BEFORE INSERT ON memory_governance_audit BEGIN SELECT RAISE(ABORT, 'audit write blocked'); END`);

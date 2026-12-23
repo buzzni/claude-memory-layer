@@ -89,6 +89,11 @@ describe('honest retrieval outcome reasons (specs R2)', () => {
     expect(classifyHookOutcomeReason({ ...base, thresholdFiltered: 4 })).toBe('below_score_threshold');
     expect(classifyHookOutcomeReason({ ...base, keyword: 3, qualityFiltered: 3 })).toBe('quality_filtered');
     expect(classifyHookOutcomeReason({ ...base, keyword: 3, selected: 2 })).toBe('selected');
+    // Skipped for lack of time is not "found nothing"; a lane that did run and found nothing is.
+    expect(classifyHookOutcomeReason({ ...base, laneFailures: { summary: 'timeout', keyword: 'timeout' } })).toBe('search_timeout');
+    expect(normalizeRetrievalOutcomeReason('search_timeout')).toBe('search_timeout');
+    expect(classifyHookOutcomeReason({ ...base, laneFailures: { vector: 'timeout' } })).toBe('no_keyword_candidates');
+    expect(classifyHookOutcomeReason({ ...base, semantic: 2, laneFailures: { keyword: 'timeout' } })).toBe('below_score_threshold');
     // No fixture without a caught exception is ever recorded as runtime_error.
     const reasons = [
       classifyHookOutcomeReason({ ...base, projectHasEvents: false }),

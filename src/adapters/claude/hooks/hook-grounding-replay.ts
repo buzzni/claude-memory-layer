@@ -355,8 +355,8 @@ export function timeBoundEventStore<T extends EventReader>(store: T, asOf: Date,
         .slice(0, limit);
   }
   if (store.searchGraduatedEvidence) {
-    reader.searchGraduatedEvidence = async (query, limit = 10) =>
-      (await store.searchGraduatedEvidence!(query, limit + laterEventCount))
+    reader.searchGraduatedEvidence = async (query, limit = 10, options) =>
+      (await store.searchGraduatedEvidence!(query, limit + laterEventCount, options))
         .filter((row) => visible(row.event))
         .slice(0, limit);
   }
@@ -446,8 +446,8 @@ function selectionDeps(
       lanes.keyword = rows.map((row) => row.event.id);
       return rows;
     },
-    searchGraduatedEvidence: async (query, limit) => {
-      const rows = await queryService.searchGraduatedEvidence(query, limit);
+    searchGraduatedEvidence: async (query, limit, options) => {
+      const rows = await queryService.searchGraduatedEvidence(query, limit, options);
       lanes.graduated = rows.map((row) => row.event.id);
       return rows;
     },
