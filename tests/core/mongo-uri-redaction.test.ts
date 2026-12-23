@@ -121,8 +121,12 @@ describe('describeMongoConnectionError', () => {
       codeName: 'AuthenticationFailed'
     });
     expect(describeMongoConnectionError(auth, 'mongodb://u:p@h/')).toBe('MongoServerError (AuthenticationFailed)');
-    const timeout = namedError('MongoServerSelectionError', 'Server selection timed out after 5000 ms');
-    expect(describeMongoConnectionError(timeout, 'mongodb://h/')).toBe('MongoServerSelectionError');
+  });
+
+  it('says the server did not answer in time when a selection timeout carries no code', () => {
+    const timeout = namedError('MongoServerSelectionError', 'Server selection timed out after 30000 ms');
+    expect(describeMongoConnectionError(timeout, 'mongodb://h/'))
+      .toBe('MongoServerSelectionError: no answer from the server in time; check the network or VPN and how loaded this machine is');
   });
 
   it('reads errno codes from the error chain', () => {

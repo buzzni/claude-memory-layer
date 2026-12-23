@@ -71,6 +71,7 @@ const PARSE_ERROR_NAMES = new Set([
   'TypeError',
   'URIError'
 ]);
+const NO_ANSWER_HINT = 'no answer from the server in time; check the network or VPN and how loaded this machine is';
 const PARSE_HINT = 'connection string could not be parsed; percent-encode special characters in the password and check option names';
 
 // OS errno codes plus the resolver's (ENOTFOUND, EAI_AGAIN, ...), which are not errno values.
@@ -90,7 +91,8 @@ export function describeMongoConnectionError(error: unknown, uri: string): strin
   const name = error instanceof Error ? error.name : 'Error';
   if (!splitMongoUri(uri) || PARSE_ERROR_NAMES.has(name)) return `${name}: ${PARSE_HINT}`;
   const facts = connectionErrorFacts(error);
-  return facts.length > 0 ? `${name} (${facts.join(', ')})` : name;
+  if (facts.length > 0) return `${name} (${facts.join(', ')})`;
+  return name === 'MongoServerSelectionError' ? `${name}: ${NO_ANSWER_HINT}` : name;
 }
 
 function connectionErrorFacts(error: unknown): string[] {
