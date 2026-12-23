@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.21] - 2026-12-23
+
+### Fixed
+
+- fix(mongo-sync): wait for a slow connection and end a failed run with its reason (2.5.21) ([#344](https://github.com/buzzni/claude-memory-layer/pull/344))
+
 ## [2.5.20] - 2026-12-23
 
 ### Fixed

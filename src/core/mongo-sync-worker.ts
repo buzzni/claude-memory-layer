@@ -292,10 +292,9 @@ export class MongoSyncWorker {
     if (this.client && this.db && this.counters && this.events && this.origins) return;
 
     try {
-      this.client = new MongoClient(this.config.uri, {
-        appName: 'claude-memory-layer',
-        serverSelectionTimeoutMS: 5000
-      });
+      // The driver's own 30s server selection limit applies (or the URI's): a loaded machine or a VPN that is just
+      // coming back can take longer than a few seconds to connect.
+      this.client = new MongoClient(this.config.uri, { appName: 'claude-memory-layer' });
       await this.client.connect();
       this.db = this.client.db(this.config.dbName);
       this.counters = this.db.collection<CounterDoc>('cml_counters');

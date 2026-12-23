@@ -259,7 +259,7 @@ function parsePositiveIntegerOption(raw: string, flagName: string): number {
 }
 
 async function connectMongoForAudit(uri: string, dbName: string): Promise<MongoAuditConnection> {
-  const client = new MongoClient(uri, { appName: 'claude-memory-layer', serverSelectionTimeoutMS: 5000 });
+  const client = new MongoClient(uri, { appName: 'claude-memory-layer' });
   try {
     await client.connect();
   } catch (error) {

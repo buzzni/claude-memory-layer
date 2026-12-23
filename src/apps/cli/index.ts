@@ -3047,7 +3047,7 @@ const mongoSyncCommand = program
 
       const handle = setInterval(() => {
         runOnce().catch((err) => {
-          console.error('[mongo-sync] Sync failed:', err);
+          console.error(`[mongo-sync] Sync failed: ${err instanceof Error ? err.message : String(err)}`);
         });
       }, intervalMs);
 
@@ -3069,7 +3069,8 @@ const mongoSyncCommand = program
       await runOnce();
       await new Promise(() => {});
     } catch (error) {
-      console.error('[mongo-sync] Failed:', error);
+      // The reason only: callers that keep just the tail of the output would be left with stack frames.
+      console.error(`[mongo-sync] Failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
   });

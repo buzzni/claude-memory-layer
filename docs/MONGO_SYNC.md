@@ -31,6 +31,8 @@ claude-memory-layer mongo-sync --watch --interval 30000 --process-after-sync --p
 | `--watch` / `--interval <ms>` | off / `30000` | Run continuously at this interval |
 | `--process-after-sync` / `--process-interval <ms>` | off / `120000` | Process pending embeddings after pull activity, at most once per interval |
 
+A run waits up to 30 seconds for MongoDB to answer, then fails with the reason; the next run continues from where the last successful one stopped. To change the limit, add `serverSelectionTimeoutMS` to the connection URI.
+
 If you want pulled events to show up in semantic search and context packs right away, add `--process-after-sync`. It runs only when a pull brought in new events, is debounced by `--process-interval` so embeddings are not reprocessed on every tick, and uses the project-scoped `vector-worker.lock`, so it skips when a separate `process` worker is already running.
 
 ## Project identity across servers
