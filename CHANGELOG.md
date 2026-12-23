@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.23] - 2026-12-23
+
+### Fixed
+
+- fix(core): load the MongoDB driver only when a sync connects, so Codex conversations on a busy machine keep their memories (2.5.23) ([#346](https://github.com/buzzni/claude-memory-layer/pull/346))
+
 ## [2.5.22] - 2026-12-23
 
 ### Added
