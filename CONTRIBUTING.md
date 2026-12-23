@@ -40,18 +40,18 @@ npm run check:architecture  # import 경계 검사
 
 배포는 **태그 푸시 → GitHub Actions**로만 합니다. 로컬에서 `npm publish`를 직접 실행하지 마세요. 자세한 내용은 [CLAUDE.md](CLAUDE.md)의 "npm Publish Workflow"를 참고하세요.
 
-1. 변경 사항을 `main`에 머지합니다(CI 통과 필수).
-2. `main`에서 버전을 올리고 커밋합니다. `npm version`이 `.claude-plugin/` 매니페스트 버전도 같이 맞춥니다. 커밋 전에 [CHANGELOG](CHANGELOG.md)의 `Unreleased` 항목을 새 버전 섹션으로 옮겨 같은 커밋에 넣습니다.
+1. 변경 사항 브랜치에서 버전을 올리고 커밋해 같은 PR에 넣습니다. `npm version`이 `.claude-plugin/` 매니페스트 버전도 같이 맞춥니다. 커밋 전에 [CHANGELOG](CHANGELOG.md)의 `Unreleased` 항목을 새 버전 섹션으로 옮겨 같은 커밋에 넣습니다.
 
    ```bash
    npm version <patch|minor|major> --no-git-tag-version
    git commit -am "chore(release): v$(node -p "require('./package.json').version")"
-   git push origin main
    ```
 
-3. 태그를 푸시하면 배포가 시작됩니다.
+2. PR을 `main`에 머지합니다(CI 통과 필수).
+3. 머지된 `main`에 태그를 푸시하면 배포가 시작됩니다.
 
    ```bash
+   git switch main && git pull --ff-only
    git tag "v$(node -p "require('./package.json').version")"
    git push origin "v$(node -p "require('./package.json').version")"
    ```
