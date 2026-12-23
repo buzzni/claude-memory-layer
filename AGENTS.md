@@ -56,11 +56,16 @@ npm list claude-memory-layer
 
 ## Release / Publish Workflow
 
-1. Self-dependency 확인: `npm list claude-memory-layer` → `(empty)`
-2. 버전 업데이트: `npm version patch` 또는 `package.json` 수정
-3. 빌드: `npm run build`
-4. 배포: `npm publish --otp=<code>`
+배포는 **태그 푸시 → GitHub Actions**로 합니다. 로컬에서 `npm publish`를 직접 실행하지 마세요.
+배포를 맡으면 먼저 [CLAUDE.md의 npm Publish Workflow](CLAUDE.md#npm-publish-workflow)를 읽고 그대로 따르세요. 요약하면:
+
+1. 변경사항 브랜치에서 `npm version <patch|minor|major> --no-git-tag-version`으로 버전을 올리고 커밋해 같은 PR에 포함
+2. PR을 `main`에 머지 (CI 통과 필수, `main`에 직접 push하지 않음)
+3. 머지된 `main` 커밋에 `v<버전>` 태그를 만들어 푸시 → "Publish to npm" 워크플로가 검사와 배포를 실행
+4. 진행 확인: `gh run watch`. 실패하면 태그를 다시 만들지 말고 `workflow_dispatch`로 재실행
 5. 확인: `npm view claude-memory-layer versions`
+
+예외: 임베딩 백엔드 패키징을 바꿨을 때만 로컬 배포 `npm run release:npm -- --otp=<code>`를 씁니다.
 
 ## Dev Notes
 

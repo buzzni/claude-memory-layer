@@ -26,15 +26,15 @@ npm list claude-memory-layer
 
 기본 경로는 **태그 푸시 → GitHub Actions**다. 로컬에서 `npm publish`를 직접 실행하지 말 것 — OTP 없이 재현 가능하고, provenance가 붙고, 가드가 항상 동일하게 돌아간다.
 
-1. 변경사항을 main에 머지 (CI 통과 필수)
-2. main에서 버전 올리고 커밋:
+1. 변경사항 브랜치에서 버전을 올리고 커밋해 같은 PR에 포함 (main에 직접 push하지 않음):
    ```bash
    npm version <patch|minor|major> --no-git-tag-version
    git commit -am "chore(release): v$(node -p "require('./package.json').version")"
-   git push origin main
    ```
-3. 태그 푸시 → 배포가 자동 시작됨:
+2. PR을 main에 머지 (CI 통과 필수)
+3. 머지된 main에 태그 푸시 → 배포가 자동 시작됨:
    ```bash
+   git switch main && git pull --ff-only
    git tag "v$(node -p "require('./package.json').version")"
    git push origin "v$(node -p "require('./package.json').version")"
    ```
