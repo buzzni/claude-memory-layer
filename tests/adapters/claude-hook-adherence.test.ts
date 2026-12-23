@@ -64,6 +64,13 @@ describe('Claude user prompt adherence trigger heuristics', () => {
     expect(preview.length).toBeLessThanOrEqual(166);
   });
 
+  it('fills the whole excerpt when the strongest identifier is at the very end', () => {
+    const content = `${'결과를 확인했습니다. '.repeat(90)}오류 코드는 E1234`;
+    const preview = selectEvidencePreview(content, 'E1234 원인', 1_000);
+    expect(content.length).toBeGreaterThan(1_000);
+    expect(preview).toBe(`...${content.slice(-1_000)}`);
+  });
+
   it('runs memory checks for short continuation prompts before the interval', () => {
     expect(
       shouldRunAdherenceCheck(
@@ -333,11 +340,8 @@ describe('prompt redaction before persistence', () => {
   it('keeps Codex prompt-time retrieval read-only so SessionEnd can import complete turns', () => {
     const prompt = 'Codex 질문별 메모리 검색을 진행해줘';
 
-    expect(shouldPersistSubmittedPrompt(prompt, { contextPresentation: 'reference' }, false)).toBe(true);
-    expect(shouldPersistSubmittedPrompt(prompt, {
-      contextPresentation: 'reference',
-      persistPrompt: false
-    }, false)).toBe(false);
+    expect(shouldPersistSubmittedPrompt(prompt, {}, false)).toBe(true);
+    expect(shouldPersistSubmittedPrompt(prompt, { persistPrompt: false }, false)).toBe(false);
   });
 
   // Assistant responses and tool output were already filtered; user prompts

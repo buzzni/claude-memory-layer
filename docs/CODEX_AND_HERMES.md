@@ -21,8 +21,11 @@ claude-memory-layer codex hooks uninstall
 
 `codex hooks install` merges SessionStart, UserPromptSubmit and SessionEnd hooks into `~/.codex/hooks.json`. Codex runs them only after you restart it and trust the new definitions in `/hooks`.
 
-- **SessionStart** injects the project's core memory and an index of recent work memories into Codex. Ordinary memories are given as a title, a short summary, a `mem:` source ref and the session/turn position. It applies to resume, clear and compact as well as new sessions.
-- **UserPromptSubmit** searches a memory index for each prompt. Codex expands the original text with `mem-source-ref`/`mem-details` only when it needs to, and shows `📎 Recalled memories: <title> ([mem:ID])` at the end of an answer only when it actually used one.
+- **SessionStart** injects the project's core memory and excerpts of its most recent work memories, the same text Claude Code gets. It applies to resume, clear and compact as well as new sessions.
+- **UserPromptSubmit** searches the project's memories for each prompt and injects the text of the ones that match, up to 1,000 characters each. Claude Code gets 300 and can open the rest with the memory tools; Codex has those tools only where you [registered the MCP server](MCP.md). A follow-up that does not say what it is about ("go on with the next step") is searched together with the start of the previous answer, once that turn is imported. Codex shows `📎 Recalled: …` at the end of an answer only when it actually used one.
+- Both blocks are enclosed in `<recalled-project-memory>`. Codex keeps them apart from your request, but an app that runs these hooks for Codex may send both in one message, and the tag is how the importer leaves the memories out when it stores that request.
+
+Before 2.5.19 the UserPromptSubmit hook was installed with a context limit of 1,800 tokens, which several long memories exceed; Codex then shows only the beginning and the end and saves the full text to a file. Run `codex hooks install` again and trust the changed definition to raise the limit to 5,000.
 - **SessionEnd** hands the one finished transcript to a separate worker, which imports it into the project store. Codex fires it when a session ends, for example when Codex exits or a conversation is archived or deleted.
 - Automatic import skips duplicates by content hash; embeddings are computed by the existing vector worker, outside the hook time limit.
 - `codex hooks status --project <path>` shows the last automatic import success/failure time and aggregate counts for that project. Transcript text is not written to the status file.

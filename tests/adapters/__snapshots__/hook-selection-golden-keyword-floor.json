@@ -6,14 +6,18 @@
       "Why does the vector outbox drain stall with a held worker lock?",
       {
         "topK": 50,
-        "includeToolObservations": true
+        "includeToolObservations": false,
+        "excludeSessionId": "session-golden"
       }
     ]
   ],
   "graduatedRequests": [
     [
       "Why does the vector outbox drain stall with a held worker lock?",
-      60
+      60,
+      {
+        "excludeSessionId": "session-golden"
+      }
     ]
   ],
   "lessonRequests": [

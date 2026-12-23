@@ -141,6 +141,12 @@ describe('Perspective memory schema tables', () => {
     await store.close();
 
     expect(matches.map((item) => item.observationId)).toEqual(['11111111-1111-4111-8111-111111111111']);
+
+    // Indexing a row a second time corrupts the index, so later starts must leave it alone.
+    const restarted = new SQLiteEventStore(dbPath);
+    await restarted.initialize();
+    restarted.getDatabase().exec(`INSERT INTO perspective_observations_fts(perspective_observations_fts, rank) VALUES ('integrity-check', 1)`);
+    await restarted.close();
   });
 
   it('does not create perspective schemas while initializing a read-only legacy store', async () => {

@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.19] - 2026-12-23
+
+### Added
+
+- feat(recall): give Codex the recalled text and answer within the host's time limit (2.5.19) ([#342](https://github.com/buzzni/claude-memory-layer/pull/342))
+
 ## [2.5.12] - 2026-11-17
 
 ### Added
@@ -161,7 +167,8 @@
 - refactor(core): unify harness boilerplate detection into one anchored marker list (T9) ([#129](https://github.com/buzzni/claude-memory-layer/pull/129))
 - chore(release): guard and auto-sync plugin manifest version ([#118](https://github.com/buzzni/claude-memory-layer/pull/118))
 
-[Unreleased]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.12...HEAD
+[Unreleased]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.19...HEAD
+[2.5.19]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.18...v2.5.19
 [2.5.12]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.11...v2.5.12
 [2.5.11]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.10...v2.5.11
 [2.5.10]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.9...v2.5.10

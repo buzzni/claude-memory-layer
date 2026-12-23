@@ -43,6 +43,13 @@ export function hostSemanticBudget(configuredMs: number, elapsedMs: number): num
   return Math.max(0, Math.min(configuredMs, 1700 - Math.ceil(elapsedMs)));
 }
 
+/**
+ * No search starts this long after the process did: a running SQLite search
+ * cannot be interrupted, and at 3 s everything found so far is lost. The last
+ * search, the trace writes and stdout delivery get the second in between.
+ */
+export const HOST_SEARCH_START_LIMIT_MS = 2_000;
+
 export function reportHostCheckpoint(timings: HostTimings, stage: HostCheckpoint | 'output'): void {
   try {
     const elapsedMs = Math.round(process.uptime() * 1000);

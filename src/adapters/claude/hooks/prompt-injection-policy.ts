@@ -295,6 +295,14 @@ function toolEvidenceMatchesQueryAnchors(candidate: HookMemoryCandidate, query: 
   return anchors.some((anchor) => lowered.includes(anchor.toLowerCase()));
 }
 
+/** Characters of a prompt that may be a question about tool output; a longer one mentions such words in passing. */
+const TOOL_OUTPUT_QUESTION_MAX_CHARS = 200;
+
+/** Whether the prompt-time search should cover tool output, which is most of a busy store and slow to search. */
+export function asksForToolOutput(prompt: string): boolean {
+  return prompt.length <= TOOL_OUTPUT_QUESTION_MAX_CHARS && hasToolEvidenceIntent(prompt);
+}
+
 function hasToolEvidenceIntent(query: string): boolean {
   // "command", "log", and "output" are deliberately absent: <task-notification>
   // payloads embed <output-file>, which made nearly every notification look like

@@ -5,7 +5,7 @@
  * not rely on identifying a generic Claude hook filename.
  */
 import { runHook } from '../adapters/claude/hooks/hook-runtime.js';
-import { formatClaudeContextHookOutput } from '../adapters/claude/hooks/hook-output.js';
+import { formatClaudeContextHookOutput, tagRecalledMemory } from '../adapters/claude/hooks/hook-output.js';
 import { reportRecallDiagnostic } from '../adapters/claude/hooks/recall-diagnostics.js';
 import { nativeRecallOwnedByHost } from '../services/recall-host-contract.js';
 
@@ -20,5 +20,5 @@ void runHook({
   }
   const { main } = await import('../adapters/claude/hooks/session-start.js');
   const hostWorker = process.env.CLAUDE_MEMORY_RECALL_OWNER === 'host-worker';
-  return main({ contextPresentation: 'reference', deliveryClient: hostWorker ? 'codex-host' : 'codex-hook', ...(hostWorker ? { maintenance: false } : {}) });
+  return tagRecalledMemory(await main({ deliveryClient: hostWorker ? 'codex-host' : 'codex-hook', ...(hostWorker ? { maintenance: false } : {}) }));
 });

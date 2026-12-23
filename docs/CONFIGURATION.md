@@ -81,6 +81,7 @@ Core memory blocks, `mem-entity-supersede` and temporal graph queries are always
 | Variable | Default | Meaning |
 |---|---|---|
 | `CLAUDE_MEMORY_RETRIEVAL_MODE` | `hybrid` | `keyword`, `hybrid` or `semantic` |
+| `CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS` | `2000` | How long a prompt waits for semantic search. The other searches start up to 3 s after that |
 | `CLAUDE_MEMORY_SEMANTIC_DAEMON_IDLE_MS` | `600000` | Idle time before the semantic daemon exits |
 | `CLAUDE_MEMORY_MIN_SCORE` | `0.4` | Minimum score for injected memories |
 | `CLAUDE_MEMORY_FALLBACK_MIN_SCORE` | `0.3` | Retry threshold used when the first search returns nothing |

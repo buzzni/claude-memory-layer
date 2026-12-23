@@ -59,6 +59,9 @@ const REPEATED_PRESENTATION_SELECTOR = /(?<=[\uFE0E\uFE0F])[\uFE0E\uFE0F]/gu;
  */
 const STRAY_ZWJ = /(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
 
+/** Encloses recalled memories for clients that keep them inside the user's message (see tagRecalledMemory). */
+export const RECALLED_MEMORY_TAG = 'recalled-project-memory';
+
 /**
  * Wrapper tags hosts put around injected context or use for out-of-band
  * instructions. A recalled `</system-reminder>` could otherwise end the
@@ -71,6 +74,7 @@ const WRAPPER_TAG_NAMES: ReadonlySet<string> = new Set([
   'system',
   'role-context',
   'user-prompt-submit-hook',
+  RECALLED_MEMORY_TAG,
   'user_instructions',
   'environment_context',
   'function_calls',

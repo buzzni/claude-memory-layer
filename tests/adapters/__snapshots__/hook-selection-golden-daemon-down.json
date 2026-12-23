@@ -19,14 +19,18 @@
       "What happened to SessionStart grounding after PR #55 and PR #57?",
       {
         "topK": 50,
-        "includeToolObservations": true
+        "includeToolObservations": false,
+        "excludeSessionId": "session-golden"
       }
     ]
   ],
   "graduatedRequests": [
     [
       "What happened to SessionStart grounding after PR #55 and PR #57?",
-      60
+      60,
+      {
+        "excludeSessionId": "session-golden"
+      }
     ]
   ],
   "lessonRequests": [

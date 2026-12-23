@@ -369,7 +369,7 @@ export class MemoryService {
    */
   async keywordSearch(
     query: string,
-    options?: { topK?: number; minScore?: number; includeToolObservations?: boolean }
+    options?: { topK?: number; minScore?: number; includeToolObservations?: boolean; excludeSessionId?: string }
   ): Promise<Array<{event: MemoryEvent; score: number}>> {
     return this.queryService.keywordSearch(query, options);
   }
@@ -485,8 +485,8 @@ export class MemoryService {
   }
 
   /** Answer-capable L1+ evidence lane used by strict hook retrieval. */
-  async searchGraduatedEvidence(query: string, limit: number = 10) {
-    return this.queryService.searchGraduatedEvidence(query, limit);
+  async searchGraduatedEvidence(query: string, limit: number = 10, options?: { excludeSessionId?: string }) {
+    return this.queryService.searchGraduatedEvidence(query, limit, options);
   }
 
   /** Aggregate-only graduation liveness for health and status surfaces. */

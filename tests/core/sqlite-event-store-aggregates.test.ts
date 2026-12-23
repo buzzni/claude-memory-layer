@@ -219,4 +219,23 @@ describe('SQLiteEventStore SQL aggregates', () => {
     expect(results.some((result) => result.event.id === tool.eventId)).toBe(false);
     await store.close();
   });
+
+  it('puts the higher level, then the more used one first among equally relevant graduated events', async () => {
+    const store = new SQLiteEventStore(tempDbPath());
+    await store.initialize();
+    const add = async (sessionId: string, level: 'L1' | 'L2') => {
+      const { eventId } = await store.append({
+        eventType: 'agent_response', sessionId, timestamp: new Date(), content: 'rollback uses the previous tag'
+      });
+      await store.updateMemoryLevel(eventId!, level);
+      return eventId!;
+    };
+    await add('low', 'L1');
+    await add('high', 'L2');
+    await store.incrementAccessCount([await add('high-and-used', 'L2')]);
+
+    expect((await store.searchGraduatedEvidence('rollback tag', 10)).map((result) => result.event.sessionId))
+      .toEqual(['high-and-used', 'high', 'low']);
+    await store.close();
+  });
 });

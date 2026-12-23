@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -102,6 +102,27 @@ describe('SQLiteEventStore.getRecentEvents event type filter', () => {
       .all() as Array<{ detail: string }>;
 
     expect(plan.map((row) => row.detail).join(' ')).toContain('idx_events_type_timestamp');
+    await store.close();
+  });
+
+  it('looks for the latest answer of one session only among the rows stored since a given time', async () => {
+    // A new session has no answer yet. Without the time SQLite reads every
+    // answer in the store to find that out, before the prompt-time search starts.
+    const store = new SQLiteEventStore(tempDbPath());
+    await store.initialize();
+    await seed(store);
+    const latest = (sessionId: string, since: Date) => store.getRecentEvents(1, { sessionId, since, eventTypes: ['agent_response'] });
+
+    expect(await latest('s1', new Date(Date.UTC(2026, 7, 2)))).toHaveLength(1);
+    expect(await latest('s1', new Date(Date.UTC(2026, 7, 2, 0, 0, 1)))).toEqual([]);
+
+    const db = store.getDatabase();
+    const prepare = vi.spyOn(db, 'prepare');
+    expect(await store.getRecentEvents(2, { sessionId: 'new', since: new Date(Date.UTC(2026, 7, 2)), eventTypes: ['agent_response'], includeQuarantined: true })).toEqual([]);
+    const sql = prepare.mock.calls.at(-1)![0];
+    prepare.mockRestore();
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all('agent_response', 'new', '2026-08-02T00:00:00.000Z', 2) as Array<{ detail: string }>;
+    expect(plan.map((row) => row.detail).join(' ')).toContain('idx_events_type_timestamp (event_type=? AND timestamp>?)');
     await store.close();
   });
 

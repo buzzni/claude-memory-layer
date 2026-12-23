@@ -200,6 +200,48 @@ export { REFERENCE_ATTRIBUTION_WINDOW_MS } from './retrieval-navigation.js';
 // such migrations on the persisted PRAGMA user_version.
 const SQLITE_SCHEMA_VERSION = 1;
 
+/**
+ * Full-text index of everything except tool output. Tool output is most of a
+ * busy store (81% on the two largest measured), and FTS5 has to read every
+ * match of every search term to rank any of them, so a search that would drop
+ * the tool rows anyway is about five times cheaper here than in events_fts.
+ *
+ * A store from before this index gets it empty: the insert trigger covers new
+ * rows and extendConversationIndex the ones already there. The update trigger
+ * does nothing for a row that is not in yet.
+ */
+const CONVERSATION_FTS_DDL = `
+      CREATE VIRTUAL TABLE IF NOT EXISTS events_conversation_fts USING fts5(
+        content,
+        event_id UNINDEXED,
+        tokenize='porter unicode61'
+      );
+
+      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_insert AFTER INSERT ON events
+      WHEN NEW.event_type != 'tool_observation' BEGIN
+        INSERT INTO events_conversation_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_delete AFTER DELETE ON events
+      WHEN OLD.event_type != 'tool_observation' BEGIN
+        DELETE FROM events_conversation_fts WHERE rowid = OLD.rowid;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_update AFTER UPDATE OF content ON events
+      WHEN OLD.event_type != 'tool_observation' BEGIN
+        UPDATE events_conversation_fts SET content = NEW.content WHERE rowid = OLD.rowid;
+      END;
+`;
+const FTS_TRIGGERS = [
+  'events_fts_delete', 'events_fts_update', 'events_fts_insert',
+  'events_conversation_fts_delete', 'events_conversation_fts_update', 'events_conversation_fts_insert'
+];
+/** Older rows added to the conversation index per stored event: about 20 ms of CPU. */
+const CONVERSATION_INDEX_BATCH = 100;
+
+/** How long a write that may be skipped waits for another process's write; other writes wait 5 s. */
+const SKIPPABLE_WRITE_LOCK_WAIT_MS = 100;
+
 function emptyOutboxRecoveryResult(): OutboxRecoveryResult {
   return {
     embedding: { recoveredProcessing: 0, retriedFailed: 0 },
@@ -278,6 +320,10 @@ export interface TurnEventsReadOptions extends QuarantineReadOptions {
 export interface RecentEventsReadOptions extends QuarantineReadOptions {
   /** Restrict to these event types. An empty/omitted list means "any type". */
   eventTypes?: EventType[];
+  /** Restrict to one session. */
+  sessionId?: string;
+  /** Restrict to rows stored since then, which also bounds how many are read to find one. */
+  since?: Date;
 }
 
 export interface DeleteSessionEventsOptions {
@@ -455,6 +501,7 @@ export class SQLiteEventStore {
   private readonly readOnly: boolean;
   private readonly markdownMirror: MarkdownMirror | null;
   private readonly vectorOutbox: VectorOutbox | null;
+  private conversationIndexComplete = false;
 
   constructor(dbPath: string, options?: SQLiteEventStoreOptions) {
     this.readOnly = options?.readonly ?? false;
@@ -1199,10 +1246,6 @@ export class SQLiteEventStore {
         tokenize='porter unicode61'
       );
 
-      -- Backfill the FTS table for writable legacy stores that predate the FTS projection.
-      INSERT OR IGNORE INTO perspective_observations_fts(rowid, content, observation_id)
-      SELECT rowid, content, observation_id FROM perspective_observations;
-
       CREATE TRIGGER IF NOT EXISTS perspective_observations_fts_insert AFTER INSERT ON perspective_observations BEGIN
         INSERT INTO perspective_observations_fts(rowid, content, observation_id) VALUES (NEW.rowid, NEW.content, NEW.observation_id);
       END;
@@ -1323,7 +1366,7 @@ export class SQLiteEventStore {
         DELETE FROM events_fts WHERE rowid = OLD.rowid;
         INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
       END;
-
+      ${CONVERSATION_FTS_DDL}
       -- Reverse index for citation ids (a non-reversible hash of event id), so
       -- citation lookups are O(1) instead of scanning recent events and hashing
       -- each one. Populated lazily/self-healing by getEventByCitationId.
@@ -1334,6 +1377,18 @@ export class SQLiteEventStore {
       CREATE INDEX IF NOT EXISTS idx_event_citations_citation ON event_citations(citation_id);
     `);
 
+    // Every hook starts here, so a start with nothing to change only reads: one
+    // that writes waits for whichever process is writing before it can search.
+
+    // Backfill the FTS table for writable legacy stores that predate the FTS projection.
+    // Its own rowids are those of the content table; what it has indexed is in _docsize.
+    const notIndexed = 'FROM perspective_observations WHERE rowid NOT IN (SELECT id FROM perspective_observations_fts_docsize)';
+    if (sqliteGet(this.db, `SELECT 1 ${notIndexed} LIMIT 1`)) {
+      sqliteExec(this.db, `
+        INSERT INTO perspective_observations_fts(rowid, content, observation_id)
+        SELECT rowid, content, observation_id ${notIndexed};
+      `);
+    }
 
     // Best-effort forward migration for action edge source ownership
     this.addColumnIfMissing('memory_action_edges', 'source', `TEXT NOT NULL DEFAULT 'manual'`);
@@ -1539,7 +1594,7 @@ export class SQLiteEventStore {
     // One-time backfill of the consolidated_memory_events junction from existing
     // source_events JSON (idempotent; skipped once the junction has any rows).
     const cmeCount = sqliteGet<{ c: number }>(this.db, `SELECT COUNT(*) as c FROM consolidated_memory_events`, []);
-    if ((cmeCount?.c ?? 0) === 0) {
+    if ((cmeCount?.c ?? 0) === 0 && sqliteGet(this.db, 'SELECT 1 FROM consolidated_memories LIMIT 1')) {
       sqliteExec(this.db, `
         INSERT OR IGNORE INTO consolidated_memory_events (memory_id, event_id)
         SELECT cm.memory_id, je.value
@@ -1551,7 +1606,9 @@ export class SQLiteEventStore {
     // Stamp the schema version so future ordered migrations have an anchor to
     // gate on (PRAGMA user_version persists in the DB file). The migrations
     // above remain idempotent, so this is forward-looking rather than required.
-    sqliteExec(this.db, `PRAGMA user_version = ${SQLITE_SCHEMA_VERSION}`);
+    if (this.db.pragma('user_version', { simple: true }) !== SQLITE_SCHEMA_VERSION) {
+      sqliteExec(this.db, `PRAGMA user_version = ${SQLITE_SCHEMA_VERSION}`);
+    }
 
     this.initialized = true;
   }
@@ -1635,6 +1692,7 @@ export class SQLiteEventStore {
       });
 
       transaction();
+      this.extendConversationIndex();
 
       if (this.markdownMirror) {
         const event: MemoryEvent = {
@@ -1822,8 +1880,15 @@ export class SQLiteEventStore {
       this.db,
       `SELECT * FROM events
        WHERE ${maybeQuarantinePredicate(options)} ${typePredicate}
+       ${options?.sessionId ? 'AND session_id = ?' : ''}
+       ${options?.since ? 'AND timestamp >= ?' : ''}
        ORDER BY timestamp DESC LIMIT ?`,
-      [...eventTypes, limit]
+      [
+        ...eventTypes,
+        ...(options?.sessionId ? [options.sessionId] : []),
+        ...(options?.since ? [toSQLiteTimestamp(options.since)] : []),
+        limit
+      ]
     );
 
     return rows.map(this.rowToEvent);
@@ -3269,26 +3334,28 @@ export class SQLiteEventStore {
       .map((ref) => ref.id)));
     const currentTime = toSQLiteTimestamp(new Date());
 
-    if (eventIds.length > 0) {
-      sqliteRun(
-        this.db,
-        `UPDATE events
-         SET access_count = access_count + 1,
-             last_accessed_at = ?
-         WHERE id IN (${eventIds.map(() => '?').join(',')})`,
-        [currentTime, ...eventIds]
-      );
-    }
-    if (lessonIds.length > 0 && this.hasTableColumn('memory_lessons', 'access_count')) {
-      sqliteRun(
-        this.db,
-        `UPDATE memory_lessons
-         SET access_count = access_count + 1,
-             last_accessed_at = ?
-         WHERE lesson_id IN (${lessonIds.map(() => '?').join(',')})`,
-        [currentTime, ...lessonIds]
-      );
-    }
+    this.withoutLongLockWait(() => {
+      if (eventIds.length > 0) {
+        sqliteRun(
+          this.db,
+          `UPDATE events
+           SET access_count = access_count + 1,
+               last_accessed_at = ?
+           WHERE id IN (${eventIds.map(() => '?').join(',')})`,
+          [currentTime, ...eventIds]
+        );
+      }
+      if (lessonIds.length > 0 && this.hasTableColumn('memory_lessons', 'access_count')) {
+        sqliteRun(
+          this.db,
+          `UPDATE memory_lessons
+           SET access_count = access_count + 1,
+               last_accessed_at = ?
+           WHERE lesson_id IN (${lessonIds.map(() => '?').join(',')})`,
+          [currentTime, ...lessonIds]
+        );
+      }
+    });
   }
 
   /**
@@ -3353,7 +3420,7 @@ export class SQLiteEventStore {
     // created_at needs millisecond precision: datetime('now') is second-only,
     // so the triggering prompt (stored moments earlier with an ISO ms
     // timestamp in the same second) would count as "after" the retrieval.
-    sqliteRun(
+    this.withoutLongLockWait(() => sqliteRun(
       this.db,
       `INSERT INTO memory_helpfulness (
          id, event_id, session_id, retrieval_score, query_preview, trace_id, source,
@@ -3374,7 +3441,7 @@ export class SQLiteEventStore {
         new Date().toISOString(),
         options?.memoryProjectId?.trim() || null
       ]
-    );
+    ));
   }
 
   /**
@@ -3434,7 +3501,7 @@ export class SQLiteEventStore {
     }
     // Commit both representations together so a failed observation update
     // cannot leave navigation and usefulness reporting different delivery states.
-    return this.runInImmediateTransaction(() => {
+    return this.withoutLongLockWait(() => this.runInImmediateTransaction(() => {
       if (retrievalRollout().usefulnessV3Write) {
         const deliveredValue = delivered === null ? null : delivered ? 1 : 0;
         // An evaluation based on different delivery evidence is stale, even
@@ -3475,7 +3542,7 @@ export class SQLiteEventStore {
         );
       }
       return Number(result?.changes ?? 0);
-    });
+    }));
   }
 
   /**
@@ -4617,7 +4684,7 @@ export class SQLiteEventStore {
   async keywordSearch(
     query: string,
     limit: number = 10,
-    options?: { includeToolObservations?: boolean }
+    options?: { includeToolObservations?: boolean; excludeSessionId?: string }
   ): Promise<Array<{event: MemoryEvent; rank: number}>> {
     await this.initialize();
 
@@ -4629,6 +4696,7 @@ export class SQLiteEventStore {
     // explicit eventType filters) opt in.
     const includeToolObservations = options?.includeToolObservations === true;
     const toolObservationSql = includeToolObservations ? '' : `AND e.event_type != 'tool_observation'`;
+    const { sql: sessionSql, params: sessionParams } = otherSessionsFilter(options?.excludeSessionId);
 
     // Escape special FTS5 characters and prepare search terms
     const searchTerms = buildFtsMatchQuery(query);
@@ -4638,17 +4706,19 @@ export class SQLiteEventStore {
     }
 
     try {
+      const index = this.fullTextIndex(includeToolObservations);
       const rows = sqliteAll<Record<string, unknown>>(
         this.db,
         `SELECT e.*, fts.rank
-         FROM events_fts fts
+         FROM ${index} fts
          JOIN events e ON e.id = fts.event_id
-         WHERE events_fts MATCH ?
+         WHERE ${index} MATCH ?
            AND ${notActiveQuarantinedSql('e.metadata')}
            ${toolObservationSql}
+           ${sessionSql}
          ORDER BY fts.rank
          LIMIT ?`,
-        [searchTerms, limit]
+        [searchTerms, ...sessionParams, limit]
       );
 
       return rows.map(row => ({
@@ -4661,13 +4731,14 @@ export class SQLiteEventStore {
       const likePattern = `%${query}%`;
       const rows = sqliteAll<Record<string, unknown>>(
         this.db,
-        `SELECT *, 0 as rank FROM events
-         WHERE content LIKE ?
-           AND ${notActiveQuarantinedSql()}
-           ${includeToolObservations ? '' : `AND event_type != 'tool_observation'`}
-         ORDER BY timestamp DESC
+        `SELECT e.*, 0 as rank FROM events e
+         WHERE e.content LIKE ?
+           AND ${notActiveQuarantinedSql('e.metadata')}
+           ${toolObservationSql}
+           ${sessionSql}
+         ORDER BY e.timestamp DESC
          LIMIT ?`,
-        [likePattern, limit]
+        [likePattern, ...sessionParams, limit]
       );
 
       return rows.map(row => ({
@@ -4684,26 +4755,35 @@ export class SQLiteEventStore {
    */
   async searchGraduatedEvidence(
     query: string,
-    limit: number = 10
+    limit: number = 10,
+    options?: { excludeSessionId?: string }
   ): Promise<Array<{ event: MemoryEvent; rank: number; level: string; accessCount: number }>> {
     await this.initialize();
     const searchTerms = buildFtsMatchQuery(query);
     if (!searchTerms) return [];
+    const { sql: sessionSql, params: sessionParams } = otherSessionsFilter(options?.excludeSessionId);
 
     try {
+      const index = this.fullTextIndex(false);
+      // Best match first, level before event: fewer than 1% of the rows are
+      // L1+, and reading the event of every match takes seconds on a large
+      // store that is not in the disk cache.
       const rows = sqliteAll<Record<string, unknown>>(
         this.db,
-        `SELECT e.*, fts.rank, ml.level
-         FROM events_fts fts
-         JOIN events e ON e.id = fts.event_id
-         JOIN memory_levels ml ON ml.event_id = e.id
-         WHERE events_fts MATCH ?
-           AND ml.level != 'L0'
-           AND e.event_type IN ('user_prompt', 'agent_response', 'session_summary')
-           AND ${notActiveQuarantinedSql('e.metadata')}
-         ORDER BY fts.rank, ml.level DESC, e.access_count DESC
-         LIMIT ?`,
-        [searchTerms, limit]
+        `SELECT * FROM (
+           SELECT e.*, fts.rank, ml.level
+           FROM ${index} fts
+           CROSS JOIN memory_levels ml ON ml.event_id = fts.event_id
+           CROSS JOIN events e ON e.id = ml.event_id
+           WHERE ${index} MATCH ?
+             AND ml.level != 'L0'
+             AND e.event_type IN ('user_prompt', 'agent_response', 'session_summary')
+             AND ${notActiveQuarantinedSql('e.metadata')}
+             ${sessionSql}
+           ORDER BY fts.rank
+           LIMIT ?
+         ) ORDER BY rank, level DESC, access_count DESC`,
+        [searchTerms, ...sessionParams, limit]
       );
       return rows.map((row) => ({
         event: this.rowToEvent(row),
@@ -4716,23 +4796,64 @@ export class SQLiteEventStore {
     }
   }
 
+  /** The index to search; the conversation index only once every older row is in it. */
+  private fullTextIndex(includeToolObservations: boolean): 'events_fts' | 'events_conversation_fts' {
+    return !includeToolObservations && this.hasCompleteConversationIndex() ? 'events_conversation_fts' : 'events_fts';
+  }
+
+  /** Rows are added newest first, so the index is complete once the oldest one is in it. */
+  private hasCompleteConversationIndex(): boolean {
+    if (this.conversationIndexComplete) return true;
+    try {
+      const oldest = sqliteGet<{ rowid: number }>(this.db,
+        `SELECT rowid FROM events WHERE event_type != 'tool_observation' ORDER BY rowid LIMIT 1`);
+      const indexed = sqliteGet<{ rowid: number }>(this.db, 'SELECT rowid FROM events_conversation_fts ORDER BY rowid LIMIT 1');
+      this.conversationIndexComplete = oldest?.rowid === indexed?.rowid;
+    } catch {
+      // A read-only connection to a store no writer has upgraded yet.
+    }
+    return this.conversationIndexComplete;
+  }
+
+  /**
+   * Add the next older rows to the conversation index of a store that predates
+   * it. Spread over the events a store receives anyway, a large one is done
+   * within hours, no hook waits for it, and nobody has to run a migration.
+   */
+  private extendConversationIndex(): void {
+    if (this.hasCompleteConversationIndex()) return;
+    try {
+      this.withoutLongLockWait(() => sqliteRun(this.db, `
+        INSERT INTO events_conversation_fts(rowid, content, event_id)
+        SELECT rowid, content, id FROM events
+        WHERE event_type != 'tool_observation'
+          AND rowid < COALESCE((SELECT rowid FROM events_conversation_fts ORDER BY rowid LIMIT 1), 9223372036854775807)
+        ORDER BY rowid DESC LIMIT ?`, [CONVERSATION_INDEX_BATCH]));
+    } catch {
+      // The full index keeps answering; the next event tries again.
+    }
+  }
+
+  private dropFtsTriggers(): void {
+    for (const trigger of FTS_TRIGGERS) sqliteRun(this.db, `DROP TRIGGER IF EXISTS ${trigger}`);
+  }
+
   /**
    * Rebuild FTS index from existing events
    * Call this once after upgrading to FTS5
    */
   /**
-   * Drop and recreate the events_fts virtual table + sync triggers, repopulating
+   * Drop and recreate the full-text tables + sync triggers, repopulating
    * from the current events table. Recreating the table (instead of issuing
    * DELETEs against it) sidesteps a quirk where older migrated FTS5 tables fail
    * with `no such column: T.event_id` on synthetic deletes. Safe to call inside
    * a transaction (pure DDL + INSERT...SELECT, no transaction control).
    */
   private recreateEventsFtsTable(): void {
+    this.dropFtsTriggers();
     sqliteExec(this.db, `
-      DROP TRIGGER IF EXISTS events_fts_insert;
-      DROP TRIGGER IF EXISTS events_fts_delete;
-      DROP TRIGGER IF EXISTS events_fts_update;
       DROP TABLE IF EXISTS events_fts;
+      DROP TABLE IF EXISTS events_conversation_fts;
 
       CREATE VIRTUAL TABLE events_fts USING fts5(
         content,
@@ -4755,6 +4876,9 @@ export class SQLiteEventStore {
         DELETE FROM events_fts WHERE rowid = OLD.rowid;
         INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
       END;
+      ${CONVERSATION_FTS_DDL}
+      INSERT INTO events_conversation_fts(rowid, content, event_id)
+      SELECT rowid, content, id FROM events WHERE event_type != 'tool_observation';
     `);
   }
 
@@ -4955,7 +5079,7 @@ export class SQLiteEventStore {
       }
     };
 
-    return this.runInImmediateTransaction(() => {
+    return this.withoutLongLockWait(() => this.runInImmediateTransaction(() => {
       const result = write();
       const hasExistingTypedItems = result.replacedExisting
         && readTraceItems(this.db, result.traceId).length > 0;
@@ -4963,7 +5087,23 @@ export class SQLiteEventStore {
         this.writeTypedTraceItems(result.traceId, input, { replaceExisting: result.replacedExisting });
       }
       return result.traceId;
-    });
+    }));
+  }
+
+  /**
+   * Run a write that may be skipped: recall telemetry, for which a prompt is
+   * waiting, or the next part of the conversation index. A store another
+   * process is writing to costs it one short wait, not the 5 s that writes
+   * worth keeping get.
+   */
+  private withoutLongLockWait<T>(write: () => T): T {
+    const lockWaitMs = this.db.pragma('busy_timeout', { simple: true }) as number;
+    this.db.pragma(`busy_timeout = ${Math.min(lockWaitMs, SKIPPABLE_WRITE_LOCK_WAIT_MS)}`);
+    try {
+      return write();
+    } finally {
+      this.db.pragma(`busy_timeout = ${lockWaitMs}`);
+    }
   }
 
   /**
@@ -5805,9 +5945,7 @@ export class SQLiteEventStore {
     const hasVectorOutbox = this.hasTable('vector_outbox') && this.hasTableColumn('vector_outbox', 'item_id');
 
     const runDelete = this.db.transaction((): number => {
-      for (const triggerName of ['events_fts_delete', 'events_fts_update', 'events_fts_insert']) {
-        sqliteRun(this.db, `DROP TRIGGER IF EXISTS ${triggerName}`);
-      }
+      this.dropFtsTriggers();
 
       for (const table of relatedTables) {
         sqliteRun(this.db, `DELETE FROM ${table} WHERE event_id = ?`, [eventId]);
@@ -5914,9 +6052,7 @@ export class SQLiteEventStore {
       // Drop FTS sync triggers before the bulk delete so the synthetic FTS
       // delete (which can fail with `no such column: T.event_id` on older
       // migrated tables, and risks SQLITE_CORRUPT_VTAB) never fires mid-delete.
-      for (const triggerName of ['events_fts_delete', 'events_fts_update', 'events_fts_insert']) {
-        sqliteRun(this.db, `DROP TRIGGER IF EXISTS ${triggerName}`);
-      }
+      this.dropFtsTriggers();
 
       // Delete from related tables first.
       for (const table of relatedTables) {
@@ -6005,9 +6141,7 @@ export class SQLiteEventStore {
         .map((row) => row.id);
       if (eventIds.length === 0) return { deleted: 0, eventIds };
 
-      for (const triggerName of ['events_fts_delete', 'events_fts_update', 'events_fts_insert']) {
-        sqliteRun(this.db, `DROP TRIGGER IF EXISTS ${triggerName}`);
-      }
+      this.dropFtsTriggers();
       for (const table of relatedTables) {
         sqliteRun(this.db, `DELETE FROM ${table} WHERE event_id IN (SELECT id FROM events WHERE ${where})`, params);
       }
@@ -6067,6 +6201,11 @@ export class SQLiteEventStore {
 
     return event;
   }
+}
+
+/** Condition on events `e` that leaves one session out before a search is ranked and cut to its limit. */
+function otherSessionsFilter(excludeSessionId: string | undefined): { sql: string; params: string[] } {
+  return excludeSessionId ? { sql: 'AND e.session_id != ?', params: [excludeSessionId] } : { sql: '', params: [] };
 }
 
 function eventsBeforeFilter(before: Date, eventType?: string): { where: string; params: unknown[] } {

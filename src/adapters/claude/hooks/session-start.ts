@@ -29,11 +29,6 @@ import {
 } from './hook-output.js';
 import { isPromptOnlySessionSummary } from './prompt-injection-policy.js';
 import { formatCompactionCheckpointContext, readCompactionCheckpoint } from './compaction-checkpoint.js';
-import {
-  formatMemoryReferenceContext,
-  memoryEventReferenceItem,
-  memoryReferenceSummary
-} from '../../../core/memory-reference-context.js';
 import { singleLineRecallText } from '../../../core/recall-sanitizer.js';
 import { countMemoryOrigins, eventOrigin, isAutoInjectionExcludableOrigin, lessonOrigin, memoryOriginLabel } from '../../../core/memory-origin.js';
 import { excludesUntrustedFromAutoInjection } from '../../../services/operations-config-loader.js';
@@ -324,7 +319,6 @@ export function formatLessonIndexContext(
 }
 
 export interface SessionStartMainOptions {
-  contextPresentation?: 'evidence' | 'reference';
   /** Host recall must not launch detached maintenance during a foreground turn. */
   maintenance?: boolean;
   /**
@@ -613,27 +607,11 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
 
     if (injectedEvents.length > 0) {
       if (context) context += '\n';
-      const excerpts = new Map<string, string>();
-      if (options.contextPresentation === 'reference') {
-        context += formatMemoryReferenceContext(
-          injectedEvents.map(memoryEventReferenceItem),
-          {
-            heading: 'Previous session memory index',
-            introduction: 'These recent project memories are navigation hints, not evidence. Open a source only when it is relevant to the current task.'
-          }
-        );
-        for (const event of injectedEvents) {
-          excerpts.set(event.id, memoryReferenceSummary(event.content));
-        }
-      } else {
-        context += `## Previous Session Context\n\nYou have worked on this project before. Here are some relevant memories:\n\n`;
-        for (const event of injectedEvents) {
-          const date = event.timestamp.toISOString().split('T')[0];
-          const excerpt = sessionStartExcerpt(event);
-          excerpts.set(event.id, excerpt);
-          const originLabel = memoryOriginLabel(eventOrigin(event));
-          context += `- **${date}**${originLabel ? ` [${originLabel}]` : ''}: ${excerpt}\n`;
-        }
+      context += `## Previous Session Context\n\nYou have worked on this project before. Here are some relevant memories:\n\n`;
+      for (const event of injectedEvents) {
+        const date = event.timestamp.toISOString().split('T')[0];
+        const originLabel = memoryOriginLabel(eventOrigin(event));
+        context += `- **${date}**${originLabel ? ` [${originLabel}]` : ''}: ${sessionStartExcerpt(event)}\n`;
       }
 
       // Session-start injections used to be invisible to usefulness metrics.
@@ -641,7 +619,6 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
       // the evidence history cover this injection path too. One shared batch
       // id groups the injected memories into a single history entry.
       const batchTraceId = randomUUID();
-      const presentationMode = options.contextPresentation ?? 'evidence';
       if (!isHookEvaluationMode()) {
         try {
           await memoryService.recordQueryTrace({
@@ -658,7 +635,7 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
               selected: true
             })),
             confidence: 'session-start',
-            presentationMode,
+            presentationMode: 'evidence',
             triggerType: 'session_start',
             deliveryClient,
             requestId: `${requestPrefix}:recent`,
@@ -689,12 +666,12 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
               memoryKind: 'event',
               deliveryStatus: 'formatted',
               deliveryEvidence: 'context_formatted',
-              presentationMode,
+              presentationMode: 'evidence',
               triggerType: 'session_start',
               deliveryClient,
               // Grounding is measured against the exact text injected above,
               // not the full event.
-              injectedContent: excerpts.get(event.id) ?? sessionStartExcerpt(event)
+              injectedContent: sessionStartExcerpt(event)
             }
           );
         } catch { /* non-critical telemetry */ }

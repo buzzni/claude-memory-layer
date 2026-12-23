@@ -32,7 +32,7 @@ describe('Codex memory hook config', () => {
         command: "node '/tmp/cml dist/hooks/codex-user-prompt-submit.js'",
         commandWindows: 'node "/tmp/cml dist/hooks/codex-user-prompt-submit.js"',
         statusMessage: 'Searching memory index',
-        additionalContextLimit: 1800,
+        additionalContextLimit: 5000,
         timeout: 10
       }]
     });

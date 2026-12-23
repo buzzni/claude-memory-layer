@@ -77,6 +77,19 @@ describe('source-trust labels in the prompt-time evidence block', () => {
   });
 });
 
+describe('tool output in the prompt-time search', () => {
+  it.each([
+    ['is searched for a short question that asks for it', QUERY, true],
+    ['is not searched for other prompts', 'publish-npm.yml release workflow tag push provenance', false],
+    ['is not searched for a long prompt that only mentions it', `${QUERY}\n${'Follow the attached spec. '.repeat(10)}`, false]
+  ])('%s', async (_case, prompt, includeToolObservations) => {
+    const testDeps = deps();
+    await selectHookInjection(testDeps, { prompt, retrievalQuery: prompt });
+
+    expect(testDeps.memoryService.keywordSearch).toHaveBeenCalledWith(prompt, expect.objectContaining({ includeToolObservations }));
+  });
+});
+
 describe('source-trust filter on prompt-time injection', () => {
   it('injects tool output and labels imported rows while the flag is off', async () => {
     const selection = await selectHookInjection(deps(), { prompt: QUERY, retrievalQuery: QUERY });

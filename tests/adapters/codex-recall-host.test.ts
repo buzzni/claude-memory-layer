@@ -125,13 +125,13 @@ describe('Codex recall ownership', () => {
 
         expect(main).toHaveBeenCalledTimes(1);
         expect(main).toHaveBeenCalledWith(expect.objectContaining({
-          contextPresentation: 'reference',
           deliveryClient: owner === 'host-worker' ? 'codex-host' : 'codex-hook',
           ...(owner === 'host-worker' ? { maintenance: false } : {}),
           ...(hook.event === 'UserPromptSubmit' && owner === 'host-worker' ? { allowDaemonStart: false } : {}),
           ...(hook.event === 'UserPromptSubmit' ? { persistPrompt: false } : {})
         }));
-        expect(JSON.parse(outputs[0]).hookSpecificOutput.additionalContext).toBe('fixture evidence');
+        expect(JSON.parse(outputs[0]).hookSpecificOutput.additionalContext)
+          .toBe('<recalled-project-memory>\nfixture evidence\n</recalled-project-memory>');
       });
     }
   }
