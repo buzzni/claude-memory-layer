@@ -1,34 +1,37 @@
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, lstatSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { makeCanonicalKey, makeDedupeKey } from './canonical-key.js';
 import {
-  isCodexSessionScaffold, normalizeUserPrompt, PROMPT_SCAFFOLD_KINDS, promptClassifierMetadata, redactPromptForStorage,
+  CLIENT_PROMPT_MARKERS, isCodexSessionScaffold, normalizeUserPrompt, PROMPT_SCAFFOLD_KINDS, promptClassifierMetadata, redactPromptForStorage,
   type PromptScaffoldKind
 } from './prompt-normalizer.js';
 import { createSQLiteDatabase, type SQLiteDatabase } from './sqlite-wrapper.js';
 
-interface PromptRow { id: string; session_id: string; content: string; metadata: string | null }
+interface PromptRow {
+  id: string; session_id: string; content: string; canonical_key: string; dedupe_key: string | null; metadata: string | null
+}
+
+/**
+ * Prompts per write transaction, and the pause before the next. A session that
+ * saves to the same store gives up after 5 s, and one transaction for a large
+ * store took longer than that on a loaded machine.
+ */
+const PROMPTS_PER_WRITE = 25;
+const PAUSE_BETWEEN_WRITES_MS = 200;
+
+const emptyResult = () => ({ examined: 0, eligible: 0, skipped: 0, clientOnly: 0, updated: 0, removedCharacters: 0 });
 
 // Retain event IDs and historical dedupe aliases so citations and older importers still work.
-function scan(db: SQLiteDatabase, apply: boolean) {
-  const result = { examined: 0, eligible: 0, skipped: 0, clientOnly: 0, updated: 0, removedCharacters: 0 };
-  const page = db.prepare(`SELECT rowid AS cursor, id, session_id, content, metadata FROM events
-    WHERE event_type = 'user_prompt' AND rowid > ? AND instr(content, 'saycode:client-turn-prompt:') > 0
-    ORDER BY rowid LIMIT 100`);
-  function* candidates() {
-    let cursor = 0;
-    for (;;) {
-      const rows = page.all(cursor) as (PromptRow & { cursor: number })[];
-      if (!rows.length) return;
-      yield* rows;
-      cursor = rows[rows.length - 1].cursor;
-    }
-  }
-  for (const row of candidates()) {
+function scan(db: SQLiteDatabase, ids: readonly string[], result: ReturnType<typeof emptyResult>, originals?: SQLiteDatabase) {
+  const read = db.prepare('SELECT id, session_id, content, canonical_key, dedupe_key, metadata FROM events WHERE id = ?');
+  for (const id of ids) {
+    const row = read.get(id) as PromptRow | undefined;
+    if (!row) continue; // Deleted since it was found.
     result.examined++;
     const normalized = normalizeUserPrompt(row.content);
-    if (normalized.kind === 'scaffold_only' && normalized.removedScaffolds.includes('client_turn_prompt')) {
+    if (normalized.kind === 'scaffold_only') {
       result.clientOnly++;
       result.skipped++;
       continue;
@@ -36,18 +39,19 @@ function scan(db: SQLiteDatabase, apply: boolean) {
     const storedText = normalized.kind === 'user' ? redactPromptForStorage(normalized.requestText) : '';
     let metadata: unknown;
     try { metadata = JSON.parse(row.metadata ?? '{}'); } catch { result.skipped++; continue; }
-    if (!normalized.removedScaffolds.includes('client_turn_prompt') || !storedText.trim()
+    if (!normalized.removedScaffolds.length || !storedText.trim()
       || isCodexSessionScaffold(normalized.requestText)
-      || storedText.includes('saycode:client-turn-prompt:') || !metadata || typeof metadata !== 'object'
+      || CLIENT_PROMPT_MARKERS.some(marker => storedText.includes(marker)) || !metadata || typeof metadata !== 'object'
       || Array.isArray(metadata) || 'quarantine' in metadata
-      || db.prepare("SELECT 1 FROM embedding_outbox WHERE event_id=? AND status='processing'").get(row.id)
-      || db.prepare("SELECT 1 FROM vector_outbox WHERE item_kind='event' AND item_id=? AND status='processing'").get(row.id)) {
+      || db.prepare("SELECT 1 FROM embedding_outbox WHERE event_id=? AND status='processing'").get(row.id)) {
       result.skipped++;
       continue;
     }
     result.eligible++;
     result.removedCharacters += row.content.length - storedText.length;
-    if (!apply) continue;
+    if (!originals) continue;
+    originals.prepare('INSERT INTO events VALUES (?,?,?,?,?)')
+      .run(row.id, row.content, row.canonical_key, row.dedupe_key, row.metadata);
     // An earlier classifier may already have removed part of the prefix.
     // Retain that history without carrying arbitrary text into classifier metadata.
     const previous = 'promptClassifier' in metadata ? metadata.promptClassifier : null;
@@ -70,37 +74,47 @@ function scan(db: SQLiteDatabase, apply: boolean) {
       error_message=NULL,processed_at=NULL WHERE event_id=?`).run(storedText, row.id);
     if (!queued.changes) db.prepare(`INSERT INTO embedding_outbox(id,event_id,content,status,retry_count)
       VALUES (?,?,?,'pending',0)`).run(randomUUID(), row.id, storedText);
-    db.prepare(`UPDATE vector_outbox SET status='pending',retry_count=0,error=NULL,updated_at=?
-      WHERE item_kind='event' AND item_id=?`).run(new Date().toISOString(), row.id);
     result.updated++;
   }
-  return result;
 }
 
 export async function repairClientPrompts(file: string, apply = false) {
   if (!lstatSync(file).isFile()) throw new Error('Expected an existing project database');
   const db = createSQLiteDatabase(file, { readonly: !apply, snapshot: !apply, walMode: false });
   try {
-    const version = db.pragma('data_version', { simple: true });
-    const preview = scan(db, false);
+    const ids = db.prepare(`SELECT id FROM events WHERE event_type = 'user_prompt'
+      AND (${CLIENT_PROMPT_MARKERS.map(() => 'instr(content, ?) > 0').join(' OR ')}) ORDER BY rowid`)
+      .pluck().all(...CLIENT_PROMPT_MARKERS) as string[];
+    const preview = emptyResult();
+    scan(db, ids, preview);
     if (!apply || !preview.eligible) return { dryRun: !apply, ...preview };
-    // SQLite's online backup includes committed WAL pages. Never overwrite an older backup.
+    // Only the rows that change: SQLite starts a copy of the whole store over
+    // each time another session saves to it. Never overwrite an older backup.
     const directory = mkdtempSync(join(dirname(file), 'before-prompt-repair-'));
     const backup = join(directory, 'snapshot.sqlite');
+    const result = emptyResult();
+    let repaired = 0;
     try {
-      await db.backup(backup);
-      const copy = createSQLiteDatabase(backup, { readonly: true });
+      const originals = createSQLiteDatabase(backup, { walMode: false });
       try {
-        if (copy.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('Invalid prompt backup');
-      } finally { copy.close(); }
-      return db.transaction(() => {
-        if (version !== db.pragma('data_version', { simple: true })) throw new Error('Project changed during backup. Retry when idle.');
-        return { dryRun: false, backup, ...scan(db, true) };
-      }).immediate();
+        originals.exec('CREATE TABLE events (id TEXT PRIMARY KEY, content TEXT, canonical_key TEXT, dedupe_key TEXT, metadata TEXT)');
+        for (let next = 0; next < ids.length; next += PROMPTS_PER_WRITE) {
+          if (next) await delay(PAUSE_BETWEEN_WRITES_MS);
+          // The originals commit inside, so before the prompts that replace them.
+          db.transaction(originals.transaction(() => {
+            scan(db, ids.slice(next, next + PROMPTS_PER_WRITE), result, originals);
+          })).immediate();
+          repaired = result.updated;
+        }
+      } finally { originals.close(); }
+      return { dryRun: false, backup, ...result };
     } catch (error) {
-      // Remove only this attempt's private snapshot after a failed preflight
-      // or rollback. Keep it if SQLite could not finish the rollback.
-      if (db.open && !db.inTransaction) rmSync(directory, { recursive: true, force: true });
+      // Keep the originals of prompts already changed, or if SQLite could not finish the rollback.
+      if (repaired || db.inTransaction) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}. ${repaired} prompts were already repaired; `
+          + `their original text is in ${basename(directory)}`, { cause: error });
+      }
+      rmSync(directory, { recursive: true, force: true });
       throw error;
     }
   } finally { db.close(); }

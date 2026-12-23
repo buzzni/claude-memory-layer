@@ -170,6 +170,7 @@ snapshots mask absolute paths and credential-looking values, so a version restor
 | `import --force`, `codex import --force`, `hermes import --force` | Deletes the session's prompts and responses that earlier imports of the same transcript (Hermes: the same `state.db`) wrote, with their vectors and embedding jobs, then imports the transcript again and queues the rows it puts back for embedding. With `--limit`, a session the limit could cut short is skipped, nothing deleted, and the command exits 1. A session whose source has nothing to import again is skipped with a warning (exit 0). See the known limits below for what it keeps | **Partly**: the deleted rows come back from the transcript, with new event ids | Yes, a `session_reimport` row per session with deleted rows (actor `cli`; session id, source, rows deleted; no text) |
 | `lesson add --apply`, `action update --apply`, `facet tag --apply` | The same changes as `mem-lesson-save`, `mem-action-update` and `mem-facet-tag` above | From the audit's before snapshot | Yes |
 | `repair redact-credentials --apply` | Rewrites credential-looking text in events, helpfulness rows, retrieval traces and the Markdown mirror; deletes the affected vectors and requeues the events. What it could not finish is printed under `NOT FINISHED` and the command exits 1 ([below](#credential-redaction-runs-and-what-it-leaves-undone)) | No, by design | Yes, `credential_redact` rows that share a run id: one per committed batch of up to 100 rows (rows redacted per table and column, rows skipped, the batch's event ids) and a closing row with the run's totals and the mirror outcome; actor `cli`; no secret, text or preview |
+| `repair client-prompts --apply` | Rewrites stored prompts without Saycode's instruction blocks and recalled memories, updates the full-text index and queues the prompts for embedding again | Yes: each original row is saved first, in `before-prompt-repair-*/snapshot.sqlite` beside the database ([how to put them back](../README.md#client-prompts-and-lesson-delivery)) | No |
 | `repair legacy-project-scope --apply` | Adds repair or quarantine markers to event metadata; content is untouched | Yes | Markers in the metadata only |
 | `vector compact --apply`, `repair prune-tool-observation-vectors --apply` | Compact vector tables; delete `tool_observation` vectors | Yes | No |
 | `repair backfill-vectors --apply` | Only adds. For each event semantic search cannot reach: copies its vector from an unread `event_vectors_*` table when the current model made it and the event text is unchanged, otherwise queues the event for embedding | Yes: vectors are rebuilt from SQLite | No |
@@ -230,6 +231,9 @@ Known limits:
   under the project directory's `memory/`. Ingest no longer writes there, but none of the commands above touches what
   is already there, so text they deleted or redacted can still be in it. See
   [Old copies of event text in project directories](#old-copies-of-event-text-in-project-directories) to remove it.
+- **`before-prompt-repair-*` directories keep original prompts.** `repair client-prompts --apply` saves the prompts it
+  changes there, beside the project's `events.sqlite`. None of the other commands above touches that copy, so text they
+  deleted or redacted can still be in it. Delete the directory once you no longer need to undo the repair.
 
 ## Old copies of event text in project directories
 

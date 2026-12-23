@@ -112,7 +112,7 @@ Hooks pick it up in the next session. Recall thresholds, retrieval mode, LLM sum
 
 Run `claude-memory-layer doctor --host` to compare the CLI, PATH installation, and available app and Happy CLI versions. A daemon version is shown only when its process is an ancestor of the command. When the session reports who handles lessons, the `session-lessons` check warns if host recall is inactive. A host assignment alone does not confirm that a lesson was delivered or a turn was saved. `claude-memory-layer audit` reports lesson selections, delivery, and missing matches separately. The review queue reflects the current state even when the audit covers a past date range.
 
-New prompts automatically omit complete, leading Saycode instruction blocks. To check an existing project, run these commands from its directory. Review the first result before opting in to the changes.
+New prompts automatically omit complete Saycode instruction blocks and recalled memories. To check an existing project, run these commands from its directory. Review the first result before opting in to the changes.
 
 ```sh
 claude-memory-layer repair client-prompts
@@ -122,7 +122,16 @@ claude-memory-layer repair client-prompts --apply
 claude-memory-layer process --no-recover-stuck --no-graduation
 ```
 
-The repair keeps event IDs and skips ambiguous, quarantined, and in-progress records. The `clientOnly` count is the subset of skipped prompts that contain only host instructions. They stay unchanged. It creates a private directory beside the project database and reports its name as `backupDirectory`. The directory contains an unencrypted SQLite snapshot of the original text. Keep it private. The full-text index updates with the transaction. The last command processes all pending embeddings for this project, including earlier jobs.
+The repair keeps event IDs and skips ambiguous, quarantined, and in-progress records. The `clientOnly` count is the subset of skipped prompts that contain only host text. They stay unchanged. Other sessions can keep using the project during the repair. Before it changes a prompt, it saves the original row in a private directory beside the project database and reports the directory's name as `backupDirectory`. The `snapshot.sqlite` file in it is not encrypted and holds the original text, and no other command changes or deletes it. Keep it private, and delete the directory once you no longer need to undo the repair. The full-text index updates with each change. The last command processes all pending embeddings for this project, including earlier jobs.
+
+To put the original prompts back, run this in the project's directory under `~/.claude-code/memory/projects`. Semantic search keeps using the repaired text.
+
+```sh
+sqlite3 -cmd ".timeout 5000" events.sqlite "ATTACH '<backupDirectory>/snapshot.sqlite' AS old;
+UPDATE events SET (content, canonical_key, dedupe_key, metadata) =
+  (SELECT content, canonical_key, dedupe_key, metadata FROM old.events AS o WHERE o.id = events.id)
+WHERE id IN (SELECT id FROM old.events);"
+```
 
 ## Uninstall
 

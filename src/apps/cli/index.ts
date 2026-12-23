@@ -1781,9 +1781,9 @@ const repairCommand = program
 
 repairCommand
   .command('client-prompts')
-  .description('Preview removal of leading Saycode instructions from stored user prompts')
+  .description('Preview removal of Saycode instructions and recalled memories from stored user prompts')
   .option('-p, --project <path>', 'Project path', process.cwd())
-  .option('--apply', 'Back up the project database and update prompts and their search index')
+  .option('--apply', 'Save the original rows beside the project database, then update prompts and their search index')
   .action(async (options) => {
     try {
       const store = resolveExistingStore(path.resolve(options.project));

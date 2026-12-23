@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.20] - 2026-12-23
+
+### Fixed
+
+- fix(repair): clean stored prompts while other sessions save, and cover recalled memories (2.5.20) ([#343](https://github.com/buzzni/claude-memory-layer/pull/343))
+
 ## [2.5.19] - 2026-12-23
 
 ### Added
