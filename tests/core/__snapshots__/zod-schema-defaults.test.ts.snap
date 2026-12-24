@@ -43,6 +43,9 @@ exports[`core/types schema defaults > fills the same defaults for undefined and 
         "capturePolicy": {
           "skipSubagentTypes": [],
         },
+        "claudeNotesForCodex": {
+          "enabled": false,
+        },
         "codifyLite": {
           "enabled": false,
         },
@@ -176,6 +179,9 @@ exports[`core/types schema defaults > fills the same defaults for undefined and 
       "capturePolicy": {
         "skipSubagentTypes": [],
       },
+      "claudeNotesForCodex": {
+        "enabled": false,
+      },
       "codifyLite": {
         "enabled": false,
       },
@@ -233,6 +239,9 @@ exports[`core/types schema defaults > fills the same defaults for undefined and 
       },
       "capturePolicy": {
         "skipSubagentTypes": [],
+      },
+      "claudeNotesForCodex": {
+        "enabled": false,
       },
       "codifyLite": {
         "enabled": false,

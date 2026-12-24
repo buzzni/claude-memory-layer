@@ -183,6 +183,10 @@ export const MemoryOperationsConfigSchema = z.object({
   preEditCheck: z.object({
     enabled: z.boolean().default(false)
   }).prefault({}),
+  /** SessionStart hook for Codex: list the notes Claude Code keeps about the project (src/adapters/claude/hooks/claude-notes.ts). */
+  claudeNotesForCodex: z.object({
+    enabled: z.boolean().default(false)
+  }).prefault({}),
   /** Keep tool-output and unknown-origin memories out of automatic hook injection (src/core/memory-origin.ts). */
   sourceTrust: z.object({
     excludeUntrustedFromAutoInjection: z.boolean().default(false)

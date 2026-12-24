@@ -44,8 +44,11 @@ import { HARNESS_BOILERPLATE_MARKERS } from './harness-boilerplate.js';
  *   symbol format controls; the Arabic number signs among them are rare and
  *   lose only their prefix shape. ZWJ is the one exception, handled below.
  * ZWNJ goes as well; Persian or Indic text loses only a shaping hint, not meaning.
+ *
+ * So does one half of a surrogate pair (\p{Cs}), which a cut by length leaves
+ * behind. Codex refuses the whole message that carries one.
  */
-const INVISIBLE_OR_CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0D\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]|(?!\u200D)\p{Cf}/gu;
+const INVISIBLE_OR_CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0D\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]|(?!\u200D)\p{Cf}|\p{Cs}/gu;
 
 /** One emoji/text presentation selector is meaningful; a run of them only carries bits. */
 const REPEATED_PRESENTATION_SELECTOR = /(?<=[\uFE0E\uFE0F])[\uFE0E\uFE0F]/gu;

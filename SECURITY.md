@@ -94,6 +94,7 @@ Mongo sync는 기본으로 꺼져 있습니다. 훅에서는 실행되지 않고
 | LLM lesson 추출 | **기본 켜짐**, `mem-lesson-candidates` MCP 도구를 호출할 때 | 후보 세션의 내용을 같은 방식으로 `claude`/`codex` CLI에 넘깁니다. | `CLAUDE_MEMORY_LESSON_MODE=off` |
 | 대시보드 채팅 | 대시보드에서 채팅을 쓸 때 | 질문과 회상한 메모리를 로컬 `claude` CLI에 넘깁니다. | 채팅을 쓰지 않으면 나가지 않습니다 |
 | Mongo sync | `mongo-sync` 명령을 실행했을 때 | 위 "Mongo sync" 참고 | 실행하지 않으면 나가지 않습니다 |
+| Codex에 Claude Code 노트 보여주기 | `operations.json`에서 `claudeNotesForCodex.enabled`를 켰을 때 | Claude Code가 저장소마다 쓰는 노트의 목록을 Codex 세션 문맥에 넣습니다. Codex가 그 목록과 필요해서 연 노트를 자기 provider에 보냅니다. 목록은 자격 증명 패턴을 가리지만, Codex가 직접 여는 노트 파일은 가리지 않습니다. | 기본 꺼짐 |
 | 질의 의도 재작성 | `MEMORY_INTENT_REWRITE_ENABLED=1`이고 API URL을 설정했을 때 | 회상 질의 텍스트를 설정한 URL로 보냅니다. | 기본 꺼짐 |
 | `external-market-context` MCP 도구 | `experimental`/`all` 프로필에서 도구를 호출하고 해당 API 키가 있을 때 | DART에는 `corp_code`(지정한 경우), FRED에는 `series_id`, Finnhub에는 `symbol`을 API 키와 함께 보냅니다. 회사명은 보내지 않고, `corp_code` 없이 받은 DART 공시 목록을 로컬에서 거를 때만 씁니다. | API 키를 설정하지 않으면 건너뜁니다 |
 | 임베딩 모델·백엔드 다운로드 | 설치(postinstall)와 첫 임베딩 때 | 사용자 데이터는 보내지 않습니다. npm 레지스트리와 Hugging Face Hub에서 패키지·모델을 내려받기만 합니다. 임베딩 계산은 로컬에서 합니다. | `CLAUDE_MEMORY_LAYER_SKIP_EMBEDDING_POSTINSTALL=1`로 설치 시 다운로드를 건너뜁니다 |

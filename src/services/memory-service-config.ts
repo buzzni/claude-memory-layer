@@ -69,6 +69,7 @@ export const DISABLED_MEMORY_OPERATIONS_CONFIG: MemoryOperationsConfig = {
   codifyLite: { enabled: false },
   lessons: { enabled: false },
   preEditCheck: { enabled: false },
+  claudeNotesForCodex: { enabled: false },
   sourceTrust: { excludeUntrustedFromAutoInjection: false },
   capturePolicy: { skipSubagentTypes: [] },
   // Not part of the operations layer: on by default, as in the schema.

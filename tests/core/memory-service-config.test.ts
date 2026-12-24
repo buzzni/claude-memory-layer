@@ -55,6 +55,7 @@ describe('memory-service-config', () => {
       codifyLite: { enabled: false },
       lessons: { enabled: false },
       preEditCheck: { enabled: false },
+      claudeNotesForCodex: { enabled: false },
       sourceTrust: { excludeUntrustedFromAutoInjection: false },
       capturePolicy: { skipSubagentTypes: [] },
       sessionSummaryRefresh: { enabled: true, minNewExchanges: 10, maxRefreshesPerSession: 3 },
