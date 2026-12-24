@@ -486,6 +486,7 @@ EOF
 |--------|------|------|
 | `codifyLite.enabled` | 파일을 만지는 도구 호출마다 `source_file` 엔티티/`touched_in` 엣지를 축적하고, 현재 세션이 만지는 파일과 연결된 과거 메모리를 검색에 올리는 session-file 레인을 켭니다 | 켜기 권장 |
 | `preEditCheck.enabled` | 편집 도구 실행 직전에 그 파일과 연결된 lesson, 실패한 도구 실행, 세션 요약을 넣습니다 (아래 PreToolUse 참고). 켜 두면 편집마다 약 100ms가 더 듭니다 | 필요 시 |
+| `claudeNotesForCodex.enabled` | Codex 세션을 시작할 때 Claude Code가 그 저장소에 대해 쓴 노트의 목록을 보여 줍니다. 목록과 Codex가 연 노트는 저장하지 않습니다([자세히](docs/CODEX_AND_HERMES.md)) | 두 도구를 함께 쓸 때 |
 | `graphExpansion.enabled` | 쿼리에서 추출한 엔티티 기준 그래프 확장 검색 레인 | 랭킹 영향 미검증, 기본 유지 |
 | `retention.enabled` / `lessons.enabled` / `perspectiveMemory.*` | retention audit, lesson, perspective memory 하위 기능 | 필요 시 |
 

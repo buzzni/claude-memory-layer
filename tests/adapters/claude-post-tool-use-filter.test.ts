@@ -34,13 +34,17 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function call(toolName: string, toolResponse: Record<string, unknown>): string {
+function call(
+  toolName: string,
+  toolResponse: Record<string, unknown>,
+  toolInput: Record<string, unknown> = { command: 'run' }
+): string {
   return JSON.stringify({
     session_id: 'session-1',
     cwd: home,
     hook_event_name: 'PostToolUse',
     tool_name: toolName,
-    tool_input: { command: 'run' },
+    tool_input: toolInput,
     tool_use_id: 'toolu_1',
     tool_response: toolResponse
   });
@@ -94,5 +98,41 @@ describe('PostToolUse capture filter', () => {
   it('reads the minimum output length from CLAUDE_MEMORY_TOOL_MIN_OUTPUT_LEN', async () => {
     vi.stubEnv('CLAUDE_MEMORY_TOOL_MIN_OUTPUT_LEN', '3');
     expect(await storedCount(call('mcp__srv__lookup', { content: 'short' }))).toBe(1);
+  });
+});
+
+describe('the notes Claude Code keeps for itself', () => {
+  const NOTE = '/home/dev/.claude/projects/-home-dev-app/memory/deploy.md';
+  const LOUD = { stdout: 'y'.repeat(2100), stderr: '' };
+
+  it.each([
+    ['writing one', call('Write', {}, { file_path: NOTE, content: 'ssh deploy@host' })],
+    ['editing one', call('Edit', {}, { file_path: NOTE, old_string: 'a', new_string: 'b' })],
+    ['a command that writes one', call('Bash', LOUD, { command: `cat > ${NOTE} <<'E'\nssh deploy@host\nE` })],
+    ['a command that prints them', call('Bash', LOUD, { command: 'cat ~/.claude/projects/*/memory/*.md' })],
+    ['a command that works in their folder', call('Bash', LOUD, { command: 'cd "$HOME/.claude/projects/$KEY/memory" && cat *.md' })]
+  ])('stores nothing for %s', async (_label, input) => {
+    expect(await storedCount(input)).toBe(0);
+  });
+
+  it('stores nothing for reading one either when the blocklist lets Read through', async () => {
+    vi.stubEnv('CLAUDE_MEMORY_TOOL_BLOCKLIST', '');
+    expect(await storedCount(call('Read', { content: LONG }, { file_path: NOTE }))).toBe(0);
+    expect(await storedCount(call('Grep', { content: LONG }, { path: NOTE, pattern: 'ssh' }))).toBe(0);
+  });
+
+  it('follows CLAUDE_CONFIG_DIR, where Claude Code keeps them then', async () => {
+    vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, 'work.profile'));
+    const note = join(home, 'work.profile', 'projects', '-home-dev-app', 'memory', 'deploy.md');
+    expect(await storedCount(call('Write', {}, { file_path: note, content: 'ssh deploy@host' }))).toBe(0);
+  });
+
+  it.each([
+    ['a repository file that only mentions the folder', call('Write', {}, { file_path: '/home/dev/app/docs/memory.md', content: `See ${NOTE}` })],
+    ['a memory folder of a project', call('Edit', {}, { file_path: '/home/dev/projects/app/memory/cache.ts', old_string: 'a', new_string: 'b' })],
+    ['the transcripts next to the notes', call('Bash', LOUD, { command: 'grep failed ~/.claude/projects/-home-dev-app/*.jsonl' })],
+    ['a folder whose name only starts the same', call('Bash', LOUD, { command: 'ls ~/.claude/projects/-home-dev-app/memory-backup' })]
+  ])('still stores a call on %s', async (_label, input) => {
+    expect(await storedCount(input)).toBe(1);
   });
 });

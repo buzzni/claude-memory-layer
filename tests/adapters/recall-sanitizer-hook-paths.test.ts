@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getCodexMemoryHooks } from '../../src/apps/cli/codex-hooks-config.js';
@@ -209,6 +209,27 @@ describe('recall sanitizer on hook injection paths', () => {
 
     expect(context.match(/\[event:/g)).toHaveLength(5);
     const [installed] = getCodexMemoryHooks('/opt/claude-memory-layer/dist').UserPromptSubmit;
+    expect(Buffer.byteLength(context) / 4).toBeLessThan(installed!.hooks[0]!.additionalContextLimit!);
+  });
+
+  it('fits a full session start, with Claude notes, into the limit Codex is installed with', async () => {
+    const text = '배포 승인 절차는 릴리스 담당자가 태그를 확인하고 되돌리는 순서까지 기록합니다. '.repeat(40);
+    fixture.service!.getRecentEvents.mockResolvedValue(['session_summary', 'agent_response', 'agent_response']
+      .map((eventType, i) => ({ ...HOSTILE_EVENT, id: `${i}`, eventType, content: `${i} ${text}` })));
+    fixture.service!.listProjectLessonInjections.mockResolvedValue(Array.from({ length: 60 }, (_, i) => ({
+      value: { lessonId: `${i}`, name: `배포-순서-확인-${i}`, trigger: text, confidence: 0.5, updatedAt: new Date() }
+    })));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', '');
+    vi.stubEnv('CLAUDE_MEMORY_OPERATIONS_CONFIG_PATH', join(home, 'operations.json'));
+    writeFileSync(join(home, 'operations.json'), JSON.stringify({ claudeNotesForCodex: { enabled: true } }));
+    const notes = join(home, '.claude', 'projects', '-repo-a', 'memory');
+    mkdirSync(notes, { recursive: true });
+    writeFileSync(join(notes, 'MEMORY.md'), Array.from({ length: 60 }, (_, i) => `- [노트 ${i}](note-${i}.md) — ${text}`).join('\n'));
+
+    const context = await codexContext('../../src/hooks/codex-session-start.js', { hook_event_name: 'SessionStart', source: 'startup' });
+
+    for (const heading of ['## Project Lessons', '## Claude Code Notes', '## Previous Session Context']) expect(context).toContain(heading);
+    const [installed] = getCodexMemoryHooks('/opt/claude-memory-layer/dist').SessionStart;
     expect(Buffer.byteLength(context) / 4).toBeLessThan(installed!.hooks[0]!.additionalContextLimit!);
   });
 

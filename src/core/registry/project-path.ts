@@ -101,6 +101,16 @@ function computeHashBasisPath(normalizedPath: string): string {
   return markerRoot !== null ? normalizeProjectPath(markerRoot) : gitBasis;
 }
 
+/**
+ * The checkout that owns the .git this path belongs to: a worktree or a
+ * subdirectory resolves to the main checkout, a path outside git or inside a
+ * submodule to itself. Unlike resolveProjectAnchorPath, a .claude-memory-root
+ * marker does not count.
+ */
+export function resolveMainCheckoutPath(projectPath: string): string {
+  return resolveGitBasisPath(normalizeProjectPath(projectPath));
+}
+
 /** Cache of git-only basis per normalized path, shared by the marker-aware and marker-ignoring resolvers so the git spawn happens once. */
 const gitBasisCache = new Map<string, string>();
 

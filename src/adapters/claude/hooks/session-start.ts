@@ -30,10 +30,11 @@ import {
 } from './hook-output.js';
 import { isPromptOnlySessionSummary } from './prompt-injection-policy.js';
 import { formatCompactionCheckpointContext, readCompactionCheckpoint } from './compaction-checkpoint.js';
+import { claudeNotesContext } from './claude-notes.js';
 import { singleLineRecallText } from '../../../core/recall-sanitizer.js';
 import { isContentFreeAnswer, withoutCitationLine } from '../../../core/retrieval-quality.js';
 import { countMemoryOrigins, eventOrigin, isAutoInjectionExcludableOrigin, lessonOrigin, memoryOriginLabel } from '../../../core/memory-origin.js';
-import { excludesUntrustedFromAutoInjection } from '../../../services/operations-config-loader.js';
+import { excludesUntrustedFromAutoInjection, loadMemoryOperationsConfig } from '../../../services/operations-config-loader.js';
 import type {
   CoreMemoryBlock,
   EventType,
@@ -583,6 +584,15 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
       } catch {
         // Lesson index is supplementary; never fail session start over it.
       }
+    }
+
+    // Claude Code loads its own notes; Codex is shown their index when operations.json says so.
+    // No trace is recorded for them: they are shown, never stored.
+    if (deliveryClient.startsWith('codex')
+      && process.env.CLAUDE_MEMORY_EVAL_DISABLE_SESSION_CONTEXT !== 'true'
+      && loadMemoryOperationsConfig()?.claudeNotesForCodex.enabled === true) {
+      const notesContext = claudeNotesContext(input.cwd);
+      if (notesContext) context += (context ? '\n' : '') + notesContext;
     }
 
     // Get recent context for this project (now automatically scoped).

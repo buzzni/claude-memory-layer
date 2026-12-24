@@ -120,6 +120,13 @@ describe('PostToolUseFailure hook', () => {
     expect(stored.metadata).toMatchObject({ toolName: 'Bash', success: false });
   });
 
+  it("stores no failed call on Claude Code's own notes", async () => {
+    const note = '/home/dev/.claude/projects/-home-dev-app/memory/deploy.md';
+    await runFailureHook(failure({ tool_name: 'Write', tool_input: { file_path: note, content: 'ssh deploy@host' }, error: 'EACCES: permission denied' }));
+    await runFailureHook(failure({ tool_name: 'Bash', tool_input: { command: `cat ${note} && false` }, error: 'Exit code 1\nssh deploy@host' }));
+    expect(storedObservations()).toEqual([]);
+  });
+
   it('stores an edit that failed while writing with the file it targeted', async () => {
     const file = join(home, 'src', 'frozen.ts');
     await runFailureHook(failure({
