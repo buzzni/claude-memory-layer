@@ -19,7 +19,7 @@ import { SQLiteEventStore } from '../core/sqlite-event-store.js';
 import { getProjectStoragePath, hashProjectPath, normalizeProjectPath } from '../core/registry/project-path.js';
 
 // Hosts must check this installed-artifact capability before suppressing native lessons.
-// sessionStartRunbookIndex: under a host owner, SessionStart still lists consolidated runbooks.
+// sessionStartRunbookIndex: under a host owner, SessionStart still lists lessons, runbooks first.
 // lessonUpdates: a candidate may carry `updatesLesson` and is then approved as a revision CAS on that lesson.
 export const LESSON_HOST_CAPABILITIES = Object.freeze({ version: 1, nativeLessonOwnerMarker: true, sessionStartRunbookIndex: true, lessonUpdates: true, lessonDeliveryV2: true, lessonLookupFormat: true });
 

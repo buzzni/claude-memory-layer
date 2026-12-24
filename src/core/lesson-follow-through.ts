@@ -18,7 +18,7 @@ export interface SessionStartLessonUsage {
 }
 
 export interface LessonFollowThrough {
-  /** A mem-lesson-get for this lesson that returned found=true. */
+  /** A mem-lesson-get or `lesson show` for this lesson that returned found=true. */
   bodyRead: boolean;
   /** Distinctive shell commands the lesson's steps/validation name. */
   commandAnchors: number;
@@ -27,6 +27,10 @@ export interface LessonFollowThrough {
 }
 
 const SHELL_TOOL_NAMES = new Set(['Bash', 'bash', 'shell', 'exec_command', 'mcp__happy__bash_stream']);
+
+/** What the session-start index offers a session without the MCP tool. */
+const LESSON_SHOW_COMMAND = /\bclaude-memory-layer\s+lesson\s+show\s+(?:(?:-p|--project)\s+(?:"[^"]*"|'[^']*'|\S+)\s+)?(?:"([^"]+)"|'([^']+)'|(\S+))/g;
+const LESSON_SHOW_FOUND = /\bfound\\*"\s*:\s*true\b/;
 
 const MIN_ANCHOR_CHARS = 8;
 /** Code and compound commands, not one runnable command. */
@@ -135,6 +139,9 @@ export function observeLessonFollowThrough(
     if (!SHELL_TOOL_NAMES.has(observation.toolName)) continue;
     const command = shellCommand(observation.toolInput);
     if (!command) continue;
+    const shown = [...command.matchAll(LESSON_SHOW_COMMAND)].map((match) => match[1] ?? match[2] ?? match[3]);
+    if ((shown.includes(lesson.name) || shown.includes(lesson.lessonId))
+      && LESSON_SHOW_FOUND.test(JSON.stringify(observation.toolOutput) ?? '')) bodyRead = true;
     const normalized = normalizeCommand(command);
     for (const anchor of anchors) {
       if (normalized.includes(anchor)) matched.add(anchor);

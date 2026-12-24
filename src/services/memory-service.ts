@@ -276,9 +276,10 @@ export class MemoryService {
   /** Curated lessons selected for automatic prompt injection by actor binding. */
   async listProjectLessonInjections(
     actorId: string | undefined,
-    limit = 25
+    limit = 25,
+    options: { versionConditional?: boolean } = {}
   ): Promise<CanonicalMemoryInjection<MemoryLesson>[]> {
-    return this.queryService.listProjectLessonInjections(this.projectHash ?? '', actorId, limit);
+    return this.queryService.listProjectLessonInjections(this.projectHash ?? '', actorId, limit, options);
   }
 
   async getSessionStartLessonUsage(since: Date): Promise<Map<string, SessionStartLessonUsage>> {

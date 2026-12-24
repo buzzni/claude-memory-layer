@@ -122,53 +122,37 @@ describe('SessionStart lesson index order', () => {
     expect(Date.now() - since.getTime()).toBeLessThan(15 * 24 * 60 * 60 * 1000);
   });
 
-  // specs/host-lesson-matching-2026-10-18 P1, extended to the native path: once a
-  // project has runbooks, the index is the runbook index everywhere. The full
-  // lesson list only exists while nothing has been consolidated yet.
-  it('lists only runbooks on the native path too once the project has any', async () => {
-    vi.stubEnv('CLAUDE_MEMORY_EVAL_MODE', '');
-    fixture.service = createService(async () => new Map());
-
-    const context = await sessionStartContext();
-    expect(context).toContain('## Project Runbooks');
-    expect(context).not.toContain('## Project Lessons');
-    expect([...context.matchAll(/^- (\S+) — /gm)].map((match) => match[1])).toEqual(['middle-lesson']);
-    expect(fixture.service.recordQueryTrace.mock.calls.map((call) => call[0])).toContainEqual(expect.objectContaining({
-      queryText: '[session-start] runbook index',
-      strategy: 'session-start-lessons',
-      selectedEventIds: ['c'],
-      // Shown lessons count as derived memories in the origin telemetry.
-      outcomeDiagnostics: expect.objectContaining({ injectedByOrigin: { derived: 1 } })
-    }));
-  });
-
-  it('keeps the full lesson index on the native path while the project has no runbooks', async () => {
-    fixture.service = createService(async () => new Map());
-    fixture.service.listProjectRunbookIds.mockResolvedValue([]);
-
-    const context = await sessionStartContext();
-    expect(context).toContain('## Project Lessons');
-    expect([...context.matchAll(/^- (\S+) — /gm)].map((match) => match[1])).toHaveLength(3);
-  });
-
-  it('lists only runbooks when the host owns per-turn lessons, under their own trace label', async () => {
-    vi.stubEnv('CLAUDE_MEMORY_LESSON_OWNER', 'host');
+  // specs/lesson-index-and-noise-2026-12-24: per-turn matching delivered 5 of 1,524
+  // lookups, so every session lists the lessons, whoever owns per-turn delivery.
+  it.each(['', 'host'])('lists every lesson, runbooks first, with lesson owner "%s"', async (owner) => {
+    vi.stubEnv('CLAUDE_MEMORY_LESSON_OWNER', owner);
     // Traces are written only outside evaluation mode.
     vi.stubEnv('CLAUDE_MEMORY_EVAL_MODE', '');
     fixture.service = createService(async () => new Map());
 
     const context = await sessionStartContext();
-    expect(context).toContain('## Project Runbooks');
-    expect([...context.matchAll(/^- (\S+) — /gm)].map((match) => match[1])).toEqual(['middle-lesson']);
-    expect(fixture.service.recordQueryTrace.mock.calls.map((call) => call[0])).toContainEqual(expect.objectContaining({ queryText: '[session-start] runbook index', strategy: 'session-start-lessons', selectedEventIds: ['c'] }));
+    expect(context).toContain('## Project Lessons');
+    expect([...context.matchAll(/^- (\S+) — /gm)].map((match) => match[1])).toEqual(['middle-lesson', 'newest-lesson', 'old-pinned-lesson']);
+    expect(fixture.service.recordQueryTrace.mock.calls.map((call) => call[0])).toContainEqual(expect.objectContaining({
+      queryText: '[session-start] lesson index',
+      strategy: 'session-start-lessons',
+      selectedEventIds: ['c', 'b', 'a'],
+      // Shown lessons count as derived memories in the origin telemetry.
+      outcomeDiagnostics: expect.objectContaining({ injectedByOrigin: { derived: 3 } })
+    }));
+    // The audit counts runbook listings by this label.
+    expect(fixture.service.recordRetrieval.mock.calls.map((call) => [call[0], call[3]])).toEqual([
+      ['c', '[session-start] runbook index'], ['b', '[session-start] lesson index'], ['a', '[session-start] lesson index']
+    ]);
   });
 
-  it('lists nothing in host mode while the project has no runbooks', async () => {
+  it('lists every lesson while the project has no runbooks', async () => {
     vi.stubEnv('CLAUDE_MEMORY_LESSON_OWNER', 'host');
     fixture.service = createService(async () => new Map());
     fixture.service.listProjectRunbookIds.mockResolvedValue([]);
 
-    expect(await sessionStartContext()).not.toContain('## Project');
+    expect(await listedLessons()).toEqual(['newest-lesson', 'middle-lesson', 'old-pinned-lesson']);
+    expect(fixture.service.listProjectLessonInjections).toHaveBeenCalledWith(undefined, 500, { versionConditional: true });
   });
 
   it('lists a runbook only if the actor may see it, and nothing with budget 0 or on the Codex path', async () => {
@@ -176,7 +160,7 @@ describe('SessionStart lesson index order', () => {
     fixture.service = createService(async () => new Map());
     // 'z' is a runbook the canonical injection filter did not allow for this actor.
     fixture.service.listProjectRunbookIds.mockResolvedValue(['c', 'z']);
-    expect(await listedLessons()).toEqual(['middle-lesson']);
+    expect(await listedLessons()).not.toContain('z');
 
     expect(await sessionStartContext('codex-hook')).not.toContain('## Project');
     vi.stubEnv('CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET', '0');

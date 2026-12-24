@@ -187,16 +187,16 @@ retrieval is unchanged. Absent or other values preserve native ownership. The
 host must not set this marker unless it actually injects lessons; it is neither
 persisted nor a user setting or managed-hook change.
 
-With `sessionStartRunbookIndex: true`, one exception holds under the host
-marker: the Claude `session-start` hook lists the project's consolidated
-runbooks (lessons other lessons were absorbed into, see `claude-memory-layer
-lesson consolidate`) as references — name and trigger, body through
-`mem-lesson-get`. A project without runbooks lists nothing, so the lane stays
-empty until an operator consolidates. Per-turn lessons stay the host's; host
-recall may also select a runbook, and the host may deliver it again in a turn.
-The Codex `session-start` hook lists nothing under the host marker. A host
-that must keep the session-start lane empty sets
-`CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET=0` for the launch.
+One exception holds under the host marker: the Claude `session-start` hook
+lists the project's recall-enabled lessons as references — name and trigger,
+body through `mem-lesson-get` or `claude-memory-layer lesson show` — with
+consolidated runbooks first. Before 2.5.26 it listed runbooks only, which is
+what `sessionStartRunbookIndex: true` announced; the flag stays for hosts that
+read it. Per-turn lessons stay the host's; host recall may also select a listed
+lesson, and the host may deliver it again in a turn. The Codex `session-start`
+hook lists nothing under the host marker. A host that must keep the
+session-start lane empty sets `CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET=0` for
+the launch.
 
 `markReviewed({ candidateId, expectedRevision, payloadHash, generation })`,
 `approveCandidate({ candidateId, expectedRevision, payloadHash, generation })`,

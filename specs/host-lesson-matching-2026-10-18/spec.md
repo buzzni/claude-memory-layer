@@ -228,6 +228,8 @@ hermes-agent는 턴마다 검색하지 않는다. 작업 종류 단위의 작은
   (Hermes 수준 지시문, trigger 200자). runbook이 없는 프로젝트는 지금처럼 비어 있고, Codex 경로는 없다.
   `LESSON_HOST_CAPABILITIES.sessionStartRunbookIndex`로 알린다. 끄려면 launch에
   `CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET=0`.
+- 2.5.26부터는 runbook 유무와 관계없이 모든 교훈을 나열한다(runbook 먼저). 이유와 측정 방법은
+  `specs/lesson-index-and-noise-2026-12-24/spec.md`.
 - 저장소 사본 시험: 계획 문제 0건, 적용 후 활성 교훈 354 → 257(runbook 11 추가, 108 비활성),
   runbook 하나 되돌리면 24개 복원.
 

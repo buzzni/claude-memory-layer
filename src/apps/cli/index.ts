@@ -18,6 +18,8 @@ import {
   getLightweightMemoryServiceForProject
 } from '../../services/memory-service.js';
 import { createReadOnlyDiagnosticsService } from '../../services/read-only-diagnostics-service.js';
+import { CanonicalMemoryAccessService } from '../../core/operations/canonical-memory-access-service.js';
+import { resolveCanonicalMemoryActorId } from '../../core/operations/canonical-memory-injection-service.js';
 import { applyRunbookConsolidation, parseConsolidationDrafts, planRunbookConsolidation, planRunbookRevert, revertRunbookConsolidation } from '../../services/lesson-consolidation-service.js';
 import { getProjectStoragePath, resolveProjectStoragePath, hashProjectPath } from '../../core/registry/project-path.js';
 import { resolveCanonicalRepoIdentity } from '../../core/registry/repo-identity.js';
@@ -2544,6 +2546,34 @@ lessonCommand
     });
     writeOperationOutput(payload, options);
   }, 'Lesson list'));
+
+lessonCommand
+  .command('show <lesson>')
+  .description('Print one lesson with its steps, by name or lesson id')
+  .option('-p, --project <path>', 'Project path (default: current directory)')
+  .action((selector: string, options) => runOperationCli(async () => {
+    const context = resolveOperationProject(options.project);
+    const base = { operation: 'mem-lesson-get', projectHash: context.projectHash };
+    const payload = await withOperationExistingDatabase(context, { ...base, found: false }, ['memory_lessons'], async (db) => {
+      const repository = new LessonRepository(db);
+      const lesson = repository.getByProjectAndName(context.projectHash, selector) ?? repository.get(selector);
+      if (!lesson || lesson.projectHash !== context.projectHash) return { ...base, found: false };
+      // The same read permission mem-lesson-get asks for.
+      const access = new CanonicalMemoryAccessService(db);
+      if (access.mode !== 'legacy' && !access.check({
+        projectHash: context.projectHash, canonicalType: 'lesson', canonicalId: lesson.lessonId,
+        requesterActorId: resolveCanonicalMemoryActorId(undefined), permission: 'read'
+      }).allowed) return { ...base, found: false };
+      const { lessonId, revision, name, trigger, steps, failureModes, validation, scope, reconsiderWhen, validVersions, recallEnabled } = lesson;
+      return {
+        ...base, found: true,
+        // The shared output limits below keep 25 items per list.
+        ...([steps, failureModes, validation].some((list) => list.length > 25) ? { truncated: true } : {}),
+        lesson: { lessonId, revision, name, trigger, steps, failureModes, validation, scope, reconsiderWhen, validVersions, recallEnabled }
+      };
+    });
+    writeOperationOutput(payload, { json: true });
+  }, 'Lesson show'));
 
 lessonCommand
   .command('consolidate')

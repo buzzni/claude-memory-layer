@@ -85,6 +85,17 @@ describe('observeLessonFollowThrough', () => {
     expect(observeLessonFollowThrough(lesson, [bash(`echo mem-lesson-get ${lesson.name}`)]).bodyRead).toBe(false);
   });
 
+  it('counts a lesson opened from the command line as a body read', () => {
+    const show = (command: string, found: boolean) => JSON.stringify({
+      toolName: 'Bash', toolInput: { command }, toolOutput: { stdout: JSON.stringify({ operation: 'mem-lesson-get', found }, null, 2) }
+    });
+    expect(observeLessonFollowThrough(lesson, [show(`claude-memory-layer lesson show "${lesson.name}"`, true)]).bodyRead).toBe(true);
+    expect(observeLessonFollowThrough(lesson, [show(`claude-memory-layer lesson show ${lesson.lessonId} -p .`, true)]).bodyRead).toBe(true);
+    expect(observeLessonFollowThrough(lesson, [show(`claude-memory-layer lesson show other; claude-memory-layer lesson show -p "/a b" "${lesson.name}"`, true)]).bodyRead).toBe(true);
+    expect(observeLessonFollowThrough(lesson, [show(`claude-memory-layer lesson show "${lesson.name}"`, false)]).bodyRead).toBe(false);
+    expect(observeLessonFollowThrough(lesson, [show(`claude-memory-layer lesson show "${lesson.name}-v2"`, true)]).bodyRead).toBe(false);
+  });
+
   it('reports how many distinct command anchors a later command ran', () => {
     const result = observeLessonFollowThrough(lesson, [
       bash('cd /tmp && sqlite3   events.sqlite ".backup \'/tmp/copy.sqlite\'"'),

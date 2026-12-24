@@ -361,14 +361,26 @@ describe('formatLessonIndexContext', () => {
     expect(out).toContain('…');
   });
 
-  it('asks for runbooks to be opened whenever a task even partly matches, and keeps their request examples', () => {
+  it('asks for a lesson to be opened whenever a task even partly matches, and keeps its request examples', () => {
     const trigger = `PR을 만들거나 갱신하려고 브랜치를 push할 때. 예: ${"'Commit & pr', ".repeat(8)}'PR 올려줘'`;
-    const out = formatLessonIndexContext([{ name: 'prepare-and-push-pr-branch', trigger }], { budgetChars: 2400, totalCount: 1, variant: 'runbooks' });
-    expect(out).toContain('## Project Runbooks');
+    const out = formatLessonIndexContext([{ name: 'prepare-and-push-pr-branch', trigger }], { budgetChars: 2400, totalCount: 1 });
     expect(out).toMatch(/even partly/);
     expect(out).toContain('- prepare-and-push-pr-branch — ');
     expect(out).toContain("'PR 올려줘'");
-    expect(out).toContain('(1 of 1 runbooks shown.)');
+  });
+
+  it('names the command that opens a lesson where the MCP tool is missing', () => {
+    expect(formatLessonIndexContext(lessons, { budgetChars: 2400, totalCount: 2 })).toContain('claude-memory-layer lesson show "<name>"');
+  });
+
+  it('cuts triggers short before it leaves a lesson out', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ name: `lesson-${i}`, trigger: 'x'.repeat(200) }));
+    expect(formatLessonIndexContext(many, { budgetChars: 2400, totalCount: 12 })).toContain('(12 of 12 lessons shown');
+  });
+
+  it('fits a project with 25 lessons whose triggers average 85 characters', () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ name: `lesson-about-some-kind-of-task-${i}`, trigger: '가'.repeat(85) }));
+    expect(formatLessonIndexContext(many, { budgetChars: sessionStartLessonBudget({}), totalCount: 25 })).toContain('(25 of 25 lessons shown');
   });
 
   it('returns nothing when the budget is zero or there are no lessons', () => {
@@ -416,10 +428,10 @@ describe('rankSessionStartLessons', () => {
 });
 
 describe('sessionStartLessonIndexScope', () => {
-  it('lists every lesson natively, only runbooks when the host owns per-turn lessons, and nothing on the Codex path', () => {
+  it('lists lessons whoever owns per-turn delivery, except on the Codex path of a host', () => {
     expect(sessionStartLessonIndexScope({}, 'claude-hook')).toBe('all');
     expect(sessionStartLessonIndexScope({ CLAUDE_MEMORY_LESSON_OWNER: 'native' }, 'claude-hook')).toBe('all');
-    expect(sessionStartLessonIndexScope({ CLAUDE_MEMORY_LESSON_OWNER: 'host' }, 'claude-hook')).toBe('runbooks');
+    expect(sessionStartLessonIndexScope({ CLAUDE_MEMORY_LESSON_OWNER: 'host' }, 'claude-hook')).toBe('all');
     expect(sessionStartLessonIndexScope({ CLAUDE_MEMORY_LESSON_OWNER: 'host' }, 'codex-hook')).toBe('none');
     expect(sessionStartLessonIndexScope({ CLAUDE_MEMORY_LESSON_OWNER: 'host' }, 'codex-host')).toBe('none');
   });
@@ -428,17 +440,18 @@ describe('sessionStartLessonIndexScope', () => {
 describe('sessionStartLessonBudget', () => {
   it('does not depend on who owns per-turn lessons (the scope does)', () => {
     expect(sessionStartLessonBudget({ CLAUDE_MEMORY_LESSON_OWNER: 'host', CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET: '900' })).toBe(900);
-    expect(sessionStartLessonBudget({ CLAUDE_MEMORY_LESSON_OWNER: 'native' })).toBe(2400);
+    expect(sessionStartLessonBudget({ CLAUDE_MEMORY_LESSON_OWNER: 'native' })).toBe(4000);
   });
   it('defaults to 2400 characters, close to hermes MEMORY.md 2200', () => {
-    expect(sessionStartLessonBudget({})).toBe(2400);
+    expect(sessionStartLessonBudget({})).toBe(4000);
+    expect(sessionStartLessonBudget({}, 'codex-hook')).toBe(2400);
   });
   it('honours an explicit override and lets 0 switch the index off', () => {
     expect(sessionStartLessonBudget({ CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET: '900' })).toBe(900);
     expect(sessionStartLessonBudget({ CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET: '0' })).toBe(0);
   });
   it('falls back to the default on garbage', () => {
-    expect(sessionStartLessonBudget({ CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET: 'lots' })).toBe(2400);
-    expect(sessionStartLessonBudget({ CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET: '-5' })).toBe(2400);
+    expect(sessionStartLessonBudget({ CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET: 'lots' })).toBe(4000);
+    expect(sessionStartLessonBudget({ CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET: '-5' })).toBe(4000);
   });
 });
