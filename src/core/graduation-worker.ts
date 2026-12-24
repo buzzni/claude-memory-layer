@@ -1,7 +1,7 @@
 /**
  * Graduation Worker
  * Periodically evaluates memory events for promotion to higher levels
- * L0 → L1 → L2 → L3 → L4 based on access patterns and confidence
+ * L0 → L1 → L2 → L3 → L4 based on how often answers used them
  */
 
 import type { MemoryLevel } from './types.js';

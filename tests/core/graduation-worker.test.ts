@@ -41,17 +41,17 @@ describe('GraduationWorker liveness telemetry', () => {
     expect(JSON.stringify(store.recordGraduationRun.mock.calls)).not.toContain('PRIVATE_GRADUATION_FAILURE');
   });
 
-  it('hydrates durable access evidence so a fresh bounded worker can promote an eligible event', async () => {
+  it('reads stored use evidence so a fresh bounded worker can promote an eligible event', async () => {
     const eventId = '00000000-0000-4000-8000-000000000001';
     const updateMemoryLevel = vi.fn(async () => undefined);
     const store = {
       getEventsByLevel: vi.fn(async (level: string) => level === 'L0'
-        ? [{ id: eventId, eventType: 'user_prompt', sessionId: 'session', timestamp: new Date(), content: 'durable access', canonicalKey: 'access', dedupeKey: 'dedupe' }]
+        ? [{ id: eventId, eventType: 'user_prompt', sessionId: 'session', timestamp: new Date(), content: 'used answer', canonicalKey: 'used', dedupeKey: 'dedupe' }]
         : []),
       getGraduationMetrics: vi.fn(async () => [{
         eventId,
-        accessCount: 1,
-        lastAccessed: new Date(),
+        uses: 1,
+        lastUsed: new Date(),
         crossSessionRefs: 0,
         confidence: 1
       }]),
@@ -65,7 +65,7 @@ describe('GraduationWorker liveness telemetry', () => {
     expect(store.recordGraduationRun).toHaveBeenCalledWith(expect.objectContaining({ status: 'success' }));
   });
 
-  it('uses access-prioritized graduation candidates when the store provides them', async () => {
+  it('takes the graduation candidates the store provides', async () => {
     const eventId = '00000000-0000-4000-8000-000000000002';
     const getEventsByLevel = vi.fn(async () => []);
     const getGraduationCandidates = vi.fn(async (level: string) => level === 'L0'
@@ -77,8 +77,8 @@ describe('GraduationWorker liveness telemetry', () => {
       getGraduationCandidates,
       getGraduationMetrics: vi.fn(async () => [{
         eventId,
-        accessCount: 1,
-        lastAccessed: new Date(),
+        uses: 1,
+        lastUsed: new Date(),
         crossSessionRefs: 0,
         confidence: 1
       }]),

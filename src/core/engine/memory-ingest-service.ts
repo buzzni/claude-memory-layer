@@ -3,6 +3,7 @@ import {
   IngestInterceptorRegistry,
   mergeHierarchicalMetadata
 } from '../ingest-interceptor.js';
+import { citedMemoryNumbers } from '../retrieval-quality.js';
 import { normalizeTags } from '../tag-taxonomy.js';
 import { createSummaryDeriver, type SummaryDeriver } from '../derive/summary-deriver.js';
 import {
@@ -57,6 +58,7 @@ interface IngestEventStore extends SessionUpsertStore {
   append(input: MemoryEventInput, options?: AppendOptions): Promise<AppendResult>;
   enqueueForEmbedding(eventId: string, content: string): Promise<unknown>;
   recordCaptureSkipped?(reason: string): Promise<void>;
+  markCitedMemories(sessionId: string, shownNumbers: number[], answeredAt: Date): Promise<void>;
   mergeEventMetadata(eventId: string, patch: Record<string, unknown>): Promise<boolean>;
 }
 
@@ -271,22 +273,37 @@ export class MemoryIngestService {
     });
   }
 
+  /** `citedNumbers`: from the whole answer, for a caller that cut it. They are on the last line. */
   async storeAgentResponse(
     sessionId: string,
     content: string,
-    metadata?: Record<string, unknown>
+    metadata?: Record<string, unknown>,
+    citedNumbers: number[] = citedMemoryNumbers(content)
   ): Promise<AppendResult> {
-    return this.ingestEvent({
-      operation: 'agent_response',
-      input: {
-        eventType: 'agent_response',
-        sessionId,
-        timestamp: new Date(),
-        content,
-        metadata
-      },
-      embeddingContent: content
-    });
+    const input: MemoryEventInput = {
+      eventType: 'agent_response',
+      sessionId,
+      timestamp: new Date(),
+      content,
+      metadata
+    };
+    const result = await this.ingestEvent({ operation: 'agent_response', input, embeddingContent: content });
+    if (result.success) await this.markCitedMemories(input, citedNumbers);
+    return result;
+  }
+
+  /** An answer names the memories it used by the numbers they were shown with. */
+  private async markCitedMemories(answer: MemoryEventInput, citedNumbers: number[]): Promise<void> {
+    if (citedNumbers.length === 0) return;
+    try {
+      await this.eventStore.markCitedMemories(
+        answer.sessionId,
+        citedNumbers,
+        new Date(readOriginalTimestamp(answer) ?? answer.timestamp)
+      );
+    } catch {
+      // The answer itself is stored.
+    }
   }
 
   /** `replaces`: the summaries this one replaces, hidden in the same transaction (see EventReplacement). */

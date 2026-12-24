@@ -294,4 +294,18 @@ describe('stats API lightweight read paths', () => {
     expect(body.trend.daily[0].usefulRecallRate).toBeNull();
     expect(body.alerts.some((alert: any) => alert.metric === 'usefulRecallRate')).toBe(false);
   });
+
+  it('does not count a short follow-up, which is not searched on purpose, as a missed memory check', async () => {
+    const prompt = (id: string, adherence: { checked: boolean; reason: string }) => (
+      { id, eventType: 'user_prompt', sessionId: 's1', timestamp: new Date(), content: 'prompt', metadata: { adherence } });
+    mocks.service.getEventsAfter.mockResolvedValue([
+      prompt('p1', { checked: true, reason: 'first-turn' }),
+      prompt('p2', { checked: false, reason: 'skip' }),
+      prompt('p3', { checked: false, reason: 'short-follow-up' })
+    ]);
+
+    const kpi = await (await createApp().request('/api/stats/kpi?project=abc12345&window=7d')).json();
+    expect(kpi.metrics.memoryHitRate).toBe(0.5);
+    expect(kpi.trend.daily[0].memoryHitRate).toBe(0.5);
+  });
 });

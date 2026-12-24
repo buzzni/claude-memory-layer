@@ -41,6 +41,8 @@ async function seededStore() {
   // A row from before metadata was written at all.
   sqliteRun(store.getDatabase(), `UPDATE events SET metadata = NULL WHERE id = ?`, [ids.bare]);
   await store.updateMemoryLevel(ids.answer, 'L2');
+  await store.recordRetrieval(ids.answer, 's2', 0.9, 'release workflow', { shownNumber: 1 });
+  await store.markCitedMemories('s2', [1], new Date());
   return { store, ids };
 }
 

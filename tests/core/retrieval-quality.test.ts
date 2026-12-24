@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildRetrievalQualityQuery,
+  citedMemoryNumbers,
   hasDiscriminativeTermOverlap,
   isContentFreeAnswer,
   isGenericContinuationQuery,
@@ -19,6 +20,24 @@ describe('withoutCitationLine', () => {
   it('keeps a 📎 line inside the answer', () => {
     const content = '1. Security questions\n📎 mail thread of 09-21\n\n2. Briefing at 11:00';
     expect(withoutCitationLine(content)).toBe(content);
+  });
+});
+
+describe('citedMemoryNumbers', () => {
+  it.each([
+    ['The port is 5433.\n\n📎 Recalled: [2] port decision', [2]],
+    ['포트는 5433입니다.\n\n📎 기억: [1] 포트 결정, [12] 배포 절차\n<!--memory: none-->', [1, 12]],
+    ['포트는 5433입니다.\n\n📎 [1, 3] 포트 결정과 배포 절차', [1, 3]]
+  ])('reads the numbers on the closing line of %j', (answer, numbers) => {
+    expect(citedMemoryNumbers(answer)).toEqual(numbers);
+  });
+
+  it.each([
+    'The port is 5433, see [2].',
+    '📎 [1] mail thread of 09-21\n\nThe briefing is at 11:00.',
+    'The port is 5433.\n\n📎 이전 기억: 5433 포트 결정'
+  ])('finds none in %j', (answer) => {
+    expect(citedMemoryNumbers(answer)).toEqual([]);
   });
 });
 

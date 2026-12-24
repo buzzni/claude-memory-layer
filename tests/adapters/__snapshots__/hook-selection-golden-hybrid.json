@@ -97,7 +97,8 @@
         "triggerType": "user_prompt",
         "deliveryClient": "claude-hook",
         "requestId": "claude-hook:session-golden:<turn-id>",
-        "injectedContent": "For publish-npm.yml: tag push v2.4.17 starts the release workflow; check it with gh run watch."
+        "injectedContent": "For publish-npm.yml: tag push v2.4.17 starts the release workflow; check it with gh run watch.",
+        "shownNumber": 1
       }
     ],
     [
@@ -115,7 +116,8 @@
         "triggerType": "user_prompt",
         "deliveryClient": "claude-hook",
         "requestId": "claude-hook:session-golden:<turn-id>",
-        "injectedContent": "Caution: running npm publish locally\nrelease workflow runs from tag push\n적용 시점: when publishing a release with publish-npm.yml on tag push\n- push the version tag\n- watch publish-npm.yml"
+        "injectedContent": "Caution: running npm publish locally\nrelease workflow runs from tag push\n적용 시점: when publishing a release with publish-npm.yml on tag push\n- push the version tag\n- watch publish-npm.yml",
+        "shownNumber": 2
       }
     ]
   ],

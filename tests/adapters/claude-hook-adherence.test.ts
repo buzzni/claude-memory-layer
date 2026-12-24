@@ -71,11 +71,47 @@ describe('Claude user prompt adherence trigger heuristics', () => {
     expect(preview).toBe(`...${content.slice(-1_000)}`);
   });
 
-  it('runs memory checks for short continuation prompts before the interval', () => {
+  it.each([
+    '응 다음 단계 진행',
+    '추천대로 수정해줘',
+    '커밋하고 PR 만들어줘',
+    '1번 진행해줘. 2번은 나중에',
+    '1-공개 출시 3-허용',
+    '이대로 진행해도 될까?',
+    '왜곡된 사진은 빼줘',
+    'Yes, go ahead.',
+    'continue'
+  ])('leaves the short follow-up "%s" to the conversation it belongs to', (prompt) => {
+    expect(shouldRunAdherenceCheck(2, prompt, adherenceState())).toEqual({ run: false, reason: 'short-follow-up' });
+  });
+
+  it.each([
+    ['PR #45 머지했어', 'a PR number'],
+    ['PR 45 리뷰해줘', 'a PR number without the hash'],
+    ['1464 머지했어', 'an issue number'],
+    ['.env 값 확인해줘', 'a file'],
+    ['src/ 정리해줘', 'a folder'],
+    ['2.5.23 배포해줘', 'a version'],
+    ['loadReplayTurns 고쳐줘', 'a code name'],
+    ['TestFlight 빌드 올려줘', 'a product'],
+    ['지난번처럼 배포해줘', 'an earlier time'],
+    ['왜 실패했어?', 'a reason'],
+    ['배포가 안 되는 건 왜?', 'a reason at the end'],
+    ['Why does it fail?', 'a reason in English'],
+    ['Same as last time', 'an earlier time in English'],
+    ['로그는 어디에 남아?', 'a place'],
+    ['포트가 몇 번이야?', 'a number'],
+    ['Where are the logs?', 'a place in English'],
+    ['기억에서 찾아줘', 'memory itself']
+  ])('searches for the short follow-up "%s", which points to %s', (prompt) => {
+    expect(shouldRunAdherenceCheck(2, prompt, adherenceState()).run).toBe(true);
+  });
+
+  it('runs memory checks for longer continuation prompts before the interval', () => {
     expect(
       shouldRunAdherenceCheck(
         2,
-        '응 다음 단계 진행',
+        '응 다음 단계 진행해줘. 배포 전에 확인할 항목도 같이 정리해서 표로 보여주고 끝나면 알려줘',
         adherenceState({ lastPrompt: '다음 단계 계획을 정리하고 진행 순서를 확인' })
       )
     ).toEqual({ run: true, reason: 'continuation-intent' });
@@ -105,8 +141,8 @@ describe('Claude user prompt adherence trigger heuristics', () => {
     expect(
       shouldRunAdherenceCheck(
         2,
-        '상태 확인만 해줘',
-        adherenceState({ lastPrompt: '상태 확인만 해줘' })
+        '지금 돌고 있는 서버 상태만 한 번 더 확인해서 정상인지 아닌지만 짧게 알려줘',
+        adherenceState({ lastPrompt: '지금 돌고 있는 서버 상태만 한 번 더 확인해서 정상인지 아닌지만 짧게 알려줘' })
       )
     ).toEqual({ run: false, reason: 'skip' });
   });
@@ -115,8 +151,8 @@ describe('Claude user prompt adherence trigger heuristics', () => {
     expect(
       shouldRunAdherenceCheck(
         2,
-        '다음 주 회의 알려줘',
-        adherenceState({ lastPrompt: '다음 주 회의 알려줘' })
+        '다음 주 회의 일정이 언제인지 알려줘. 장소하고 참석하는 사람도 같이 알려주면 좋겠어',
+        adherenceState({ lastPrompt: '다음 주 회의 일정이 언제인지 알려줘. 장소하고 참석하는 사람도 같이 알려주면 좋겠어' })
       )
     ).toEqual({ run: false, reason: 'skip' });
   });

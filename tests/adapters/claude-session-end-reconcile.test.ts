@@ -194,6 +194,16 @@ describe('SessionEnd transcript reconcile', () => {
     expect(metadataOf(longText('second answer'))).toMatchObject({ turnId: 'turn-2' });
   });
 
+  it('passes on the memories a lost answer names on its last line, which is cut from a long one', async () => {
+    await submitPrompt('first request', 'turn-1');
+    answer(`${longText('lost answer').repeat(30)}\n\n📎 Recalled: [2] import cursor`);
+    const store = vi.spyOn(await service(), 'storeAgentResponse');
+
+    await reconcile();
+
+    expect(store).toHaveBeenCalledWith(SESSION, expect.not.stringContaining('📎'), expect.anything(), [2]);
+  });
+
   it('recovers the start of a turn cut off by the read cap under the turn of the messages Stop kept', async () => {
     // An automated turn stores no prompt; the only trace of its turn is what
     // Stop stored from the newest bytes it could read.

@@ -12,6 +12,12 @@ export interface AdherenceState {
   lastPrompt: string;
   lastReason?: string;
   updatedAt: string;
+  /** Content hashes of the passages still in the conversation's context, in the order they were shown. */
+  shownPassages?: string[];
+  /** The number of the last memory shown, over the whole conversation. */
+  lastShownNumber?: number;
+  /** When the conversation was last compacted. */
+  lastCompactedAt?: string;
 }
 
 function getAdherenceStatePath(sessionId: string): string {
@@ -60,4 +66,9 @@ export function writeAdherenceState(state: AdherenceState): void {
   } catch {
     // non-critical
   }
+}
+
+/** After a compaction the conversation no longer holds the memories it was shown. */
+export function recordCompaction(sessionId: string): void {
+  writeAdherenceState({ ...readAdherenceState(sessionId), shownPassages: [], lastCompactedAt: new Date().toISOString() });
 }

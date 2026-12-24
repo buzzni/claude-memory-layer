@@ -98,6 +98,6 @@ describe('Stop hook payload diagnostics', () => {
   it('does not change what Stop stores', async () => {
     await runStop(['Earlier reply'], { last_assistant_message: 'Final answer' });
     expect(service.storeAgentResponse).toHaveBeenCalledTimes(1);
-    expect(service.storeAgentResponse).toHaveBeenCalledWith('session-stop-payload', 'Earlier reply', expect.anything());
+    expect(service.storeAgentResponse).toHaveBeenCalledWith('session-stop-payload', 'Earlier reply', expect.anything(), []);
   });
 });

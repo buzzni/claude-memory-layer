@@ -149,7 +149,10 @@ describe('conversation full-text index', () => {
     const answer = await add('agent_response', 'rollback answer', 'earlier-session');
     await store.getDatabase().prepare(`UPDATE memory_levels SET level = 'L1' WHERE event_id = ?`).run(answer);
     for (let i = 0; i < 5; i++) await add('agent_response', `rollback rollback ${i}`, 'current-session');
-    store.getDatabase().exec(`UPDATE memory_levels SET level = 'L1'`);
+    store.getDatabase().exec(`
+      UPDATE memory_levels SET level = 'L1';
+      INSERT INTO memory_helpfulness (id, event_id, session_id, cited_at) SELECT id, id, 'reader-session', '2026-01-02T00:00:00.000Z' FROM events;
+    `);
 
     expect(await found('rollback', 3)).not.toContain('rollback answer');
     expect(await found('rollback', 3, { excludeSessionId: 'current-session' })).toEqual(['rollback answer']);

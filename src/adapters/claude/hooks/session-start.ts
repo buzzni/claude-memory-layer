@@ -20,6 +20,7 @@ import {
   resolveCanonicalMemoryActorId,
   type CanonicalMemoryInjection
 } from '../../../core/operations/canonical-memory-injection-service.js';
+import { readAdherenceState, recordCompaction } from './adherence-state.js';
 import { readStdin } from './hook-runtime.js';
 import { reportRecallDiagnostic } from './recall-diagnostics.js';
 import {
@@ -365,6 +366,10 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
   // Register session with project path for other hooks to find
   registerSessionBestEffort(input.session_id, input.cwd);
 
+  const afterCompaction = input.source === 'compact';
+  const { lastCompactedAt } = readAdherenceState(input.session_id);
+  if (afterCompaction && !isHookEvaluationMode()) recordCompaction(input.session_id);
+
   // Start semantic daemon in the background (non-blocking) so VectorWorker
   // can process any pending embedding_outbox items immediately.
   if (options.maintenance !== false) ensureDaemonRunning().catch(() => {
@@ -423,11 +428,12 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
     // once the envelope is actually written to stdout (specs R3).
     const deliveredTraceIds: string[] = [];
 
-    // After a compaction, where the session stood right before it (saved by
+    // After a compaction, where the session stood when it started (saved by
     // the PreCompact hook) goes first. Supplementary like the lanes below.
-    const compactionCheckpoint = input.source === 'compact'
+    const compactionCheckpoint = afterCompaction
       && process.env.CLAUDE_MEMORY_EVAL_DISABLE_SESSION_CONTEXT !== 'true'
-      ? await readCompactionCheckpoint(input.cwd, input.session_id).catch(() => null)
+      ? await readCompactionCheckpoint(input.cwd, input.session_id, lastCompactedAt ? new Date(lastCompactedAt) : undefined)
+        .catch(() => null)
       : null;
 
     // Core memory blocks remain a no-query/no-scoring lane and come before
@@ -586,16 +592,25 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
     // tool_observation alone is ~84% of events and session_summary about 2% —
     // so an unfiltered window either misses summaries entirely or has to load
     // thousands of large tool payloads to reach them.
+    //
+    // After a compaction the transcript is only a summary. What this
+    // conversation said is what it lost, and other conversations add nothing
+    // to that, so only its own events come back.
     const scannedEvents = process.env.CLAUDE_MEMORY_EVAL_DISABLE_SESSION_CONTEXT === 'true'
       ? []
       : await memoryService.getRecentEvents(SESSION_START_SCAN_WINDOW, {
-        eventTypes: SESSION_START_TIERS
+        eventTypes: SESSION_START_TIERS,
+        ...(afterCompaction ? { sessionId: input.session_id } : {})
       });
     // A resumed session reloads its own transcript, so its events are already
-    // in context. After a compaction the transcript is only a summary, so they
-    // stay eligible there, except those the checkpoint already quotes.
-    // CLAUDE_MEMORY_INJECT_SAME_SESSION=true keeps them on resume.
+    // in context, as are those the checkpoint quotes and the answers written
+    // after it: a compaction keeps the messages since it started.
+    // CLAUDE_MEMORY_INJECT_SAME_SESSION=true keeps the first on resume.
     const checkpointEventIds = new Set(compactionCheckpoint?.sourceEventIds ?? []);
+    // Stop stores the answers of a turn when it ends, so their own time counts.
+    const writtenAt = (event: MemoryEvent) => new Date((event.metadata?.originalTimestamp as string | undefined) ?? event.timestamp);
+    const keptByCompaction = (event: MemoryEvent) => compactionCheckpoint !== null
+      && event.eventType === 'agent_response' && writtenAt(event) > compactionCheckpoint.createdAt;
     // The type tiers already leave tool rows out; the operations.json
     // sourceTrust filter holds the same line if the tiers ever widen.
     const excludeUntrusted = excludesUntrustedFromAutoInjection();
@@ -603,13 +618,16 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
       ? scannedEvents.filter((event) => event.sessionId !== input.session_id)
       : scannedEvents
     ).filter((event) => !checkpointEventIds.has(event.id)
+      && !keptByCompaction(event)
       && !(excludeUntrusted && isAutoInjectionExcludableOrigin(eventOrigin(event))));
 
     const injectedEvents = selectSessionStartMemories(recentEvents, SESSION_START_MAX_MEMORIES);
 
     if (injectedEvents.length > 0) {
       if (context) context += '\n';
-      context += `## Previous Session Context\n\nYou have worked on this project before. Here are some relevant memories:\n\n`;
+      context += afterCompaction
+        ? `## Earlier in This Conversation\n\nFrom this conversation, before it was compacted:\n\n`
+        : `## Previous Session Context\n\nYou have worked on this project before. Here are some relevant memories:\n\n`;
       for (const event of injectedEvents) {
         const date = event.timestamp.toISOString().split('T')[0];
         const originLabel = memoryOriginLabel(eventOrigin(event));

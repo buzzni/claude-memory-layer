@@ -6,7 +6,8 @@ import { join } from 'node:path';
 /**
  * Before and after a compaction: PreCompact saves a checkpoint into the real
  * project store, and the SessionStart that Claude Code fires with
- * source "compact" puts it back, once, ahead of the usual recap.
+ * source "compact" puts it back, once, ahead of what else the conversation
+ * itself said.
  */
 
 const fixture = vi.hoisted(() => ({
@@ -39,13 +40,14 @@ vi.mock('../../src/adapters/claude/hooks/tool-observation-vector-auto-heal-clien
 
 const LAST_PROMPT = 'Wire the PreCompact hook into install';
 const LAST_ANSWER = 'Registered PreCompact next to the other five hooks.';
+const EARLIER_ANSWER = 'PreCompact runs on the critical path, so it reads stored events only.';
 const PAST_ANSWER = 'Past-session answer: releases go through publish-npm.yml on tag push.';
 
 function answer(id: string, sessionId: string, content: string, timestamp: Date) {
   return { id, eventType: 'agent_response', sessionId, content, timestamp, metadata: {} };
 }
 
-function createService(recentEvents: unknown[]) {
+function createService(recentEvents: Array<ReturnType<typeof answer>>) {
   return {
     startSession: vi.fn().mockResolvedValue(undefined),
     getSessionsDueForLlmSummary: vi.fn().mockResolvedValue([]),
@@ -54,7 +56,8 @@ function createService(recentEvents: unknown[]) {
     listProjectLessonInjections: vi.fn().mockResolvedValue([]),
     getSessionStartLessonUsage: vi.fn().mockResolvedValue(new Map()),
     listProjectRunbookIds: vi.fn().mockResolvedValue([]),
-    getRecentEvents: vi.fn().mockResolvedValue(recentEvents),
+    getRecentEvents: vi.fn(async (_limit: number, options?: { sessionId?: string }) =>
+      recentEvents.filter((event) => !options?.sessionId || event.sessionId === options.sessionId)),
     recordRetrieval: vi.fn().mockResolvedValue(undefined),
     recordQueryTrace: vi.fn().mockResolvedValue('trace-id'),
     recordDeliveryOutcome: vi.fn().mockResolvedValue(1),
@@ -121,10 +124,11 @@ async function sessionStartContext(source: string): Promise<string> {
 }
 
 describe('SessionStart after a compaction', () => {
-  it('re-injects the PreCompact checkpoint first, without repeating its events in the recap', async () => {
+  it('re-injects the PreCompact checkpoint first, then earlier answers of the same conversation without repeating its events', async () => {
     const ownAnswer = await seedCurrentSession();
     fixture.service = createService([
       ownAnswer,
+      answer('earlier', 'session-now', EARLIER_ANSWER, new Date(Date.now() - 120_000)),
       answer('past', 'session-past', PAST_ANSWER, new Date(Date.now() - 86_400_000))
     ]);
 
@@ -134,16 +138,46 @@ describe('SessionStart after a compaction', () => {
     expect(context.startsWith('## Before Compaction')).toBe(true);
     expect(context).toContain(LAST_PROMPT);
     expect(context.split(LAST_ANSWER)).toHaveLength(2);
-    expect(context).toContain(PAST_ANSWER);
+    expect(context).toContain(`## Earlier in This Conversation`);
+    expect(context).toContain(EARLIER_ANSWER);
+    expect(context).not.toContain(PAST_ANSWER);
   });
 
-  it('adds nothing when PreCompact left no checkpoint', async () => {
-    fixture.service = createService([answer('past', 'session-past', PAST_ANSWER, new Date(Date.now() - 86_400_000))]);
+  it('leaves out answers written after the checkpoint, which are still in the conversation, but not a summary', async () => {
+    await seedCurrentSession();
+    await preCompact();
+    const later = new Date(Date.now() + 60_000);
+    fixture.service = createService([
+      { ...answer('summary', 'session-now', 'Decision: the hook reads stored events only.', later), eventType: 'session_summary' },
+      answer('later', 'session-now', 'Added the test for the locked store.', later),
+      // Stop stores what the turn said when the turn ends, here after the compaction started.
+      { ...answer('earlier', 'session-now', EARLIER_ANSWER, later), metadata: { originalTimestamp: new Date(Date.now() - 120_000).toISOString() } }
+    ]);
+
+    const context = await sessionStartContext('compact');
+
+    expect(context).toContain(EARLIER_ANSWER);
+    expect(context).toContain('Decision: the hook reads stored events only.');
+    expect(context).not.toContain('Added the test for the locked store.');
+  });
+
+  it('brings back what the conversation said when PreCompact left no checkpoint', async () => {
+    fixture.service = createService([
+      answer('earlier', 'session-now', EARLIER_ANSWER, new Date(Date.now() - 120_000)),
+      answer('past', 'session-past', PAST_ANSWER, new Date(Date.now() - 86_400_000))
+    ]);
 
     const context = await sessionStartContext('compact');
 
     expect(context).not.toContain('Before Compaction');
-    expect(context).toContain(PAST_ANSWER);
+    expect(context).toContain(EARLIER_ANSWER);
+    expect(context).not.toContain(PAST_ANSWER);
+  });
+
+  it('adds nothing when the conversation itself has nothing stored', async () => {
+    fixture.service = createService([answer('past', 'session-past', PAST_ANSWER, new Date(Date.now() - 86_400_000))]);
+
+    expect(await sessionStartContext('compact')).toBe('');
   });
 
   it.each(['startup', 'resume', 'clear'])('does not inject the checkpoint on %s', async (source) => {

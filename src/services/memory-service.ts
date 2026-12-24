@@ -223,14 +223,16 @@ export class MemoryService {
   }
 
   /**
-   * Store an agent response
+   * Store an agent response. A caller that cut it passes the numbers of the
+   * memories the whole answer cites.
    */
   async storeAgentResponse(
     sessionId: string,
     content: string,
-    metadata?: Record<string, unknown>
+    metadata?: Record<string, unknown>,
+    citedNumbers?: number[]
   ): Promise<AppendResult> {
-    return this.ingestService.storeAgentResponse(sessionId, content, metadata);
+    return this.ingestService.storeAgentResponse(sessionId, content, metadata, citedNumbers);
   }
 
   /**
@@ -657,6 +659,7 @@ export class MemoryService {
       memoryProjectId?: string | null;
       deliveryStatus?: import('../core/retrieval-telemetry.js').DeliveryStatus;
       deliveryEvidence?: import('../core/retrieval-telemetry.js').DeliveryEvidenceSource;
+      shownNumber?: number;
     } & RetrievalTelemetryContext
   ): Promise<void> {
     return this.retrievalOrchestrator.recordRetrieval(eventId, sessionId, score, query, options);
@@ -864,13 +867,6 @@ export class MemoryService {
    */
   async forceGraduation(): Promise<GraduationRunResult> {
     return this.runtimeService.forceGraduation();
-  }
-
-  /**
-   * Record access to a memory event (for graduation scoring)
-   */
-  recordMemoryAccess(eventId: string, sessionId: string, confidence: number = 1.0): void {
-    this.runtimeService.recordMemoryAccess(eventId, sessionId, confidence);
   }
 
   getEmbeddingModelName(): string {

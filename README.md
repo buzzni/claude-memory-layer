@@ -64,7 +64,7 @@ claude-memory-layer stats
 claude-memory-layer dashboard  # local web dashboard on http://localhost:37777
 ```
 
-After that the hooks work on their own. SessionStart loads project context, UserPromptSubmit searches related memories for each prompt, and UserPromptSubmit, PostToolUse, PostToolUseFailure (tool calls that failed), Stop and SessionEnd store what happened. Before Claude Code compacts the conversation, PreCompact saves a checkpoint of where the session stood, and the SessionStart that follows the compaction puts it back first. PreToolUse can add what earlier sessions left about a file before it is edited; it stays off until `preEditCheck` is enabled in `operations.json` ([pre-edit check](docs/HOW_IT_WORKS.md#pre-edit-check)).
+After that the hooks work on their own. SessionStart loads project context, UserPromptSubmit searches related memories for each prompt except short follow-ups such as "go ahead", and UserPromptSubmit, PostToolUse, PostToolUseFailure (tool calls that failed), Stop and SessionEnd store what happened. Before Claude Code compacts the conversation, PreCompact saves a checkpoint of where the session stood, and the SessionStart that follows the compaction puts it back first. PreToolUse can add what earlier sessions left about a file before it is edited; it stays off until `preEditCheck` is enabled in `operations.json` ([pre-edit check](docs/HOW_IT_WORKS.md#pre-edit-check)).
 
 ## Features
 

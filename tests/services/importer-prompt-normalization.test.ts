@@ -328,6 +328,31 @@ describe('importer prompt normalization', () => {
       .toEqual([`${LONG_REPLY('answer')} ${STORED_SETTLED}`]);
   });
 
+  it.each(['claude', 'codex'] as const)('%s: passes on the memories an answer names on its last line, which is cut from a long one', async (source) => {
+    const service = realService();
+    const store = vi.spyOn(service, 'storeAgentResponse');
+    const dir = tempDir();
+    const file = join(dir, source === 'claude' ? 'cited.jsonl' : 'rollout-cited.jsonl');
+    // The messages of a turn are stored as one answer.
+    const replies = [LONG_REPLY('answer').repeat(30), `${LONG_REPLY('conclusion').repeat(10)}\n\n📎 Recalled: [2] release workflow`];
+    if (source === 'claude') {
+      writeJsonl(file, [
+        { type: 'user', message: { role: 'user', content: REQUEST } },
+        ...replies.map((text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } }))
+      ]);
+      await new SessionHistoryImporter(service).importSessionFile(file);
+    } else {
+      writeJsonl(file, [
+        { type: 'session_meta', payload: { id: 'cited', cwd: dir } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: REQUEST }] } },
+        ...replies.map((text) => ({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } }))
+      ]);
+      await createCodexSessionHistoryImporter(service, { sessionsDir: dir }).importSessionFile(file);
+    }
+
+    expect(store).toHaveBeenCalledWith('cited', expect.not.stringContaining('📎'), expect.anything(), [2]);
+  });
+
   it('Claude: a banner-wrapped notification in an explicit subagent transcript opens a task_notification turn', async () => {
     const service = realService();
     const file = join(tempDir(), 'agent-banner.jsonl');

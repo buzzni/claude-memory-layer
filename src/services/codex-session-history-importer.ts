@@ -16,6 +16,7 @@ import { registerTerminalSession } from '../core/registry/session-registry.js';
 import { FORCE_REIMPORT_LIMIT_REFUSAL, sessionReimportAudit, type ImportOptions, type ImportResult } from './session-history-importer.js';
 import { mergeAgentResponseBlocks, truncateAgentResponse } from './turn-buffering.js';
 import { isCodexSessionScaffold, planPromptStorage, promptClassifierMetadata, redactPromptForStorage } from '../core/prompt-normalizer.js';
+import { citedMemoryNumbers } from '../core/retrieval-quality.js';
 import type { TurnTrigger } from '../core/turn-state.js';
 
 type CodexLogLine = {
@@ -1010,7 +1011,8 @@ export class CodexSessionHistoryImporter {
           turnId: currentTurnId,
           source: 'codex',
           ...(currentTurnTrigger !== 'user' ? { turnTrigger: currentTurnTrigger } : {})
-        }
+        },
+        citedMemoryNumbers(merged)
       );
 
       if (appendResult.success && appendResult.isDuplicate) {

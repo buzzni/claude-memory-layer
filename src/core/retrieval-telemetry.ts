@@ -30,6 +30,8 @@ export const RETRIEVAL_OUTCOME_REASONS = [
   'stale_vector_schema',
   'below_score_threshold',
   'quality_filtered',
+  // Everything selected is still in the conversation from an earlier prompt.
+  'already_shown',
   'session_rescue_empty',
   'context_pack_policy_filtered',
   // An empty selection with no diagnostics is not a failure. `runtime_error` is
@@ -268,7 +270,7 @@ export interface RetrievalOutcomeDiagnostics {
 const RETRIEVAL_OUTCOME_REASON_SET = new Set<string>(RETRIEVAL_OUTCOME_REASONS);
 const DIAGNOSTIC_COUNT_KEYS = new Set([
   'keyword', 'vector', 'summary', 'graph', 'session_rescue', 'shared',
-  'scope', 'quality', 'threshold', 'context_pack_policy', 'source_trust'
+  'scope', 'quality', 'threshold', 'context_pack_policy', 'source_trust', 'already_shown'
 ]);
 
 export function normalizeRetrievalOutcomeReason(value: unknown): RetrievalOutcomeReason {

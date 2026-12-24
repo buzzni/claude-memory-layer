@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getProjectStoragePath, hashProjectPath } from '../core/registry/project-path.js';
 import { isCodexSessionScaffold, planPromptStorage, promptClassifierMetadata, redactPromptForStorage } from '../core/prompt-normalizer.js';
+import { citedMemoryNumbers } from '../core/retrieval-quality.js';
 import { truncateAgentResponse } from './turn-buffering.js';
 import { readCodexCompletedTurns, type CodexCompletedTurns } from './codex-completed-turns.js';
 import type { MemoryService } from './memory-service.js';
@@ -128,7 +129,7 @@ export async function importCodexCompletedTurns(
         if (!hasUserRequest || !turn.assistantResponse.trim()) continue;
         const appended = await service.storeAgentResponse(input.sessionId, truncateAgentResponse(redactPromptForStorage(turn.assistantResponse)), {
           source: 'codex', ingestClient: 'codex-host', turnId: turn.turnId, originalTimestamp: turn.completedAt,
-        });
+        }, citedMemoryNumbers(turn.assistantResponse));
         if (appended.success === false) throw new Error('append_failed');
         if (appended.isDuplicate) result.skippedDuplicates++; else result.importedResponses++;
       }

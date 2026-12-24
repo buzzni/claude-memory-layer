@@ -71,7 +71,8 @@ describe('Stop hook turn trigger', () => {
       expect(service.storeAgentResponse).toHaveBeenCalledWith(
         SESSION,
         `Automated reply for ${trigger}`,
-        expect.objectContaining({ turnId: `turn-${trigger}`, turnTrigger: trigger })
+        expect.objectContaining({ turnId: `turn-${trigger}`, turnTrigger: trigger }),
+        []
       );
       expect(turnState.readLastAssistantSnippet(SESSION)).toBe('Human answer about the release checklist');
     }
