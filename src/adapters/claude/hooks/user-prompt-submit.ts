@@ -15,11 +15,10 @@
  */
 
 import { randomUUID } from 'crypto';
-import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import { getLightweightMemoryServiceForProject } from '../../../services/memory-service.js';
 import { writeTurnState, lastAssistantSnippet, oldestUsableAnswerTime, readLastAssistantSnippet, writePendingPrompt, clearPendingPrompt } from '../../../core/turn-state.js';
+import { readAdherenceState, writeAdherenceState, type AdherenceState } from './adherence-state.js';
 import { recoverPendingPrompt } from './pending-prompt-recovery.js';
 import { retrieveSemanticMemories, scheduleSemanticGraduation, type SemanticMemory } from './semantic-daemon-client.js';
 import { readStdin, readNumberEnv } from './hook-runtime.js';
@@ -93,8 +92,6 @@ const SEMANTIC_TIMEOUT_MS = readNumberEnv('CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS', 2
 const SEARCH_START_LIMIT_MS = SEMANTIC_TIMEOUT_MS + 3_000;
 const ADHERENCE_INTERVAL_TURNS = readNumberEnv('CLAUDE_MEMORY_ADHERENCE_INTERVAL_TURNS', 3, { integer: true, min: 1 });
 
-const ADHERENCE_STATE_DIR = path.join(os.homedir(), '.claude-code', 'memory');
-
 function isExcludedEvaluationSession(sessionId: string | undefined): boolean {
   if (!isHookEvaluationMode() || !sessionId) return false;
   const prefixes = (process.env.CLAUDE_MEMORY_EVAL_EXCLUDE_SESSION_PREFIXES ?? '')
@@ -130,15 +127,7 @@ function classifySemanticLaneFailure(error: unknown): RetrievalLaneFailure {
   return 'error';
 }
 
-export interface AdherenceState {
-  sessionId: string;
-  turnCount: number;
-  lastCheckedTurn: number;
-  lastPrompt: string;
-  lastReason?: string;
-  updatedAt: string;
-}
-
+export type { AdherenceState };
 export type AdherenceDecision = { run: boolean; reason: string };
 
 /**
@@ -362,54 +351,6 @@ async function expandEpisodeEvidence(
     } catch { /* episode expansion is best-effort */ }
   }
   return expanded;
-}
-
-function getAdherenceStatePath(sessionId: string): string {
-  return path.join(ADHERENCE_STATE_DIR, `.adherence-state-${sessionId}.json`);
-}
-
-function readAdherenceState(sessionId: string): AdherenceState {
-  try {
-    const filePath = getAdherenceStatePath(sessionId);
-    if (!fs.existsSync(filePath)) {
-      return {
-        sessionId,
-        turnCount: 0,
-        lastCheckedTurn: 0,
-        lastPrompt: '',
-        lastReason: 'init',
-        updatedAt: new Date().toISOString()
-      };
-    }
-
-    const data = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(data) as AdherenceState;
-    if (parsed.sessionId !== sessionId) throw new Error('session mismatch');
-    return parsed;
-  } catch {
-    return {
-      sessionId,
-      turnCount: 0,
-      lastCheckedTurn: 0,
-      lastPrompt: '',
-      lastReason: 'init',
-      updatedAt: new Date().toISOString()
-    };
-  }
-}
-
-function writeAdherenceState(state: AdherenceState): void {
-  try {
-    if (!fs.existsSync(ADHERENCE_STATE_DIR)) {
-      fs.mkdirSync(ADHERENCE_STATE_DIR, { recursive: true });
-    }
-    const filePath = getAdherenceStatePath(state.sessionId);
-    const tempPath = filePath + '.tmp';
-    fs.writeFileSync(tempPath, JSON.stringify(state));
-    fs.renameSync(tempPath, filePath);
-  } catch {
-    // non-critical
-  }
 }
 
 function hasWriteIntent(prompt: string): boolean {
