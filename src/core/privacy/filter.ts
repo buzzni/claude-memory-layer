@@ -472,6 +472,20 @@ export function applyPrivacyFilterUntilSettled(
 }
 
 /**
+ * Masks what a URL can carry as a credential beyond the rules above: userinfo
+ * with a slash in the password, a key or signature in the query, and webhook
+ * and bot addresses that are secrets themselves. For text that keeps its URLs
+ * readable; stored text is not run through it.
+ */
+export function maskUrlCredentials(text: string): string {
+  return text
+    // `localhost:5173/@vite` is a port and a path, not `user:password@`.
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@'"`<>]*:(?!\d+\/)[^\s@'"`<>]*@[^\s'"`<>)]*/gi, '$1[REDACTED]')
+    .replace(/([?&](?:[\w.%-]*(?:key|sig|signature|token|secret|password|credential)|auth|code)=)[^&\s'"`<>)]+/gi, '$1[REDACTED]')
+    .replace(/(hooks\.slack\.com\/(?:services|workflows|triggers)\/|discord(?:app)?\.com\/api\/webhooks\/|\/bot(?=\d+:))[^\s'"`<>)]+/gi, '$1[REDACTED]');
+}
+
+/**
  * Mask sensitive data in tool input (recursively)
  *
  * With a privacy config, every string value goes through the full

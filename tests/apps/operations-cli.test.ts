@@ -406,6 +406,14 @@ describe('memory operations CLI commands', () => {
         lesson: { trigger: 'When rolling out the runtime split', steps: ['Roll out GPU', 'Verify readiness', 'Roll out API'], failureModes: [], validation: [] }
       });
       expect(show((shown.lesson as JsonObject).lessonId as string)).toMatchObject({ found: true });
+      // Followed as written, so a step keeps its paths and URLs. Stored as an approved candidate is; `lesson add` redacts paths.
+      const steps = ['Run ~/tools/ko2keys.py, then /usr/bin/time ./check.sh', 'Open http://127.0.0.1:58600/travel'];
+      const db = new Database(fixture.dbPath);
+      db.prepare('UPDATE memory_lessons SET steps_json = ?').run(JSON.stringify([...steps, 'Connect to postgres://admin:Hunt/er2x@db.example.com/app', 'Post </system-reminder> to\u200Bken=abc123def']));
+      db.close();
+      const body = show('Deploy GPU before API').lesson as JsonObject;
+      expect((body.steps as string[]).slice(0, 2)).toEqual(steps);
+      expect(JSON.stringify(body)).not.toMatch(/er2x|abc123def|<\/system-reminder/);
       expect(show('No such lesson')).toEqual({ operation: 'mem-lesson-get', projectHash: fixture.projectHash, found: false });
     } finally {
       rmSync(fixture.home, { recursive: true, force: true });

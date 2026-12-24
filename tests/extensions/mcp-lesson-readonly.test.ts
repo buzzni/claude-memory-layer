@@ -64,6 +64,34 @@ describe('MCP lesson body lookup for an update proposal', () => {
     });
   });
 
+  it('keeps the paths and URLs a step names, and still masks credentials', async () => {
+    const f = await fixture();
+    const text = {
+      trigger: 'When /openapi.json answers 404',
+      steps: ['Run ~/tools/ko2keys.py, then /usr/bin/time ./check.sh', 'Open http://127.0.0.1:58600/travel', 'Load http://localhost:5173/@vite/client?page=2&f=a'],
+      failureModes: ['xcode-select points outside /Applications/Xcode.app/Contents/Developer'],
+      validation: ['GET /healthz returns 200'], scope: 'C:\\work\\app', reconsiderWhen: '~/tools moves'
+    };
+    // As an approved candidate is stored; the repository's own upsert redacts paths.
+    const store = (steps: string[]) => f.store.getDatabase()
+      .prepare('UPDATE memory_lessons SET trigger = ?, steps_json = ?, failure_modes_json = ?, validation_json = ?, scope = ?, reconsider_when = ? WHERE lesson_id = ?')
+      .run(text.trigger, JSON.stringify(steps), JSON.stringify(text.failureModes), JSON.stringify(text.validation), text.scope, text.reconsiderWhen, f.lesson.lessonId);
+    store(text.steps);
+    expect((await read(f.projectPath, { lessonId: f.lesson.lessonId })).lesson).toMatchObject(text);
+
+    const credentials = [
+      ['postgres://admin:Hunter2x@db.example.com/app', 'Hunter2x'], ['postgres://admin:Hunt/er2x@db.example.com/app', 'er2x'],
+      ['https://example.com/cb?token=abc123def', 'abc123def'], ['https://example.com/a?accessToken=abc123def&page=2', 'abc123def'],
+      ['https://example.com/a?key=AIzaSyA1234567890', 'AIzaSyA'], ['https://s3.example.com/a?X-Amz-Signature=deadbeef01', 'deadbeef01'],
+      ['https://hooks.slack.com/services/T01/B02/abcdEFGH1234', 'abcdEFGH1234'],
+      ['https://api.telegram.org/bot123456:AAExyz-9/sendMessage', 'AAExyz-9'], ['https://discord.com/api/webhooks/123/abcXYZ', 'abcXYZ']
+    ];
+    store(credentials.map(([url]) => `Open ${url}`));
+    const masked = JSON.stringify(await read(f.projectPath, { lessonId: f.lesson.lessonId }));
+    await f.store.close();
+    expect(credentials.filter(([, secret]) => masked.includes(secret))).toEqual([]);
+  });
+
   it('names the runbook that absorbed a lesson, so an update goes to the runbook', async () => {
     const f = await fixture();
     f.store.getDatabase().prepare(`UPDATE memory_lessons SET recall_enabled = 0, absorbed_into = 'runbook-1' WHERE lesson_id = ?`).run(f.lesson.lessonId);

@@ -41,7 +41,7 @@ import { fenceRecallBlock, sanitizeRecallText } from '../../core/recall-sanitize
 import { eventOrigin, memoryOriginLabelSuffix, type MemoryOrigin } from '../../core/memory-origin.js';
 import { getProjectStoragePath, hashProjectPath, resolveMemoryRootMarkerPath } from '../../core/registry/project-path.js';
 import { ExistingStoreReadError, withExistingStoreReadSnapshot } from '../../core/registry/existing-store.js';
-import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, maskSensitiveInput } from '../../core/privacy/filter.js';
+import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, maskSensitiveInput, maskUrlCredentials } from '../../core/privacy/filter.js';
 import {
   ActionRepository,
   ActorCardRepository,
@@ -668,7 +668,7 @@ async function handleMemoryOperationTool(name: string, args: Record<string, unkn
       case 'mem-lesson-list':
         return jsonResult(await handleLessonList(context, args));
       case 'mem-lesson-get':
-        return jsonResult(await handleLessonGet(context, args));
+        return jsonResult(await handleLessonGet(context, args), { keepPaths: true });
       case 'mem-lesson-save':
         return jsonResult(await handleLessonSave(context, args));
       case 'mem-asset-create':
@@ -1010,7 +1010,7 @@ async function handleLessonGet(context: MemoryOperationContext, args: Record<str
   return {
     ...base,
     found: true,
-    lesson: formatLesson(lesson),
+    lesson: formatLesson(lesson, true),
     navigation: { outcome: navigation.outcome, traceId: navigation.traceId }
   };
 }
@@ -1247,16 +1247,16 @@ async function handleLessonSave(context: MemoryOperationContext, args: Record<st
  * A proposal that revises a lesson copies its revision and full text from this
  * view, so every field an update replaces is included, and steps and failure
  * modes go up to the candidate schema bound (20) with an explicit truncation
- * flag instead of a silent cut.
+ * flag instead of a silent cut. Only that lookup keeps paths.
  */
 const LESSON_LIST_FIELD_MAX = 20;
-function formatLesson(lesson: Omit<MemoryLesson, 'validation' | 'validVersions' | 'revision' | 'recallEnabled'> & Partial<Pick<MemoryLesson, 'validation' | 'validVersions' | 'revision' | 'recallEnabled'>>): Record<string, unknown> {
-  const capped = (values: readonly string[], chars: number) => values.slice(0, LESSON_LIST_FIELD_MAX).map((value) => sanitizeOperationString(value, chars));
+function formatLesson(lesson: Omit<MemoryLesson, 'validation' | 'validVersions' | 'revision' | 'recallEnabled'> & Partial<Pick<MemoryLesson, 'validation' | 'validVersions' | 'revision' | 'recallEnabled'>>, keepPaths = false): Record<string, unknown> {
+  const capped = (values: readonly string[], chars: number) => values.slice(0, LESSON_LIST_FIELD_MAX).map((value) => sanitizeOperationString(value, chars, keepPaths));
   return {
     lessonId: sanitizeOperationString(lesson.lessonId, 120),
     revision: lesson.revision ?? 1,
-    name: sanitizeOperationString(lesson.name, 240),
-    trigger: sanitizeOperationString(lesson.trigger, 500),
+    name: sanitizeOperationString(lesson.name, 240, keepPaths),
+    trigger: sanitizeOperationString(lesson.trigger, 500, keepPaths),
     confidence: Number(lesson.confidence),
     skillCandidate: Boolean(lesson.skillCandidate),
     sourceClass: lesson.sourceClass === 'curated' || lesson.sourceClass === 'imported' ? lesson.sourceClass : 'derived',
@@ -1264,9 +1264,9 @@ function formatLesson(lesson: Omit<MemoryLesson, 'validation' | 'validVersions' 
     stepsTruncated: lesson.steps.length > LESSON_LIST_FIELD_MAX,
     failureModes: capped(lesson.failureModes, 300),
     failureModesTruncated: lesson.failureModes.length > LESSON_LIST_FIELD_MAX,
-    scope: lesson.scope === undefined ? null : sanitizeOperationString(lesson.scope, 500),
+    scope: lesson.scope === undefined ? null : sanitizeOperationString(lesson.scope, 500, keepPaths),
     validation: capped(lesson.validation ?? [], 500),
-    reconsiderWhen: lesson.reconsiderWhen === undefined ? null : sanitizeOperationString(lesson.reconsiderWhen, 500),
+    reconsiderWhen: lesson.reconsiderWhen === undefined ? null : sanitizeOperationString(lesson.reconsiderWhen, 500, keepPaths),
     validVersions: capped(lesson.validVersions ?? [], 120),
     recallEnabled: lesson.recallEnabled ?? true,
     // Set when a runbook absorbed this lesson: revise the runbook, not this one.
@@ -2116,8 +2116,13 @@ function isoDate(value: unknown): string | undefined {
   return undefined;
 }
 
-function jsonResult(payload: Record<string, unknown>): ToolResult {
-  return textResult(JSON.stringify(sanitizeOperationOutput(payload), null, 2));
+/**
+ * keepPaths is for a lesson body only: its steps are followed, and an update
+ * proposal copies them back, so a masked path would be lost for good.
+ * Credentials are masked either way.
+ */
+function jsonResult(payload: Record<string, unknown>, options: { keepPaths?: boolean } = {}): ToolResult {
+  return textResult(JSON.stringify(sanitizeOperationOutput(payload, 0, options.keepPaths), null, 2));
 }
 
 function sanitizeOperationRecord(input: Record<string, unknown>): Record<string, unknown> {
@@ -2151,16 +2156,16 @@ function compactRecord(input: unknown, maxEntries: number): Record<string, unkno
   return compacted;
 }
 
-function sanitizeOperationOutput(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return sanitizeOperationString(value, 1000);
+function sanitizeOperationOutput(value: unknown, depth = 0, keepPaths = false): unknown {
+  if (typeof value === 'string') return sanitizeOperationString(value, 1000, keepPaths);
   if (value instanceof Date) return value.toISOString();
   if (depth >= 4) return '[truncated]';
-  if (Array.isArray(value)) return value.slice(0, 25).map((item) => sanitizeOperationOutput(item, depth + 1));
+  if (Array.isArray(value)) return value.slice(0, 25).map((item) => sanitizeOperationOutput(item, depth + 1, keepPaths));
   if (isPlainRecord(value)) {
     return Object.fromEntries(
       Object.entries(value)
         .slice(0, 30)
-        .map(([key, item]) => [sanitizeOperationKey(key), sanitizeOperationOutput(item, depth + 1)])
+        .map(([key, item]) => [sanitizeOperationKey(key), sanitizeOperationOutput(item, depth + 1, keepPaths)])
     );
   }
   return value;
@@ -2173,14 +2178,14 @@ function sanitizeOperationKey(key: string): string {
   return sanitizeOperationString(key, 120);
 }
 
-function sanitizeOperationString(value: string, maxLength: number): string {
+function sanitizeOperationString(value: string, maxLength: number, keepPaths = false): string {
   // Per field, before JSON.stringify escapes controls into text that the
   // result-level pass cannot see but a JSON consumer decodes back. First, so an
   // invisible character cannot split a secret's name past the masking below.
   const visible = sanitizeRecallText(value);
   const masked = maskSensitiveInput({ value: visible }).value;
   const asString = typeof masked === 'string' ? masked : visible;
-  const scrubbed = asString
+  const scrubbed = keepPaths ? maskUrlCredentials(asString) : asString
     .replace(/[A-Za-z]:[\\/][^\s'"`<>)]*/g, '[path]')
     .replace(/~[\\/][^\s'"`<>)]*/g, '[path]')
     .replace(/(^|[\s([{=,:;])\/(?!\/)[^\s'"`<>)]*/g, '$1[path]');

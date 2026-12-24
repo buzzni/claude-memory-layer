@@ -38,7 +38,8 @@ import { startServer, stopServer, isServerRunning } from '../server/index.js';
 import { SQLiteEventStore } from '../../core/sqlite-event-store.js';
 import { createSQLiteDatabase, sqliteAll, sqliteClose, sqliteGet, type SQLiteDatabase } from '../../core/sqlite-wrapper.js';
 import { MongoSyncWorker, type MongoSyncDirection } from '../../core/mongo-sync-worker.js';
-import { applyPrivacyFilterUntilSettled, maskSensitiveInput } from '../../core/privacy/filter.js';
+import { sanitizeRecallText } from '../../core/recall-sanitizer.js';
+import { applyPrivacyFilterUntilSettled, maskSensitiveInput, maskUrlCredentials } from '../../core/privacy/filter.js';
 import { EventTypeSchema, type Config } from '../../core/types.js';
 import {
   ActionRepository,
@@ -835,16 +836,16 @@ function sanitizeOperationRecord(input: Record<string, unknown>): Record<string,
   return compactOperationRecord(maskSensitiveInput(input), 30);
 }
 
-function sanitizeOperationOutput(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return sanitizeOperationString(value, 1000);
+function sanitizeOperationOutput(value: unknown, depth = 0, lessonBody = false): unknown {
+  if (typeof value === 'string') return sanitizeOperationString(value, 1000, lessonBody);
   if (value instanceof Date) return value.toISOString();
   if (depth >= 4) return '[truncated]';
-  if (Array.isArray(value)) return value.slice(0, 25).map((item) => sanitizeOperationOutput(item, depth + 1));
+  if (Array.isArray(value)) return value.slice(0, 25).map((item) => sanitizeOperationOutput(item, depth + 1, lessonBody));
   if (isOperationRecord(value)) {
     return Object.fromEntries(
       Object.entries(value)
         .slice(0, 30)
-        .map(([key, item]) => [sanitizeOperationKey(key), sanitizeOperationOutput(item, depth + 1)])
+        .map(([key, item]) => [sanitizeOperationKey(key), sanitizeOperationOutput(item, depth + 1, lessonBody)])
     );
   }
   return value;
@@ -857,12 +858,14 @@ function sanitizeOperationKey(key: string): string {
   return sanitizeOperationString(key, 120);
 }
 
-function sanitizeOperationString(value: string, maxLength: number): string {
-  const masked = maskSensitiveInput({ value }).value;
-  const asString = typeof masked === 'string' ? masked : String(value);
+function sanitizeOperationString(value: string, maxLength: number, lessonBody = false): string {
+  // An agent reads a lesson body, so it goes through what mem-lesson-get does.
+  const visible = lessonBody ? sanitizeRecallText(value) : value;
+  const masked = maskSensitiveInput({ value: visible }).value;
+  const asString = typeof masked === 'string' ? masked : String(visible);
   // Until settled (#311): every value an operation command stores ends here.
   const privacyFiltered = applyPrivacyFilterUntilSettled(asString, OPERATION_PRIVACY_CONFIG).content;
-  const scrubbed = privacyFiltered
+  const scrubbed = lessonBody ? maskUrlCredentials(privacyFiltered) : privacyFiltered
     .replace(/[A-Za-z]:[\\/][^\s'"`<>)]*/g, '[path]')
     .replace(/~[\\/][^\s'"`<>)]*/g, '[path]')
     .replace(/(^|[\s([{=,:;])\/(?!\/)[^\s'"`<>)]*/g, '$1[path]');
@@ -959,8 +962,8 @@ function formatOperationLesson(lesson: {
   };
 }
 
-function writeOperationOutput(payload: Record<string, unknown>, options: OperationJsonOption): void {
-  const safePayload = sanitizeOperationOutput(payload) as Record<string, unknown>;
+function writeOperationOutput(payload: Record<string, unknown>, options: OperationJsonOption, lessonBody = false): void {
+  const safePayload = sanitizeOperationOutput(payload, 0, lessonBody) as Record<string, unknown>;
   if (options.json) {
     process.stdout.write(`${JSON.stringify(safePayload, null, 2)}\n`);
     return;
@@ -2572,7 +2575,8 @@ lessonCommand
         lesson: { lessonId, revision, name, trigger, steps, failureModes, validation, scope, reconsiderWhen, validVersions, recallEnabled }
       };
     });
-    writeOperationOutput(payload, { json: true });
+    // Its steps are followed as written, so their paths and URLs stay (as in mem-lesson-get).
+    writeOperationOutput(payload, { json: true }, true);
   }, 'Lesson show'));
 
 lessonCommand

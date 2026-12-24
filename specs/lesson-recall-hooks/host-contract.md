@@ -170,6 +170,8 @@ target moved since. The audit entry records the full previous and new lesson
 (steps, failure modes, scope, validation, reconsider-when, valid versions).
 `mem-lesson-get` returns the lesson `revision` and every field an update
 replaces, with up to 20 steps and failure modes and explicit truncation flags.
+Its text keeps file paths and URLs, because an update copies it back;
+credentials in it stay masked. `claude-memory-layer lesson show` does the same.
 
 `listCandidates` and `reviewStatus` add `updateTarget` to an update candidate:
 `{ available: true, lessonId, currentRevision, name, trigger, steps,
