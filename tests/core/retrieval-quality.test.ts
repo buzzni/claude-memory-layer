@@ -58,7 +58,18 @@ describe('isContentFreeAnswer', () => {
     '어느 방법으로 진행할지 아래 카드에서 골라 주세요. <!--sc-memory: none-->',
     "You've hit your weekly limit · resets 2am (Asia/Seoul)",
     'Failed to authenticate: OAuth session expired and could not be refreshed',
-    '📎 참고한 기억: 운영 DB 읽기 전용 조회 방법'
+    '📎 참고한 기억: 운영 DB 읽기 전용 조회 방법',
+    'PR #43에 자동 리뷰가 남긴 것이 있는지 먼저 확인합니다.',
+    '먼저 앱이 왜 버튼을 누르게 하는지 코드에서 찾습니다.',
+    'Still running. Waiting for it before committing.',
+    'CI가 아직 진행 중입니다. 완료 알림을 기다립니다.',
+    '설정 화면 구조를 추가로 조사 중입니다.',
+    '리뷰 에이전트가 아직 돌고 있습니다. 끝나면 결과를 보고 고친 뒤 커밋하겠습니다.',
+    '봇 판정 대기와 CI 확인을 백그라운드에서 돌리고 있어요. 둘 중 하나가 끝나면 이어서 처리할게요.',
+    '적대적 리뷰 에이전트가 실행 중입니다. 결과가 오면 반영하겠습니다.',
+    "The scheduled check is running in the background. I'll summarize the results as soon as it finishes.",
+    "The review is still running. Once it finishes, I'll apply the findings.",
+    "I'm waiting on the three analysis results; I'll write the proposal once they arrive."
   ])('is true for an answer that states nothing: %s', (content) => {
     expect(isContentFreeAnswer(content)).toBe(true);
   });
@@ -78,6 +89,29 @@ describe('isContentFreeAnswer', () => {
     '서버가 토큰의 만료 시간을 확인합니다.',
     "Let's go with PostgreSQL for the store.",
     "I'll keep the old column, because the dashboard still reads it.",
+    '백업은 매일 새벽 별도 서버에서 돌고 있습니다.',
+    '배포 스크립트는 먼저 태그와 버전이 같은지 확인합니다.',
+    '서버가 서명을 확인하고, 틀리면 요청을 거절합니다.',
+    '두 번째 조사도 끝났고, 남은 것은 쇼핑 비서 조사입니다. 끝나면 정리하겠습니다.',
+    'The semantic daemon is running on the Homebrew copy.',
+    '운영 서버는 8080 포트에서 실행 중입니다.',
+    '결제 기능은 심사팀이 검토 중입니다.',
+    '이제 서버가 서명이 맞는지 확인합니다.',
+    '로그인은 토큰을 쿠키에 보관하고, 테스트부터 쓰겠습니다.',
+    '로그인 버그를 고치고, 배포했습니다.',
+    '결제 장애는 카드사에서 조사 중입니다.',
+    '마이그레이션 작업은 운영팀이 진행 중입니다.',
+    '운영 DB는 아직 구버전 엔진으로 돌고 있습니다.',
+    '테스트 서버는 도커로 실행 중입니다.',
+    'CI는 자체 러너에서 돌고 있습니다.',
+    'The old Mongo cluster is still running.',
+    'The migration to Postgres is still in progress.',
+    'First, checking the signature prevents replay attacks.',
+    'Now reading from the replica is disabled.',
+    "When the cache is cold the query scans the whole table, I'll add an index.",
+    'The sync worker on port 4100 is running in the background',
+    'Checking accounts are stored in the ledger table.',
+    'Before a release the script checks the tag, and I\'ll note that main is protected.',
     `I'll ${'explain the design in detail and '.repeat(12)}stop.`
   ])('is false for an answer that states something: %s', (content) => {
     expect(isContentFreeAnswer(content)).toBe(false);
