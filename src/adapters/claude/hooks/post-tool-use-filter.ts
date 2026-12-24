@@ -4,6 +4,8 @@
  * the store, so the hook entries can drop the rest without loading it.
  */
 
+import * as path from 'path';
+
 import { readStdin, readNumberEnv } from './hook-runtime.js';
 import type { PostToolUseFailureInput, PostToolUseInput, Config } from '../../../core/types.js';
 
@@ -107,10 +109,23 @@ export function isToolSuccess(response: PostToolUseInput['tool_response']): bool
 }
 
 /**
- * DEFAULT_CONFIG with the env blocklist override applied, or null when calls
- * of this tool are not stored at all.
+ * Whether the call names a file in the notes Claude Code keeps for itself,
+ * `<config>/projects/<project>/memory/`. A stored call would keep the note's
+ * text, and send it along with a sync: a file tool in its input, a command in
+ * what it writes or prints.
  */
-function observedToolConfig(toolName: string): Config['toolObservation'] | null {
+function namesClaudeNotes(toolInput: PostToolUseInput['tool_input'] | undefined): boolean {
+  const config = path.basename(process.env.CLAUDE_CONFIG_DIR || '.claude').replace(/\W/g, '\\$&');
+  const notes = new RegExp(`${config}[\\\\/]projects[\\\\/][^\\\\/\\s]+[\\\\/]memory(?![\\w-])`);
+  return [toolInput?.file_path, toolInput?.path, toolInput?.command]
+    .some((value) => typeof value === 'string' && notes.test(value));
+}
+
+/**
+ * DEFAULT_CONFIG with the env blocklist override applied, or null when this
+ * call is not stored whatever its output.
+ */
+function observedToolConfig(input: Pick<PostToolUseInput, 'tool_name' | 'tool_input'>): Config['toolObservation'] | null {
   const config = { ...DEFAULT_CONFIG };
 
   // Allow env-based blocklist override
@@ -124,8 +139,8 @@ function observedToolConfig(toolName: string): Config['toolObservation'] | null 
     return null;
   }
 
-  // 2. Check if tool is excluded
-  if (config.excludedTools?.includes(toolName)) {
+  // 2. Check if tool is excluded, or the call is about Claude Code's own notes
+  if (config.excludedTools?.includes(input.tool_name) || namesClaudeNotes(input.tool_input)) {
     return null;
   }
 
@@ -146,7 +161,7 @@ export async function readToolObservationInput(): Promise<PostToolUseInput | nul
     return null;
   }
 
-  const config = observedToolConfig(input.tool_name);
+  const config = observedToolConfig(input);
   if (!config) {
     return null;
   }
@@ -188,7 +203,7 @@ export async function readToolFailureInput(): Promise<PostToolUseFailureInput | 
     return null;
   }
 
-  const config = observedToolConfig(input.tool_name);
+  const config = observedToolConfig(input);
   if (!config || config.storeOnlyOnSuccess) {
     return null;
   }

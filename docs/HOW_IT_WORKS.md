@@ -40,7 +40,7 @@ SQLite is the canonical source of truth and LanceDB is a derived accelerator tha
 |---|---|
 | SessionStart | Loads project context for the new session |
 | UserPromptSubmit | Stores the prompt and searches related memories to inject |
-| PostToolUse | Stores tool observations (tool input and output) |
+| PostToolUse | Stores tool observations (tool input and output), except calls that read or write [Claude Code's own notes](CODEX_AND_HERMES.md#automatic-memory-with-lifecycle-hooks-opt-in) |
 | PostToolUseFailure | Stores a tool call that failed while running, as a tool observation with `success: false` and the error text ([below](#failed-tool-calls)) |
 | PreCompact | Saves a checkpoint of where the session stood right before Claude Code compacts the context ([below](#compaction-checkpoint)) |
 | PreToolUse | Edit tools only, off unless `preEditCheck` is enabled: before a file is edited, adds what earlier sessions left about it ([below](#pre-edit-check)) |
