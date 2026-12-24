@@ -178,7 +178,6 @@ export function createMemoryServiceComposition(
     eventStore: engineServices.sqliteStore as unknown as EventStore,
     vectorStore: engineServices.vectorStore,
     embedder: engineServices.embedder,
-    retriever: engineServices.retriever,
     graduation: engineServices.graduation,
     endlessMemoryServices,
     sharedMemoryServices,

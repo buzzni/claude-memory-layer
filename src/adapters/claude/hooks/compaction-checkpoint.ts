@@ -41,13 +41,6 @@ const MAX_TOOL_OBSERVATION_CHARS = 64 * 1024;
 const PROMPT_CHARS = 300;
 const RESPONSE_CHARS = 600;
 
-/**
- * How long after it is saved a checkpoint still describes the compaction that
- * follows. SessionStart fires as soon as the summary is written; an older
- * checkpoint belongs to an earlier compaction whose PreCompact succeeded when
- * this one's did not.
- */
-export const COMPACTION_CHECKPOINT_MAX_AGE_MS = 10 * 60 * 1000;
 /** A clock stepped back this far still accepts the checkpoint; further, it reads as from the future. */
 export const COMPACTION_CHECKPOINT_MAX_FUTURE_SKEW_MS = 60 * 1000;
 
@@ -177,10 +170,17 @@ function safeStrings(value: unknown): string[] {
     : [];
 }
 
-/** This session's latest compaction checkpoint, or null when there is no current one. */
+/**
+ * The checkpoint of the compaction that just finished, or null when it has none.
+ *
+ * Its age says nothing: Claude Code can write the summary while the
+ * conversation goes on, and put it in place hours later. One saved before the
+ * previous compaction belongs to that one, and this one's PreCompact failed.
+ */
 export async function readCompactionCheckpoint(
   cwd: string,
   sessionId: string,
+  lastCompactedAt?: Date,
   now: Date = new Date()
 ): Promise<CompactionCheckpoint | null> {
   const dbPath = storeDbPath(cwd);
@@ -193,8 +193,10 @@ export async function readCompactionCheckpoint(
     const latest = checkpoints.find((checkpoint) => checkpoint.sessionId === sessionId
       && checkpoint.stateJson.kind === CHECKPOINT_KIND);
     if (!latest) return null;
-    const age = now.getTime() - latest.createdAt.getTime();
-    if (!Number.isFinite(age) || age > COMPACTION_CHECKPOINT_MAX_AGE_MS || age < -COMPACTION_CHECKPOINT_MAX_FUTURE_SKEW_MS) {
+    const savedAt = latest.createdAt.getTime();
+    if (!Number.isFinite(savedAt)
+      || savedAt > now.getTime() + COMPACTION_CHECKPOINT_MAX_FUTURE_SKEW_MS
+      || (lastCompactedAt && savedAt <= lastCompactedAt.getTime())) {
       return null;
     }
 
@@ -220,7 +222,8 @@ export async function readCompactionCheckpoint(
 export function formatCompactionCheckpointContext(checkpoint: CompactionCheckpoint): string {
   let context = '## Before Compaction\n\n'
     + `The conversation was just compacted (${singleLineRecallText(checkpoint.trigger)}). `
-    + `This is where it stood, saved at ${checkpoint.createdAt.toISOString()} right before the compaction:\n\n`;
+    + `This is where it stood at ${checkpoint.createdAt.toISOString()}, when the compaction started. `
+    + 'Messages after that time are newer than this:\n\n';
   if (checkpoint.recentPrompts.length > 0) {
     context += '- Recent requests, oldest first:\n';
     for (const prompt of checkpoint.recentPrompts) context += `  - ${singleLineRecallText(prompt)}\n`;

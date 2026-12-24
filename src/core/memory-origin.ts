@@ -67,13 +67,13 @@
  * `unknown` are also kept out of automatic injection; `imported` is only
  * labelled.
  *
- * Graduation (L1+) does not change the class. A memory graduates by being
- * retrieved often, and an injected memory is retrieved again by being
- * injected, so trusting graduated rows would let a poisoned row earn trust by
- * being recalled. Lessons stay `derived` whether curated or extracted: both
- * are rewritten text that a person can list and edit, not raw captured bytes.
- * A lesson read from a shared export file is `imported`: the file is text
- * from outside this store, whatever review it had where it was committed.
+ * Graduation (L1+) does not change the class. A memory graduates when answers
+ * name it as used, so trusting graduated rows would let a poisoned row earn
+ * trust by talking one agent into using it. Lessons stay `derived` whether
+ * curated or extracted: both are rewritten text that a person can list and
+ * edit, not raw captured bytes. A lesson read from a shared export file is
+ * `imported`: the file is text from outside this store, whatever review it had
+ * where it was committed.
  */
 
 export const MEMORY_ORIGINS = ['user', 'assistant', 'derived', 'imported', 'tool', 'unknown'] as const;

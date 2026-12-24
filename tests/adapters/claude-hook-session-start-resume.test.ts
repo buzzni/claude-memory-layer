@@ -6,7 +6,7 @@ import { join } from 'node:path';
 /**
  * A resumed session reloads its own transcript, so SessionStart must not spend
  * the recent-memory slots on that session's events. After a compaction the
- * transcript is only a summary, so those events stay eligible.
+ * transcript is only a summary, so those events are the ones that come back.
  */
 
 const fixture = vi.hoisted(() => ({
@@ -53,10 +53,10 @@ function createService() {
     listProjectLessonInjections: vi.fn().mockResolvedValue([]),
     getSessionStartLessonUsage: vi.fn().mockResolvedValue(new Map()),
     listProjectRunbookIds: vi.fn().mockResolvedValue([]),
-    getRecentEvents: vi.fn().mockResolvedValue([
+    getRecentEvents: vi.fn(async (_limit: number, options?: { sessionId?: string }) => [
       answer('own', 'session-now', OWN_ANSWER, '2026-11-07T01:00:00.000Z'),
       answer('past', 'session-past', PAST_ANSWER, '2026-11-01T01:00:00.000Z')
-    ]),
+    ].filter((event) => !options?.sessionId || event.sessionId === options.sessionId)),
     recordRetrieval: vi.fn().mockResolvedValue(undefined),
     recordQueryTrace: vi.fn().mockResolvedValue('trace-id'),
     recordDeliveryOutcome: vi.fn().mockResolvedValue(1),
@@ -103,11 +103,15 @@ describe('SessionStart recent memories by start source', () => {
     expect(context).not.toContain(OWN_ANSWER);
   });
 
-  it('keeps the session’s own events after a compaction', async () => {
+  it('brings back only the session’s own events after a compaction', async () => {
     const context = await sessionStartContext('compact');
 
     expect(context).toContain(OWN_ANSWER);
-    expect(context).toContain(PAST_ANSWER);
+    expect(context).not.toContain(PAST_ANSWER);
+  });
+
+  it('starts a new session with the memories of the others', async () => {
+    expect(await sessionStartContext('startup')).toContain(PAST_ANSWER);
   });
 
   it('keeps them on resume when CLAUDE_MEMORY_INJECT_SAME_SESSION=true', async () => {

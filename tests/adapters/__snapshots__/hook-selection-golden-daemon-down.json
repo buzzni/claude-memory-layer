@@ -67,7 +67,8 @@
         "triggerType": "user_prompt",
         "deliveryClient": "claude-hook",
         "requestId": "claude-hook:session-golden:<turn-id>",
-        "injectedContent": "SessionStart grounding recovered to 0.19 after PR #57 restored the ranking."
+        "injectedContent": "SessionStart grounding recovered to 0.19 after PR #57 restored the ranking.",
+        "shownNumber": 1
       }
     ]
   ],

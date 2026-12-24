@@ -110,6 +110,21 @@ describe('hook-path grounding replay (fixture mode)', () => {
     expect(query('current', 'trace-r2b')).toMatch(/^Previous user: Why does the vector outbox drain stall/);
   });
 
+  it('leaves out a past search for a short follow-up, which the hook no longer searches for', async () => {
+    const dir = tempDir();
+    const searched = fixture.traces.find((trace) => trace.traceId === 'trace-r2b')!;
+    await buildFixtureStore({
+      ...fixture,
+      traces: [...fixture.traces, { ...searched, traceId: 'trace-short', createdAt: '2026-10-01 10:08:00', rawQueryText: 'continue' }]
+    }, dir);
+    const replayed = async (limit?: number) => (await runHookGroundingReplay({
+      storagePath: dir, projectHash: fixture.projectHash, semantic: 'off', arms: [DEFAULT_REPLAY_ARMS[0]], limit
+    })).arms[0].results.map((result) => result.traceId);
+
+    expect(await replayed()).toEqual(fixture.traces.map((trace) => trace.traceId));
+    expect(await replayed(fixture.traces.length)).toEqual(fixture.traces.map((trace) => trace.traceId));
+  }, 60_000);
+
   it('never lets a lane see an answer written after the trace', () => {
     // Written in another session, so only the time bound can hide it at r5.
     const laterAnswer = ids.get('parallel-ledger-answer')!;

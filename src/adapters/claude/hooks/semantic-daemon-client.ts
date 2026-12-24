@@ -89,10 +89,9 @@ export async function retrieveSemanticMemories(
 }
 
 /**
- * Ask the long-lived daemon to schedule graduation after the hook has durably
- * recorded which strict-filtered memories were actually injected.  Waiting
- * only for this local acknowledgement removes the access-recording race; the
- * graduation pass itself remains outside the hook response path.
+ * Ask the long-lived daemon to raise the levels of the memories earlier
+ * answers used. Only its acknowledgement is waited for; the graduation pass
+ * itself remains outside the hook response path.
  */
 export async function scheduleSemanticGraduation(
   sessionId: string,

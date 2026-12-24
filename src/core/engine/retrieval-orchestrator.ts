@@ -139,6 +139,7 @@ export interface RetrievalAccessStore {
       memoryProjectId?: string | null;
       deliveryStatus?: DeliveryStatus;
       deliveryEvidence?: DeliveryEvidenceSource;
+      shownNumber?: number;
     } & RetrievalTelemetryContext
   ): Promise<void>;
   recordDeliveryOutcome?(input: {
@@ -325,6 +326,7 @@ export class RetrievalOrchestrator {
       memoryProjectId?: string | null;
       deliveryStatus?: DeliveryStatus;
       deliveryEvidence?: DeliveryEvidenceSource;
+      shownNumber?: number;
     } & RetrievalTelemetryContext
   ): Promise<void> {
     await this.deps.initialize();

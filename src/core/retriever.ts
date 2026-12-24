@@ -9,7 +9,6 @@ import { Embedder } from './embedder.js';
 import { Matcher } from './matcher.js';
 import { SharedStore } from './shared-store.js';
 import { SharedVectorStore } from './shared-vector-store.js';
-import { GraduationPipeline } from './graduation.js';
 import { FacetRepository } from './operations/facet-repository.js';
 import { FacetDimensionSchema, type FacetDimension } from './operations/facets.js';
 import {
@@ -212,7 +211,6 @@ export class Retriever {
   private readonly matcher: Matcher;
   private sharedStore?: SharedStore;
   private sharedVectorStore?: SharedVectorStore;
-  private graduation?: GraduationPipeline;
   private queryRewriter?: (query: string) => Promise<string | null>;
   private readonly queryGraphExpansionEnabled: boolean;
   private readonly sessionFileLinkEnabled: boolean;
@@ -232,10 +230,6 @@ export class Retriever {
     this.sharedVectorStore = sharedOptions?.sharedVectorStore;
     this.queryGraphExpansionEnabled = sharedOptions?.queryGraphExpansionEnabled === true;
     this.sessionFileLinkEnabled = sharedOptions?.sessionFileLinkEnabled === true;
-  }
-
-  setGraduationPipeline(graduation: GraduationPipeline): void {
-    this.graduation = graduation;
   }
 
   setSharedStores(sharedStore: SharedStore, sharedVectorStore: SharedVectorStore): void {
@@ -1252,10 +1246,6 @@ export class Retriever {
     for (const result of results) {
       const event = eventMap.get(result.eventId);
       if (!event) continue;
-
-      if (this.graduation) {
-        this.graduation.recordAccess(event.id, options.sessionId || 'unknown', result.score);
-      }
 
       let sessionContext: string | undefined;
       if (options.includeSessionContext) {

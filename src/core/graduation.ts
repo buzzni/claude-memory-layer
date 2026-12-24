@@ -17,7 +17,7 @@ import type {
 } from './types.js';
 
 export interface GraduationCriteria {
-  minAccessCount: number;
+  minUses: number;
   minConfidence: number;
   minCrossSessionRefs: number;
   maxAgeDays: number;
@@ -32,25 +32,25 @@ export interface LevelCriteria {
 
 const DEFAULT_CRITERIA: LevelCriteria = {
   L0toL1: {
-    minAccessCount: 1,
+    minUses: 1,
     minConfidence: 0.5,
     minCrossSessionRefs: 0,
     maxAgeDays: 30
   },
   L1toL2: {
-    minAccessCount: 3,
+    minUses: 3,
     minConfidence: 0.7,
     minCrossSessionRefs: 1,
     maxAgeDays: 60
   },
   L2toL3: {
-    minAccessCount: 5,
+    minUses: 5,
     minConfidence: 0.85,
     minCrossSessionRefs: 2,
     maxAgeDays: 90
   },
   L3toL4: {
-    minAccessCount: 10,
+    minUses: 10,
     minConfidence: 0.92,
     minCrossSessionRefs: 3,
     maxAgeDays: 180
@@ -59,8 +59,9 @@ const DEFAULT_CRITERIA: LevelCriteria = {
 
 export interface EventMetrics {
   eventId: string;
-  accessCount: number;
-  lastAccessed: Date;
+  /** How many times the memory was shown and an answer named it. */
+  uses: number;
+  lastUsed: Date;
   crossSessionRefs: number;
   confidence: number;
 }
@@ -83,55 +84,9 @@ export class GraduationPipeline {
     };
   }
 
-  // Track which sessions have accessed each event
-  private readonly sessionAccesses: Map<string, Set<string>> = new Map();
-
-  /**
-   * Record an access to an event (used for graduation scoring)
-   */
-  recordAccess(eventId: string, fromSessionId: string, confidence: number = 1.0): void {
-    const existing = this.metrics.get(eventId);
-
-    // Track sessions that have accessed this event
-    if (!this.sessionAccesses.has(eventId)) {
-      this.sessionAccesses.set(eventId, new Set());
-    }
-    const sessions = this.sessionAccesses.get(eventId)!;
-    const isNewSession = !sessions.has(fromSessionId);
-    sessions.add(fromSessionId);
-
-    if (existing) {
-      existing.accessCount++;
-      existing.lastAccessed = new Date();
-      existing.confidence = Math.max(existing.confidence, confidence);
-      // Update cross-session references count
-      if (isNewSession && sessions.size > 1) {
-        existing.crossSessionRefs = sessions.size - 1;
-      }
-    } else {
-      this.metrics.set(eventId, {
-        eventId,
-        accessCount: 1,
-        lastAccessed: new Date(),
-        crossSessionRefs: 0,
-        confidence
-      });
-    }
-  }
-
-  /**
-   * Restore durable access evidence before a bounded worker run.  Hooks and
-   * one-shot CLI workers do not share a process, so relying only on the
-   * in-memory map would make every fresh `process` invocation ineligible.
-   */
+  /** Take over the stored use evidence, which is all a graduation goes by. */
   hydrateMetrics(metrics: EventMetrics[]): void {
-    for (const metric of metrics) {
-      if (metric.accessCount <= 0) continue;
-      const existing = this.metrics.get(metric.eventId);
-      if (!existing || metric.accessCount >= existing.accessCount) {
-        this.metrics.set(metric.eventId, { ...metric });
-      }
-    }
+    for (const metric of metrics) this.metrics.set(metric.eventId, metric);
   }
 
   /**
@@ -267,10 +222,10 @@ export class GraduationPipeline {
     metrics: EventMetrics,
     criteria: GraduationCriteria
   ): { passed: boolean; reason?: string } {
-    if (metrics.accessCount < criteria.minAccessCount) {
+    if (metrics.uses < criteria.minUses) {
       return {
         passed: false,
-        reason: `Access count ${metrics.accessCount} < ${criteria.minAccessCount}`
+        reason: `Uses ${metrics.uses} < ${criteria.minUses}`
       };
     }
 
@@ -288,7 +243,7 @@ export class GraduationPipeline {
       };
     }
 
-    const ageDays = (Date.now() - metrics.lastAccessed.getTime()) / (1000 * 60 * 60 * 24);
+    const ageDays = (Date.now() - metrics.lastUsed.getTime()) / (1000 * 60 * 60 * 24);
     if (ageDays > criteria.maxAgeDays) {
       return {
         passed: false,

@@ -89,9 +89,9 @@ async function runPreCompact(input: Record<string, unknown>): Promise<string> {
   return main();
 }
 
-async function checkpointFor(sessionId: string, now?: Date) {
+async function checkpointFor(sessionId: string, options: { lastCompactedAt?: Date; now?: Date } = {}) {
   const { readCompactionCheckpoint } = await import('../../src/adapters/claude/hooks/compaction-checkpoint.js');
-  return readCompactionCheckpoint(project, sessionId, now);
+  return readCompactionCheckpoint(project, sessionId, options.lastCompactedAt, options.now);
 }
 
 /** Every text column the checkpoint write touched, for leak checks. */
@@ -238,7 +238,7 @@ describe('PreCompact hook', () => {
   });
 });
 
-describe('compaction checkpoint age', () => {
+describe('the compaction a checkpoint belongs to', () => {
   const SAVED_AT = new Date('2026-11-17T03:00:00.000Z');
 
   async function saveAt(at: Date): Promise<void> {
@@ -248,20 +248,22 @@ describe('compaction checkpoint age', () => {
     vi.useRealTimers();
   }
 
-  it('is used up to exactly the maximum age and not a millisecond later', async () => {
-    const { COMPACTION_CHECKPOINT_MAX_AGE_MS } = await import('../../src/adapters/claude/hooks/compaction-checkpoint.js');
+  it('is the first one that finished after it was saved, however late that was', async () => {
     await saveAt(SAVED_AT);
+    const before = new Date(SAVED_AT.getTime() - 1);
+    const after = new Date(SAVED_AT.getTime() + 1);
+    const nextDay = new Date(SAVED_AT.getTime() + 24 * 60 * 60_000);
 
-    expect(await checkpointFor('session-a', new Date(SAVED_AT.getTime() + COMPACTION_CHECKPOINT_MAX_AGE_MS))).not.toBeNull();
-    expect(await checkpointFor('session-a', new Date(SAVED_AT.getTime() + COMPACTION_CHECKPOINT_MAX_AGE_MS + 1))).toBeNull();
+    expect(await checkpointFor('session-a', { lastCompactedAt: before, now: nextDay })).not.toBeNull();
+    expect(await checkpointFor('session-a', { lastCompactedAt: after, now: nextDay })).toBeNull();
   });
 
   it('tolerates a small backward clock step but not a checkpoint from the future', async () => {
     const { COMPACTION_CHECKPOINT_MAX_FUTURE_SKEW_MS } = await import('../../src/adapters/claude/hooks/compaction-checkpoint.js');
     await saveAt(SAVED_AT);
 
-    expect(await checkpointFor('session-a', new Date(SAVED_AT.getTime() - COMPACTION_CHECKPOINT_MAX_FUTURE_SKEW_MS))).not.toBeNull();
-    expect(await checkpointFor('session-a', new Date(SAVED_AT.getTime() - COMPACTION_CHECKPOINT_MAX_FUTURE_SKEW_MS - 1))).toBeNull();
+    expect(await checkpointFor('session-a', { now: new Date(SAVED_AT.getTime() - COMPACTION_CHECKPOINT_MAX_FUTURE_SKEW_MS) })).not.toBeNull();
+    expect(await checkpointFor('session-a', { now: new Date(SAVED_AT.getTime() - COMPACTION_CHECKPOINT_MAX_FUTURE_SKEW_MS - 1) })).toBeNull();
   });
 
   it('ignores a checkpoint whose saved time does not parse', async () => {
@@ -270,7 +272,7 @@ describe('compaction checkpoint age', () => {
     db.prepare("UPDATE memory_checkpoints SET created_at = 'not a date'").run();
     db.close();
 
-    expect(await checkpointFor('session-a', SAVED_AT)).toBeNull();
+    expect(await checkpointFor('session-a', { now: SAVED_AT })).toBeNull();
   });
 });
 

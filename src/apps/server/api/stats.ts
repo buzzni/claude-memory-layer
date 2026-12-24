@@ -19,6 +19,7 @@ import {
   safeRatio,
   round,
   computeSessionTurnCount,
+  promptsToSearch,
   type KpiWindow
 } from './stats-metrics.js';
 import { hashProjectPath } from '../../../core/registry/project-path.js';
@@ -1129,7 +1130,7 @@ function computeMemoryUsefulnessSummary(
   limits: { eventsLimit?: number; tracesLimit?: number } = {}
 ) {
   const windowEvents = events.filter((event) => inWindow(event, now, window));
-  const prompts = windowEvents.filter((event) => event.eventType === 'user_prompt');
+  const prompts = promptsToSearch(windowEvents);
   const promptCount = prompts.length;
   const memoryCheckedPrompts = prompts.filter((prompt) => (prompt.metadata as any)?.adherence?.checked).length;
 
@@ -1276,7 +1277,7 @@ function computeMemoryUsefulnessSummary(
 }
 
 function computeKpiMetrics(events: MemoryEvent[], usefulRecallRate: number): KpiMetrics {
-  const prompts = events.filter((e) => e.eventType === 'user_prompt');
+  const prompts = promptsToSearch(events);
   const promptCount = prompts.length;
   const memoryHitPrompts = prompts.filter((p) => (p.metadata as any)?.adherence?.checked).length;
   const memoryHitRate = round(safeRatio(memoryHitPrompts, promptCount));
@@ -2132,7 +2133,7 @@ statsRouter.get('/kpi', async (c) => {
         const dayUsefulRecallRate = dayHelpfulness && dayHelpfulness.totalEvaluated > 0
           ? round(safeRatio(dayHelpfulness.helpful, dayHelpfulness.totalEvaluated))
           : null;
-        const dayPrompts = dayEvents.filter((e) => e.eventType === 'user_prompt');
+        const dayPrompts = promptsToSearch(dayEvents);
         const dayPromptCount = dayPrompts.length;
         const dayMemoryHit = dayPrompts.filter((p) => (p.metadata as any)?.adherence?.checked).length;
 
@@ -2260,16 +2261,16 @@ statsRouter.post('/graduation/run', async (c) => {
 statsRouter.get('/graduation', async (c) => {
   return c.json({
     criteria: {
-      L0toL1: { minAccessCount: 1, minConfidence: 0.5, minCrossSessionRefs: 0, maxAgeDays: 30 },
-      L1toL2: { minAccessCount: 3, minConfidence: 0.7, minCrossSessionRefs: 1, maxAgeDays: 60 },
-      L2toL3: { minAccessCount: 5, minConfidence: 0.85, minCrossSessionRefs: 2, maxAgeDays: 90 },
-      L3toL4: { minAccessCount: 10, minConfidence: 0.92, minCrossSessionRefs: 3, maxAgeDays: 180 }
+      L0toL1: { minUses: 1, minConfidence: 0.5, minCrossSessionRefs: 0, maxAgeDays: 30 },
+      L1toL2: { minUses: 3, minConfidence: 0.7, minCrossSessionRefs: 1, maxAgeDays: 60 },
+      L2toL3: { minUses: 5, minConfidence: 0.85, minCrossSessionRefs: 2, maxAgeDays: 90 },
+      L3toL4: { minUses: 10, minConfidence: 0.92, minCrossSessionRefs: 3, maxAgeDays: 180 }
     },
     description: {
-      accessCount: 'Number of times the memory was retrieved/referenced',
+      uses: 'Number of times the memory was shown and an answer named it on its 📎 line',
       confidence: 'Match confidence score when retrieved (0.0-1.0)',
-      crossSessionRefs: 'Number of different sessions that referenced this memory',
-      maxAgeDays: 'Maximum days since last access (prevents stale promotion)'
+      crossSessionRefs: 'Number of sessions that used the memory, after the first',
+      maxAgeDays: 'Maximum days since the last use (prevents stale promotion)'
     }
   });
 });

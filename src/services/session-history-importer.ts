@@ -22,6 +22,7 @@ import {
   redactPromptForStorage
 } from '../core/prompt-normalizer.js';
 import { showsAllTextOf } from '../core/privacy/index.js';
+import { citedMemoryNumbers } from '../core/retrieval-quality.js';
 import { isHarnessBoilerplate } from '../core/harness-boilerplate.js';
 import { reconcileSessionTranscript } from '../adapters/claude/hooks/session-end-reconcile.js';
 import { isProviderScratchProjectDir } from '../adapters/llm/cli-provider.js';
@@ -466,7 +467,8 @@ export class SessionHistoryImporter {
           originalTimestamp: lastTimestamp,
           turnId: currentTurnId,
           ...(currentTurnTrigger !== 'user' ? { turnTrigger: currentTurnTrigger } : {})
-        }
+        },
+        citedMemoryNumbers(merged)
       );
 
       if (appendResult.success && appendResult.isDuplicate) {

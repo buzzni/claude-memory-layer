@@ -292,6 +292,18 @@ describe('dashboard memory usefulness stats', () => {
     expect(mocks.service.shutdown).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves short follow-ups, which are not searched on purpose, out of the memory check rate', async () => {
+    mocks.service.getEventsAfter.mockResolvedValue([
+      event('p1', 'user_prompt', '2026-05-08T10:00:00.000Z', { adherence: { checked: true, reason: 'first-turn' } }),
+      event('p2', 'user_prompt', '2026-05-08T11:00:00.000Z', { adherence: { checked: false, reason: 'short-follow-up' } }),
+    ]);
+
+    const body = await (await createApp().request('/api/stats/usefulness?window=7d&project=abc12345')).json();
+
+    expect(body.metrics.memoryHitRate).toBe(1);
+    expect(body.counts.promptCount).toBe(1);
+  });
+
   it('distinguishes no telemetry from available telemetry with a zero score', async () => {
     mocks.service.getHelpfulnessStats.mockResolvedValue({
       avgScore: 0,

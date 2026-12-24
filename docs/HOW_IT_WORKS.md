@@ -116,7 +116,9 @@ Right before Claude Code compacts the conversation (manually or automatically), 
 
 The hook always prints nothing, since its output would become instructions for the compaction summary, and it exits 0 on any error, so compaction always proceeds.
 
-When the compaction finishes, SessionStart runs with source `compact` and puts the checkpoint back first, as a "Before Compaction" section. Events the checkpoint quotes are left out of the recent-memory recap, so nothing is injected twice. A checkpoint older than 10 minutes is ignored, because it belongs to an earlier compaction.
+When the compaction finishes, SessionStart runs with source `compact` and puts the checkpoint back first, as a "Before Compaction" section. The recent-memory recap that follows holds only this conversation's own answers and summaries, because they are what the compaction took away ("Earlier in This Conversation"); other conversations' memories are for the start of a new one. Events the checkpoint quotes are left out of the recap, and so are answers given after it, which a compaction keeps in the conversation, so nothing is there twice.
+
+Claude Code can write the summary while the conversation goes on and put it in place hours later, so the checkpoint comes back whatever its age. One saved before the conversation's previous compaction is ignored, because it belongs to that one.
 
 ## Pre-edit check
 
@@ -161,7 +163,11 @@ Each event has a `dedupe_key`, so the same content in the same session is stored
 
 ## Retrieving memories
 
-For each prompt the UserPromptSubmit hook runs a search over the project store (`CLAUDE_MEMORY_RETRIEVAL_MODE`, default `hybrid`: keyword plus semantic), keeps results at or above `CLAUDE_MEMORY_MIN_SCORE` (default 0.4) and retries with `CLAUDE_MEMORY_FALLBACK_MIN_SCORE` (0.3) when nothing matched. See [CONFIGURATION.md](CONFIGURATION.md#recall-tuning-claude-code-hooks).
+For each prompt except a short follow-up, the UserPromptSubmit hook runs a search over the project store (`CLAUDE_MEMORY_RETRIEVAL_MODE`, default `hybrid`: keyword plus semantic), keeps results at or above `CLAUDE_MEMORY_MIN_SCORE` (default 0.4) and retries with `CLAUDE_MEMORY_FALLBACK_MIN_SCORE` (0.3) when nothing matched. See [CONFIGURATION.md](CONFIGURATION.md#recall-tuning-claude-code-hooks).
+
+**Short follow-ups are not searched.** A message of up to 40 characters after the first one ("go ahead", "merged") is about what the conversation just did, which the agent already has. It is searched only when it names something a memory can be looked up by (a PR number, a file, a version, a code name), points to earlier work ("last time") or asks for a fact ("where", "which", "why"). Over two weeks of one person's use, answers cited a memory for 2% of the messages left out this way and for 14% of first messages.
+
+**Nothing is shown twice in a conversation.** A passage shown for an earlier prompt is still in the conversation, so it is left out until a compaction takes it away; another passage of the same memory can still appear. Matches that ranked lower do not take its place. When that leaves nothing, the outcome reason is `already_shown`.
 
 **Tool output is left out of this search**, unless the prompt is a short question that asks for it (up to 200 characters, naming for example `stdout`, `kubectl` or an exit code). Most stored rows are tool output (81% in the two largest stores measured), and full-text search has to read every match to rank any of them. So the store keeps two full-text indexes: `events_fts` with every event, and `events_conversation_fts` without tool output, which answers the same query with about a fifth of the CPU time. A store from before the second index fills it while it is used: each stored event adds the next 100 older rows, and searches read `events_fts` until the last one is in.
 
@@ -184,6 +190,8 @@ Search returns a compact index first. A timeline around a result, and then full 
 ### Citations
 
 Context injected by the hooks and MCP results cite memories as `[mem:abc123]`. The MCP `mem-source-ref` tool resolves a citation to a redacted preview and safe metadata, optionally with the neighboring events of the same session.
+
+The memories injected for a prompt are also numbered. An agent that relied on one ends its answer with a line such as `📎 Recalled: [2] preview port decision`, and storing that answer records the memory as used, which is what [graduation](#graduation) counts. The numbers go on through the whole conversation, so that a number means one memory.
 
 ### Source trust labels
 
@@ -208,7 +216,7 @@ Every recalled memory is classified by where its text came from (`src/core/memor
 
 Only the low-trust classes are labelled, so the common case costs no extra tokens. The label sits outside the memory text, next to the type: `- [tool_observation] [low-trust: tool output] …` in the prompt-time evidence block, `- **date** [low-trust: imported]: …` in the SessionStart recap, `- [low-trust: tool output] Edit on this file failed …` in the [pre-edit check](#pre-edit-check), after the type in `mem-search` and `mem-timeline`, as `Last [low-trust: …]:` on the recent sessions of `mem-context-pack` and `mem-project-timeline`, after the type in CLI `search` and `search --disclosure` (a shared cross-project entry there has no stored row here and shows as unknown origin), and after the type in the endless-mode working set (CLI `endless working-set` and the endless context). Field-style MCP output always carries the class: `origin=…` on `mem-context-pack` memory lines and `mem-source-ref` neighbors, and `Origin:` in `mem-details` and `mem-source-ref`.
 
-Graduation does not change the class. A memory graduates by being retrieved, and an injected memory is retrieved again by being injected, so trusting graduated rows would let a poisoned row earn trust just by being recalled. Summaries and lessons stay `derived` even though they can restate tool output.
+Graduation does not change the class. A memory graduates when answers name it as used, so trusting graduated rows would let a poisoned row earn trust by talking one agent into using it. Summaries and lessons stay `derived` even though they can restate tool output.
 
 Operators can keep `tool` and `unknown` rows out of automatic injection (SessionStart, UserPromptSubmit and the pre-edit check, including the Codex hooks) with an [`operations.json` flag](CONFIGURATION.md#optional-features-operationsjson). The filter runs before ranking, so trusted memories can take the freed slots; a tool row the search did return still seeds the same-turn episode lookup, which then injects that turn's answer. Because ranking (including its score cliff) runs on what is left, the injection with the flag on is **not** a subset of the injection with it off: removing a tool row can let another memory in or change where the cut falls. Requested reads (MCP tools, CLI `search`) are never filtered, only labelled. The PreCompact re-injection quotes only the session's own prompts and response plus file paths from its own edit-tool calls, so it is not filtered either. In the pre-edit check the filter drops the failed tool runs: what they quote is the tool's error message, and the lessons and session summaries still give the file's history.
 
@@ -216,14 +224,16 @@ Hook traces record how many injected memories each class had (`injectedByOrigin`
 
 ## Graduation
 
-`process` runs one bounded graduation pass that promotes memories through levels. A memory moves up when it meets all criteria of the step and is not older than its age limit:
+`process` runs one bounded graduation pass that promotes memories through levels; the semantic daemon also runs one from time to time. What counts is use, not display: a memory was used when an answer names it on its 📎 line ([citations](#citations)). Several answers that name it from the same list are one use. A memory moves up when it meets all criteria of the step:
 
-| Step | Accesses | Confidence | Cross-session refs | Max age |
+| Step | Uses | Confidence | Other sessions that used it | Since last use |
 |---|---|---|---|---|
-| L0 EventStore → L1 Structured | ≥ 1 | ≥ 0.5 | 0 | 30 days |
-| L1 → L2 Candidates | ≥ 3 | ≥ 0.7 | ≥ 1 | 60 days |
-| L2 → L3 Verified | ≥ 5 | ≥ 0.85 | ≥ 2 | 90 days |
-| L3 → L4 Active | ≥ 10 | ≥ 0.92 | ≥ 3 | 180 days |
+| L0 EventStore → L1 Structured | ≥ 1 | ≥ 0.5 | 0 | ≤ 30 days |
+| L1 → L2 Candidates | ≥ 3 | ≥ 0.7 | ≥ 1 | ≤ 60 days |
+| L2 → L3 Verified | ≥ 5 | ≥ 0.85 | ≥ 2 | ≤ 90 days |
+| L3 → L4 Active | ≥ 10 | ≥ 0.92 | ≥ 3 | ≤ 180 days |
+
+Promoted memories get a search of their own for each prompt, next to the semantic and keyword ones. Levels used to rise each time a memory was shown, so a memory shown because of its level kept raising it. Levels earned that way are kept but do not count in that search until an answer uses the memory.
 
 ## Entity-edge model
 

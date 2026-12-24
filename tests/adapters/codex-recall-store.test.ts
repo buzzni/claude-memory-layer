@@ -67,6 +67,8 @@ async function promptHook(prompt: string): Promise<string> {
   return JSON.parse(output).hookSpecificOutput.additionalContext ?? '';
 }
 
+/** Longer than the short follow-ups that are not searched for. */
+const NEXT_STEP = '다음 단계 진행해줘. 끝나면 무엇이 어떻게 달라졌는지 표로 정리해서 알려줘';
 const EARLIER_ANSWER = 'release-cli rollback 순서: 이전 태그를 다시 푸시하고 레지스트리 캐시를 비웁니다.';
 
 async function storeEarlierSession() {
@@ -86,14 +88,14 @@ describe('Codex follow-up recall', () => {
     expect(await promptHook('결제 모듈 상태를 점검해줘')).not.toContain(EARLIER_ANSWER);
     await importTurn('turn-1', '결제 모듈 상태를 점검해줘', '결제 모듈은 정상입니다. 다음 단계는 release-cli rollback 순서 확인입니다.');
 
-    expect(await promptHook('다음 단계 진행해줘')).toContain(EARLIER_ANSWER);
+    expect(await promptHook(NEXT_STEP)).toContain(EARLIER_ANSWER);
   });
 
   it('still uses the previous answer when the hook of that turn was killed before it could count it', async () => {
     await storeEarlierSession();
     await importTurn('turn-1', '결제 모듈 상태를 점검해줘', '결제 모듈은 정상입니다. 다음 단계는 release-cli rollback 순서 확인입니다.');
 
-    expect(await promptHook('다음 단계 진행해줘')).toContain(EARLIER_ANSWER);
+    expect(await promptHook(NEXT_STEP)).toContain(EARLIER_ANSWER);
   });
 
   it('ignores an answer older than two hours, as the Claude hook does', async () => {
@@ -102,7 +104,7 @@ describe('Codex follow-up recall', () => {
     await importTurn('turn-1', '결제 모듈 상태를 점검해줘', '결제 모듈은 정상입니다. 다음 단계는 release-cli rollback 순서 확인입니다.',
       new Date(Date.now() - 3 * 60 * 60 * 1000));
 
-    expect(await promptHook('다음 단계 진행해줘')).not.toContain(EARLIER_ANSWER);
+    expect(await promptHook(NEXT_STEP)).not.toContain(EARLIER_ANSWER);
   });
 
   it('ignores an answer from before the previous prompt, whose own answer is not imported yet', async () => {
@@ -112,7 +114,7 @@ describe('Codex follow-up recall', () => {
     await importTurn('turn-1', '결제 모듈 상태를 점검해줘', '결제 모듈은 정상입니다. 다음 단계는 release-cli rollback 순서 확인입니다.');
     await promptHook('로그인 화면 문구를 바꿔줘');
 
-    expect(await promptHook('다음 단계 진행해줘')).not.toContain(EARLIER_ANSWER);
+    expect(await promptHook(NEXT_STEP)).not.toContain(EARLIER_ANSWER);
   });
 
   it('does not inject the raw output of an earlier tool call', async () => {
@@ -124,7 +126,7 @@ describe('Codex follow-up recall', () => {
     });
     await importTurn('turn-1', '결제 모듈 상태를 점검해줘', '결제 모듈은 정상입니다. 다음 단계는 release-cli rollback 순서 확인입니다.');
 
-    expect(await promptHook('다음 단계 진행해줘')).toBe('');
+    expect(await promptHook(NEXT_STEP)).toBe('');
   });
 });
 

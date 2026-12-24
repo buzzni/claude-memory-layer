@@ -58,6 +58,7 @@ function createService(options: CreateServiceOptions = {}) {
       return options.appendResult ?? { success: true, eventId: `event-${appended.length}`, isDuplicate: false };
     }),
     enqueueForEmbedding: vi.fn(async (_eventId: string, _content: string) => {}),
+    markCitedMemories: vi.fn(async (_sessionId: string, _shownNumbers: number[], _answeredAt: Date) => {}),
     mergeEventMetadata: vi.fn(async (_eventId: string, _patch: Record<string, unknown>) => true)
   };
   const createToolEmbedding = vi.fn((payload: ToolObservationPayload) => `${payload.toolName}:${payload.success}`);
@@ -173,6 +174,25 @@ describe('MemoryIngestService ingest pipeline', () => {
       sessionId: 'session-1',
       content: 'derive this safely'
     }), { projectHash: 'project-1', projectPath: '/workspace/project' });
+  });
+
+  it('records which memories an answer says it used, as of when the answer was written', async () => {
+    const { service, store } = createService();
+
+    await service.storeAgentResponse('session-1', 'The port is 5433.\n\n📎 Recalled: [2] port decision', {
+      originalTimestamp: '2026-12-24T01:00:00.000Z'
+    });
+    await service.storeAgentResponse('session-1', 'The port is 5433.');
+
+    expect(store.markCitedMemories.mock.calls).toEqual([['session-1', [2], new Date('2026-12-24T01:00:00.000Z')]]);
+  });
+
+  it('stores an answer whose citation cannot be recorded', async () => {
+    const { service, store } = createService();
+    store.markCitedMemories.mockRejectedValueOnce(new Error('database is locked'));
+
+    await expect(service.storeAgentResponse('session-1', 'The port is 5433.\n\n📎 [2] port decision'))
+      .resolves.toMatchObject({ success: true });
   });
 
   it('runs error interceptors and skips side effects when append returns a failure result', async () => {

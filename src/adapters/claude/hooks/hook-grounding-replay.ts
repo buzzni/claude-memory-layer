@@ -47,6 +47,7 @@ import {
   buildRetrievalQuery,
   hookCandidateOrigin,
   hookMemoryRefKind,
+  isShortFollowUp,
   memoryEvidencePreview,
   redactForStorage,
   selectHookInjection,
@@ -243,7 +244,8 @@ function parseAdherence(metadata: string | null): { turn: number; reason: string
 /**
  * Past Claude hook traces, rebuilt into replayable turns. The adherence turn
  * and reason come from the prompt event the hook stored right after retrieval;
- * prompts too short to be stored fall back to shouldRunAdherenceCheck.
+ * prompts too short to be stored fall back to shouldRunAdherenceCheck. A past
+ * search for a short follow-up is left out: the hook no longer searches for it.
  */
 export function loadReplayTurns(db: Database.Database, limit?: number): ReplayTurn[] {
   const traces = db.prepare(`
@@ -254,8 +256,6 @@ export function loadReplayTurns(db: Database.Database, limit?: number): ReplayTu
       AND raw_query_text IS NOT NULL AND length(raw_query_text) > 0
     ORDER BY created_at, trace_id
   `).all() as TraceRow[];
-  const step = limit && traces.length > limit ? traces.length / limit : 1;
-  const sampled = step === 1 ? traces : Array.from({ length: limit! }, (_, i) => traces[Math.floor(i * step)]);
 
   const promptEvent = db.prepare(`
     SELECT id, content, timestamp, metadata FROM events
@@ -284,7 +284,7 @@ export function loadReplayTurns(db: Database.Database, limit?: number): ReplayTu
     ORDER BY timestamp
   `);
 
-  return sampled.map((trace) => {
+  const searches = traces.map((trace) => {
     const sessionId = trace.session_id!;
     const asOf = parseTraceTime(trace.created_at);
     const asOfIso = asOf.toISOString();
@@ -297,6 +297,12 @@ export function loadReplayTurns(db: Database.Database, limit?: number): ReplayTu
     const previousTurn = parseAdherence(previous?.metadata ?? null)?.turn;
     const currentTurn = adherence?.turn
       ?? (previousTurn !== undefined ? previousTurn + 1 : (priorPromptCount.get(sessionId, asOfIso) as { n: number }).n + 1);
+    return { trace, sessionId, asOf, asOfIso, prompt, stored, previous, adherence, currentTurn };
+  }).filter((search) => !isShortFollowUp(search.currentTurn, search.prompt));
+  const step = limit && searches.length > limit ? searches.length / limit : 1;
+  const sampled = step === 1 ? searches : Array.from({ length: limit! }, (_, i) => searches[Math.floor(i * step)]);
+
+  return sampled.map(({ trace, sessionId, asOf, asOfIso, prompt, stored, previous, adherence, currentTurn }) => {
     const adherenceDecision: AdherenceDecision = adherence
       ? { run: true, reason: adherence.reason }
       : shouldRunAdherenceCheck(currentTurn, prompt, {

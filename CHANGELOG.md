@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.24] - 2026-12-24
+
+### Added
+
+- feat(recall): recall memories when they help and raise only the ones answers used (2.5.24) ([#348](https://github.com/buzzni/claude-memory-layer/pull/348))
+
 ## [2.5.23] - 2026-12-23
 
 ### Fixed

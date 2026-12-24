@@ -105,3 +105,9 @@ export function computeSessionTurnCount(sessionEvents: MemoryEvent[]): number {
   if (turnIds.size > 0) return turnIds.size;
   return sessionEvents.filter((e) => e.eventType === 'user_prompt').length;
 }
+
+/** Prompts the hook is meant to search for. It leaves a short follow-up to its own conversation on purpose. */
+export function promptsToSearch(events: MemoryEvent[]): MemoryEvent[] {
+  return events.filter((e) => e.eventType === 'user_prompt'
+    && (e.metadata?.adherence as { reason?: string } | undefined)?.reason !== 'short-follow-up');
+}

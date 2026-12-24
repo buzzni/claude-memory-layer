@@ -17,12 +17,13 @@
 import type { AppendResult, MemoryEvent } from '../../../core/types.js';
 import type { TurnTrigger } from '../../../core/turn-state.js';
 import { showsAllTextOf } from '../../../core/privacy/index.js';
+import { citedMemoryNumbers } from '../../../core/retrieval-quality.js';
 import { readTranscriptTurns } from '../transcript/transcript-turns.js';
 import { agentResponseAsStoredBefore, isStorableAgentResponse, normalizeAgentResponse, readMinAgentResponseLength } from './agent-response-normalization.js';
 
 export interface ReconcileMemoryService {
   getSessionHistory(sessionId: string): Promise<MemoryEvent[]>;
-  storeAgentResponse(sessionId: string, content: string, metadata?: Record<string, unknown>): Promise<AppendResult>;
+  storeAgentResponse(sessionId: string, content: string, metadata?: Record<string, unknown>, citedNumbers?: number[]): Promise<AppendResult>;
 }
 
 /**
@@ -139,7 +140,7 @@ export async function reconcileSessionTranscript(
         ...(turnId ? { turnId } : {}),
         ...(turn.trigger !== 'user' ? { turnTrigger: turn.trigger } : {}),
         ...provenance
-      });
+      }, citedMemoryNumbers(text));
       if (!stored.success) {
         result.failed++;
         continue;

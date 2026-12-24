@@ -7,7 +7,6 @@ import {
 import type { EventStore } from '../../src/core/event-store.js';
 import type { Embedder } from '../../src/core/embedder.js';
 import type { GraduationPipeline } from '../../src/core/graduation.js';
-import type { Retriever } from '../../src/core/retriever.js';
 import type { VectorStore } from '../../src/core/vector-store.js';
 import type { Database } from '../../src/core/db-wrapper.js';
 
@@ -21,17 +20,7 @@ function makeHarness(options?: { readOnly?: boolean; lightweightMode?: boolean; 
   const embedder = {
     initialize: async () => { calls.push('embedder.initialize'); }
   } as unknown as Embedder;
-  const graduation = {
-    marker: 'graduation',
-    recordAccess: (eventId: string, sessionId: string, confidence: number = 1.0) => {
-      calls.push(`graduation.recordAccess:${eventId}:${sessionId}:${confidence}`);
-    }
-  } as unknown as GraduationPipeline;
-  const retriever = {
-    setGraduationPipeline: (pipeline: GraduationPipeline) => {
-      calls.push(pipeline === graduation ? 'retriever.setGraduationPipeline' : 'retriever.setGraduationPipeline:unknown');
-    }
-  } as unknown as Retriever;
+  const graduation = { marker: 'graduation' } as unknown as GraduationPipeline;
 
   const vectorWorker = {
     start: () => { calls.push('vectorWorker.start'); },
@@ -108,7 +97,6 @@ function makeHarness(options?: { readOnly?: boolean; lightweightMode?: boolean; 
     eventStore,
     vectorStore,
     embedder,
-    retriever,
     graduation,
     endlessMemoryServices: {
       initializeFromSavedMode: async () => { calls.push('endless.initializeFromSavedMode'); },
@@ -140,15 +128,6 @@ describe('createMemoryRuntimeService', () => {
     await expect(harness.service.forceGraduation()).resolves.toEqual({ evaluated: 0, graduated: 0, byLevel: {} });
   });
 
-  it('records memory access through the graduation pipeline without initializing runtime workers', () => {
-    const harness = makeHarness();
-
-    harness.service.recordMemoryAccess('event-1', 'session-2', 0.42);
-
-    expect(harness.service.isInitialized()).toBe(false);
-    expect(harness.calls).toEqual(['graduation.recordAccess:event-1:session-2:0.42']);
-  });
-
   it('starts vector and graduation workers plus writable lifecycle services by default', async () => {
     const harness = makeHarness();
 
@@ -160,7 +139,6 @@ describe('createMemoryRuntimeService', () => {
       'embedder.initialize',
       'createVectorWorker',
       'vectorWorker.start',
-      'retriever.setGraduationPipeline',
       'createGraduationWorker',
       'graduationWorker.start',
       'endless.initializeFromSavedMode',
@@ -184,7 +162,6 @@ describe('createMemoryRuntimeService', () => {
       'vectorWorker.start',
       'createVectorWorkerV2',
       'vectorWorkerV2.start',
-      'retriever.setGraduationPipeline',
       'createGraduationWorker',
       'graduationWorker.start',
       'endless.initializeFromSavedMode',

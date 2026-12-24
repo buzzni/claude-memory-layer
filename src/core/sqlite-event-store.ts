@@ -41,6 +41,7 @@ import {
   type SQLiteDatabase,
   type SQLiteOptions
 } from './sqlite-wrapper.js';
+import type { EventMetrics } from './graduation.js';
 import { MarkdownMirror } from './markdown-mirror.js';
 import { VectorOutbox, type OutboxConfig } from './vector-outbox.js';
 import { normalizeRetrievalDebugLanes, type RetrievalDebugLane } from './retrieval-debug-lanes.js';
@@ -829,6 +830,8 @@ export class SQLiteEventStore {
         presentation_mode TEXT NOT NULL DEFAULT 'unknown',
         trigger_type TEXT NOT NULL DEFAULT 'unknown',
         delivery_client TEXT NOT NULL DEFAULT 'unknown',
+        shown_number INTEGER,
+        cited_at TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         measured_at TEXT
       );
@@ -1448,8 +1451,14 @@ export class SQLiteEventStore {
     this.addColumnIfMissing('memory_helpfulness', 'presentation_mode', `TEXT NOT NULL DEFAULT 'unknown'`);
     this.addColumnIfMissing('memory_helpfulness', 'trigger_type', `TEXT NOT NULL DEFAULT 'unknown'`);
     this.addColumnIfMissing('memory_helpfulness', 'delivery_client', `TEXT NOT NULL DEFAULT 'unknown'`);
+    // The number a memory was listed with, and when an answer named that number.
+    this.addColumnIfMissing('memory_helpfulness', 'shown_number', 'INTEGER');
+    this.addColumnIfMissing('memory_helpfulness', 'cited_at', 'TEXT');
     try {
-      sqliteExec(this.db, `CREATE INDEX IF NOT EXISTS idx_helpfulness_trace ON memory_helpfulness(trace_id);`);
+      sqliteExec(this.db, `
+        CREATE INDEX IF NOT EXISTS idx_helpfulness_trace ON memory_helpfulness(trace_id);
+        CREATE INDEX IF NOT EXISTS idx_helpfulness_cited ON memory_helpfulness(event_id) WHERE cited_at IS NOT NULL;
+      `);
     } catch {
       // index/table may not exist in partial migrations
     }
@@ -2986,23 +2995,26 @@ export class SQLiteEventStore {
   }
 
   /**
-   * Return bounded graduation candidates in evidence order.  Graduation only
-   * benefits rows with durable access evidence, and ordering by creation time
-   * would permanently starve an older memory in a busy project.
+   * Graduation candidates: the memories answers used, the most used first.
+   * Being shown is no evidence. A memory shown because of its level would raise
+   * that level by itself.
    */
   async getGraduationCandidates(level: string, options: { limit: number }): Promise<MemoryEvent[]> {
     await this.initialize();
 
     const rows = sqliteAll<Record<string, unknown>>(
       this.db,
-      `SELECT e.* FROM events e
-       INNER JOIN memory_levels ml ON e.id = ml.event_id
+      `SELECT e.* FROM (
+         SELECT event_id, COUNT(*) AS uses, MAX(cited_at) AS last_used
+         FROM memory_helpfulness
+         WHERE cited_at IS NOT NULL
+         GROUP BY event_id
+       ) used
+       INNER JOIN events e ON e.id = used.event_id
+       INNER JOIN memory_levels ml ON ml.event_id = e.id
        WHERE ml.level = ?
-         AND e.access_count > 0
          AND ${notActiveQuarantinedSql('e.metadata')}
-       ORDER BY e.access_count DESC,
-                COALESCE(e.last_accessed_at, e.timestamp) DESC,
-                e.timestamp DESC
+       ORDER BY used.uses DESC, used.last_used DESC
        LIMIT ?`,
       [level, options.limit]
     );
@@ -3010,41 +3022,24 @@ export class SQLiteEventStore {
     return rows.map(row => this.rowToEvent(row));
   }
 
-  /** Durable access evidence used to hydrate one-shot graduation workers. */
-  async getGraduationMetrics(eventIds: string[]): Promise<Array<{
-    eventId: string;
-    accessCount: number;
-    lastAccessed: Date;
-    crossSessionRefs: number;
-    confidence: number;
-  }>> {
+  /** How often, and in how many conversations, answers used these memories. */
+  async getGraduationMetrics(eventIds: string[]): Promise<EventMetrics[]> {
     await this.initialize();
     if (eventIds.length === 0) return [];
-    const placeholders = eventIds.map(() => '?').join(', ');
-    const rows = sqliteAll<{ id: string; access_count: number; last_accessed_at: string | null; timestamp: string }>(
+    const rows = sqliteAll<{ event_id: string; uses: number; sessions: number; last_used: string }>(
       this.db,
-      `SELECT id, access_count, last_accessed_at, timestamp
-       FROM events
-       WHERE id IN (${placeholders})
-         AND access_count > 0
-         AND ${notActiveQuarantinedSql('metadata')}`,
-      eventIds
-    );
-    const sessionRows = sqliteAll<{ event_id: string; session_count: number }>(
-      this.db,
-      `SELECT event_id, COUNT(DISTINCT session_id) AS session_count
+      `SELECT event_id, COUNT(*) AS uses, COUNT(DISTINCT session_id) AS sessions, MAX(cited_at) AS last_used
        FROM memory_helpfulness
-       WHERE event_id IN (${placeholders})
+       WHERE cited_at IS NOT NULL AND event_id IN (${eventIds.map(() => '?').join(', ')})
        GROUP BY event_id`,
       eventIds
     );
-    const sessionCounts = new Map(sessionRows.map((row) => [row.event_id, Number(row.session_count)]));
     return rows.map((row) => ({
-      eventId: row.id,
-      accessCount: Number(row.access_count),
-      lastAccessed: toDateFromSQLite(row.last_accessed_at ?? row.timestamp),
-      crossSessionRefs: Math.max(0, (sessionCounts.get(row.id) ?? 0) - 1),
-      // Access is recorded only after the hook's strict injection filter.
+      eventId: row.event_id,
+      uses: Number(row.uses),
+      lastUsed: new Date(row.last_used),
+      crossSessionRefs: Number(row.sessions) - 1,
+      // The answer named it, so the match was right.
       confidence: 1
     }));
   }
@@ -3411,6 +3406,8 @@ export class SQLiteEventStore {
        */
       deliveryStatus?: DeliveryStatus;
       deliveryEvidence?: DeliveryEvidenceSource;
+      /** The number the memory was listed with, which an answer names it by. */
+      shownNumber?: number;
     } & RetrievalTelemetryContext
   ): Promise<void> {
     if (this.readOnly) return;
@@ -3425,8 +3422,8 @@ export class SQLiteEventStore {
       `INSERT INTO memory_helpfulness (
          id, event_id, session_id, retrieval_score, query_preview, trace_id, source,
          injected_content, memory_kind, delivery_status, delivery_evidence,
-         presentation_mode, trigger_type, delivery_client, created_at, memory_project_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         presentation_mode, trigger_type, delivery_client, created_at, memory_project_id, shown_number
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id, eventId, sessionId, score, query.slice(0, 200),
         options?.traceId || null,
@@ -3439,9 +3436,30 @@ export class SQLiteEventStore {
         normalizeRetrievalTriggerType(options?.triggerType),
         normalizeTelemetryClient(options?.deliveryClient),
         new Date().toISOString(),
-        options?.memoryProjectId?.trim() || null
+        options?.memoryProjectId?.trim() || null,
+        options?.shownNumber ?? null
       ]
     ));
+  }
+
+  /** Record which memories an answer used, by the numbers they were shown with in its conversation. */
+  async markCitedMemories(sessionId: string, shownNumbers: number[], answeredAt: Date): Promise<void> {
+    if (this.readOnly) return;
+    await this.initialize();
+
+    for (const shownNumber of shownNumbers) {
+      // The hook's count can start over when its state file is lost: the answer means the last list before it.
+      sqliteRun(
+        this.db,
+        `UPDATE memory_helpfulness SET cited_at = MAX(COALESCE(cited_at, ''), ?)
+         WHERE id = (
+           SELECT id FROM memory_helpfulness
+           WHERE session_id = ? AND shown_number = ? AND created_at <= ?
+           ORDER BY created_at DESC LIMIT 1
+         )`,
+        [answeredAt.toISOString(), sessionId, shownNumber, answeredAt.toISOString()]
+      );
+    }
   }
 
   /**
@@ -4752,6 +4770,8 @@ export class SQLiteEventStore {
    * Dedicated L1+ answer-evidence lane.  Graduation alone is not sufficient:
    * prompts and raw tool output can be promoted for continuity, but only final
    * responses/summaries are allowed to compete as direct answer evidence.
+   * A level counts only once an answer used the memory. Levels used to rise with
+   * every showing, so one that was only shown would keep bringing itself back.
    */
   async searchGraduatedEvidence(
     query: string,
@@ -4765,24 +4785,29 @@ export class SQLiteEventStore {
 
     try {
       const index = this.fullTextIndex(false);
-      // Best match first, level before event: fewer than 1% of the rows are
-      // L1+, and reading the event of every match takes seconds on a large
-      // store that is not in the disk cache.
+      // Few memories were ever used, so every other match is dropped by its row
+      // number before anything is read for it: reading a row for each match
+      // takes seconds on a large store that is not in the disk cache. The plus
+      // sign keeps SQLite from running the match once per used memory instead.
       const rows = sqliteAll<Record<string, unknown>>(
         this.db,
-        `SELECT * FROM (
-           SELECT e.*, fts.rank, ml.level
-           FROM ${index} fts
-           CROSS JOIN memory_levels ml ON ml.event_id = fts.event_id
-           CROSS JOIN events e ON e.id = ml.event_id
-           WHERE ${index} MATCH ?
-             AND ml.level != 'L0'
-             AND e.event_type IN ('user_prompt', 'agent_response', 'session_summary')
-             AND ${notActiveQuarantinedSql('e.metadata')}
-             ${sessionSql}
-           ORDER BY fts.rank
-           LIMIT ?
-         ) ORDER BY rank, level DESC, access_count DESC`,
+        `SELECT e.*, fts.rank, ml.level
+         FROM ${index} fts
+         CROSS JOIN events e ON e.rowid = fts.rowid
+         CROSS JOIN memory_levels ml ON ml.event_id = e.id
+         WHERE ${index} MATCH ?
+           AND +fts.rowid IN (
+             SELECT used.rowid
+             FROM memory_helpfulness h
+             INNER JOIN events used ON used.id = h.event_id
+             WHERE h.cited_at IS NOT NULL
+           )
+           AND ml.level != 'L0'
+           AND e.event_type IN ('user_prompt', 'agent_response', 'session_summary')
+           AND ${notActiveQuarantinedSql('e.metadata')}
+           ${sessionSql}
+         ORDER BY fts.rank, ml.level DESC, e.access_count DESC
+         LIMIT ?`,
         [searchTerms, ...sessionParams, limit]
       );
       return rows.map((row) => ({

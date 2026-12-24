@@ -13,6 +13,7 @@
  */
 
 import { getLightweightMemoryServiceForProject } from '../../../services/memory-service.js';
+import { citedMemoryNumbers } from '../../../core/retrieval-quality.js';
 import { readTurnStateDetails, clearTurnState, writeLastAssistantSnippet } from '../../../core/turn-state.js';
 import type { StopInput } from '../../../core/types.js';
 import { readUnprocessedAssistantMessages } from '../transcript/stop-transcript-cursor.js';
@@ -70,7 +71,8 @@ export async function main(): Promise<string> {
           ...(timestamp ? { originalTimestamp: timestamp } : {}),
           ...(turnId ? { turnId } : {}),
           ...(turnTrigger ? { turnTrigger } : {})
-        }
+        },
+        citedMemoryNumbers(text)
       );
       if (!stored.success) allStored = false;
     }

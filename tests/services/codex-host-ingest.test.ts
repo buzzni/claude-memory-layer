@@ -48,7 +48,7 @@ describe('Codex host completed-turn import', () => {
     } as unknown as CodexCompletedImportDeps);
     expect(result).toMatchObject({ importedPrompts: 0, importedResponses: 1 });
     expect(service.storeUserPrompt).not.toHaveBeenCalled();
-    expect(service.storeAgentResponse).toHaveBeenCalledWith('thread', 'Attachment reviewed.', expect.anything());
+    expect(service.storeAgentResponse).toHaveBeenCalledWith('thread', 'Attachment reviewed.', expect.anything(), []);
   });
 
   it.each([1, 1000])('keeps persisted original/derived source clocks consistent for native time scale %s', async (scale) => {
@@ -184,7 +184,7 @@ describe('Codex host completed-turn import', () => {
     const result = await importCodexCompletedTurns(input, deps as unknown as CodexCompletedImportDeps);
     expect(result).toEqual({ importedPrompts: 1, importedResponses: 1, skippedDuplicates: 0, completedTurns: 1 });
     expect(service.storeUserPrompt).toHaveBeenCalledWith('thread', expect.stringContaining('Fix the data import'), expect.objectContaining({ source: 'codex', turnId: 'turn', originalTimestamp: '2026-10-04T00:00:00Z' }));
-    expect(service.storeAgentResponse).toHaveBeenCalledWith('thread', expect.stringContaining('regression tests passed'), expect.objectContaining({ ingestClient: 'codex-host', originalTimestamp: '2026-10-04T00:01:00Z' }));
+    expect(service.storeAgentResponse).toHaveBeenCalledWith('thread', expect.stringContaining('regression tests passed'), expect.objectContaining({ ingestClient: 'codex-host', originalTimestamp: '2026-10-04T00:01:00Z' }), []);
     expect(service.shutdown).toHaveBeenCalledOnce();
     expect(deps.writeStatus).toHaveBeenCalledWith('/repo', expect.objectContaining({ status: 'success', importedPrompts: 1, importedResponses: 1 }));
   });
@@ -244,11 +244,18 @@ describe('Codex host completed-turn import', () => {
     expect(service.storeAgentResponse).not.toHaveBeenCalled();
   });
 
+  it('passes on the memories an answer names on its last line, which is cut from a long one', async () => {
+    const { deps, service, input, transcript } = fixture();
+    transcript.turns[0].assistantResponse = `${'Import fixed. '.repeat(800)}\n\n📎 Recalled: [2] import cursor`;
+    await importCodexCompletedTurns(input, deps as unknown as CodexCompletedImportDeps);
+    expect(service.storeAgentResponse).toHaveBeenCalledWith('thread', expect.stringMatching(/\[truncated\]$/), expect.any(Object), [2]);
+  });
+
   it('filters private assistant text before truncation and persistence', async () => {
     const { deps, service, input, transcript } = fixture();
     transcript.turns[0].assistantResponse = 'Import fixed.\n<private>fixture-private-response</private>\napi_key=fixture-credential';
     await importCodexCompletedTurns(input, deps as unknown as CodexCompletedImportDeps);
-    expect(service.storeAgentResponse).toHaveBeenCalledWith('thread', expect.stringContaining('Import fixed.'), expect.any(Object));
+    expect(service.storeAgentResponse).toHaveBeenCalledWith('thread', expect.stringContaining('Import fixed.'), expect.any(Object), []);
     const stored = JSON.stringify(service.storeAgentResponse.mock.calls);
     expect(stored).not.toContain('fixture-private-response');
     expect(stored).not.toContain('fixture-credential');

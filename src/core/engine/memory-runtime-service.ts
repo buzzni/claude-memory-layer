@@ -12,7 +12,6 @@ import {
   type GraduationRunResult,
   type GraduationWorker
 } from '../graduation-worker.js';
-import type { Retriever } from '../retriever.js';
 import type { VectorStore } from '../vector-store.js';
 import {
   createVectorWorker as defaultCreateVectorWorker,
@@ -49,7 +48,6 @@ export interface MemoryRuntimeServicesDeps {
   eventStore: EventStore;
   vectorStore: VectorStore;
   embedder: Embedder;
-  retriever: Retriever;
   graduation: GraduationPipeline;
   endlessMemoryServices: RuntimeEndlessMemoryServices;
   sharedMemoryServices: RuntimeSharedMemoryServices;
@@ -64,7 +62,6 @@ export interface MemoryRuntimeService {
   shutdown(): Promise<void>;
   processPendingEmbeddings(maxBatches?: number): Promise<number>;
   forceGraduation(): Promise<GraduationRunResult>;
-  recordMemoryAccess(eventId: string, sessionId: string, confidence?: number): void;
   getVectorWorker(): VectorWorker | null;
   getVectorWorkerV2(): VectorWorkerV2 | null;
   isInitialized(): boolean;
@@ -122,7 +119,6 @@ export function createMemoryRuntimeService(deps: MemoryRuntimeServicesDeps): Mem
         }
 
         if (!deps.embeddingOnly) {
-          deps.retriever.setGraduationPipeline(deps.graduation);
           graduationWorker = createGraduationWorker(
             deps.eventStore,
             deps.graduation
@@ -201,10 +197,6 @@ export function createMemoryRuntimeService(deps: MemoryRuntimeServicesDeps): Mem
         deps.graduation
       );
       return oneShotGraduationWorker.forceRun();
-    },
-
-    recordMemoryAccess(eventId: string, sessionId: string, confidence: number = 1.0): void {
-      deps.graduation.recordAccess(eventId, sessionId, confidence);
     },
 
     getVectorWorker(): VectorWorker | null {

@@ -215,13 +215,21 @@ const ANNOUNCEMENTS = [
 /** A choice is worth recalling even when it is phrased as the next step. */
 const DECISION = /\b(?:use|keep|go with|stick with|because)\b|로\s*(?:하|가|쓰|정하|진행하)겠|로\s*(?:할|갈|쓸|정할|진행할)게|않(?:겠|을게)/iu;
 
+/** The last line, when it names the memories an answer used. A 📎 line inside the answer is its own content, such as a link. */
+const CITATION_LINE = /(?:^|\n)[ \t]*📎([^\n]*)(?:\s*<!--[^\n]*-->)*\s*$/u;
+
 /**
- * Drops the last line when it names the memories an answer used. It belongs to
- * that answer: read again as evidence, it points at the sources of another
- * question. A 📎 line inside the answer is its own content, such as a link.
+ * Drops the citation line. It belongs to that answer: read again as evidence,
+ * it points at the sources of another question.
  */
 export function withoutCitationLine(content: string): string {
-  return content.replace(/(?:^|\n)[ \t]*📎[^\n]*(?:\s*<!--[^\n]*-->)*\s*$/u, '').trimEnd();
+  return content.replace(CITATION_LINE, '').trimEnd();
+}
+
+/** The numbers on the citation line, written as [2] or [1, 3]. */
+export function citedMemoryNumbers(content: string): number[] {
+  const line = content.match(CITATION_LINE)?.[1] ?? '';
+  return [...line.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)].flatMap(([, numbers]) => numbers.split(',').map(Number));
 }
 
 /**

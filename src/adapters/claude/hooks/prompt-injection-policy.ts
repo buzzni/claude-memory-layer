@@ -608,7 +608,7 @@ function hasQueryMemoryAlignment(query: string, content: string, minimumOverlap:
   return queryTerms.filter((term) => contentTerms.has(term)).length >= minimumOverlap;
 }
 
-function identifierAnchors(value: string): string[] {
+export function identifierAnchors(value: string): string[] {
   return (value.match(/[A-Za-z0-9_./:-]+/g) ?? [])
     .filter((term) => /[A-Za-z0-9]/.test(term) && term.length >= 2)
     .filter((term) => /\d|[_./:-]/.test(term))

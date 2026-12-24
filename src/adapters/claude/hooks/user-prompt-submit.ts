@@ -15,11 +15,10 @@
  */
 
 import { randomUUID } from 'crypto';
-import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import { getLightweightMemoryServiceForProject } from '../../../services/memory-service.js';
 import { writeTurnState, lastAssistantSnippet, oldestUsableAnswerTime, readLastAssistantSnippet, writePendingPrompt, clearPendingPrompt } from '../../../core/turn-state.js';
+import { readAdherenceState, writeAdherenceState, type AdherenceState } from './adherence-state.js';
 import { recoverPendingPrompt } from './pending-prompt-recovery.js';
 import { retrieveSemanticMemories, scheduleSemanticGraduation, type SemanticMemory } from './semantic-daemon-client.js';
 import { readStdin, readNumberEnv } from './hook-runtime.js';
@@ -42,6 +41,7 @@ import {
   asksForToolOutput,
   filterHookInjectableMemories,
   getHookInjectionPolicy,
+  identifierAnchors,
   scoreGraduatedEvidence,
   scoreLessonEvidence,
   selectHookEpisodeSeeds,
@@ -93,8 +93,6 @@ const SEMANTIC_TIMEOUT_MS = readNumberEnv('CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS', 2
 const SEARCH_START_LIMIT_MS = SEMANTIC_TIMEOUT_MS + 3_000;
 const ADHERENCE_INTERVAL_TURNS = readNumberEnv('CLAUDE_MEMORY_ADHERENCE_INTERVAL_TURNS', 3, { integer: true, min: 1 });
 
-const ADHERENCE_STATE_DIR = path.join(os.homedir(), '.claude-code', 'memory');
-
 function isExcludedEvaluationSession(sessionId: string | undefined): boolean {
   if (!isHookEvaluationMode() || !sessionId) return false;
   const prefixes = (process.env.CLAUDE_MEMORY_EVAL_EXCLUDE_SESSION_PREFIXES ?? '')
@@ -130,15 +128,7 @@ function classifySemanticLaneFailure(error: unknown): RetrievalLaneFailure {
   return 'error';
 }
 
-export interface AdherenceState {
-  sessionId: string;
-  turnCount: number;
-  lastCheckedTurn: number;
-  lastPrompt: string;
-  lastReason?: string;
-  updatedAt: string;
-}
-
+export type { AdherenceState };
 export type AdherenceDecision = { run: boolean; reason: string };
 
 /**
@@ -223,7 +213,8 @@ export function hookCandidateOrigin(candidate: { origin?: MemoryOrigin }): Memor
 export function formatMemoryContext(
   items: Array<{ type: string; content: string; id?: string; memoryLevel?: string; origin?: MemoryOrigin }>,
   query: string,
-  previewChars?: number
+  previewChars?: number,
+  firstNumber = 1
 ): string {
   if (items.length === 0) return '';
   const lines = items.map((m, index) => {
@@ -233,7 +224,7 @@ export function formatMemoryContext(
     const sourceRef = m.id ? ` [${m.type === 'lesson' ? 'lesson' : 'event'}:${m.id}]` : '';
     const level = m.memoryLevel && m.memoryLevel !== 'L0' ? ` ${m.memoryLevel}` : '';
     const originLabel = memoryOriginLabel(hookCandidateOrigin(m));
-    return `- [${index + 1}] [${m.type}${level}]${originLabel ? ` [${originLabel}]` : ''} ${preview}${sourceRef}`;
+    return `- [${firstNumber + index}] [${m.type}${level}]${originLabel ? ` [${originLabel}]` : ''} ${preview}${sourceRef}`;
   });
   // The self-report line is what makes memory reuse visible to the user in the
   // chat itself. It asks for the item's number and a short human-readable
@@ -364,54 +355,6 @@ async function expandEpisodeEvidence(
   return expanded;
 }
 
-function getAdherenceStatePath(sessionId: string): string {
-  return path.join(ADHERENCE_STATE_DIR, `.adherence-state-${sessionId}.json`);
-}
-
-function readAdherenceState(sessionId: string): AdherenceState {
-  try {
-    const filePath = getAdherenceStatePath(sessionId);
-    if (!fs.existsSync(filePath)) {
-      return {
-        sessionId,
-        turnCount: 0,
-        lastCheckedTurn: 0,
-        lastPrompt: '',
-        lastReason: 'init',
-        updatedAt: new Date().toISOString()
-      };
-    }
-
-    const data = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(data) as AdherenceState;
-    if (parsed.sessionId !== sessionId) throw new Error('session mismatch');
-    return parsed;
-  } catch {
-    return {
-      sessionId,
-      turnCount: 0,
-      lastCheckedTurn: 0,
-      lastPrompt: '',
-      lastReason: 'init',
-      updatedAt: new Date().toISOString()
-    };
-  }
-}
-
-function writeAdherenceState(state: AdherenceState): void {
-  try {
-    if (!fs.existsSync(ADHERENCE_STATE_DIR)) {
-      fs.mkdirSync(ADHERENCE_STATE_DIR, { recursive: true });
-    }
-    const filePath = getAdherenceStatePath(state.sessionId);
-    const tempPath = filePath + '.tmp';
-    fs.writeFileSync(tempPath, JSON.stringify(state));
-    fs.renameSync(tempPath, filePath);
-  } catch {
-    // non-critical
-  }
-}
-
 function hasWriteIntent(prompt: string): boolean {
   return /(fix|refactor|implement|change|modify|edit|update|rewrite|patch|create|add|remove|delete|버그|수정|리팩터|구현|추가|삭제|개선)/i.test(prompt);
 }
@@ -454,7 +397,42 @@ function isTopicShift(currentPrompt: string, lastPrompt: string): boolean {
   return similarity < 0.2;
 }
 
+const SHORT_FOLLOW_UP_MAX_CHARS = 40;
+
+/** A PR number, file, version or code name: something a memory can be looked up by. */
+function namesSomething(prompt: string): boolean {
+  // "ahead." or "2." only ends a sentence or a list number, but "src/" is a folder.
+  const withoutTrailingMarks = prompt.replace(/[.:-]+(?![\w/])/g, '');
+  return /#\d|\bPR\s?\d/i.test(prompt) || /[a-z][A-Z]/.test(prompt) || identifierAnchors(withoutTrailingMarks).length > 0;
+}
+
+function pointsToEarlierWork(prompt: string): boolean {
+  return hasDecisionRecallIntent(prompt) ||
+    /(지난번|저번|이전|예전|전에|어제|그때|\b(last\s+(time|week|month)|previous(ly)?|earlier|yesterday|before)\b)/i.test(prompt);
+}
+
+/** "어디", "몇 번", "which": the answer may be something an earlier conversation found out. */
+function asksForFact(prompt: string): boolean {
+  return /(왜(?!곡|냐)|어디|몇|뭐|뭔|무엇|무슨|어떻게|어떤|어느|언제|누가|누구|얼마|\b(why|where|how|what|which|when|who)\b)/i.test(prompt);
+}
+
+/**
+ * A short message after the first ("응 진행해줘", "머지했어") is about what this
+ * conversation just did, which the agent already has. Over two weeks, answers
+ * cited a memory for 2% of these and for 14% of first messages, so they are
+ * searched only when they name something, point to earlier work or ask for a
+ * fact.
+ */
+export function isShortFollowUp(turnCount: number, prompt: string): boolean {
+  return turnCount > 1
+    && prompt.trim().length <= SHORT_FOLLOW_UP_MAX_CHARS
+    && !namesSomething(prompt)
+    && !pointsToEarlierWork(prompt)
+    && !asksForFact(prompt);
+}
+
 export function shouldRunAdherenceCheck(turnCount: number, prompt: string, state: AdherenceState): AdherenceDecision {
+  if (isShortFollowUp(turnCount, prompt)) return { run: false, reason: 'short-follow-up' };
   if (hasWriteIntent(prompt)) return { run: true, reason: 'write-intent' };
   if (hasContinuationIntent(prompt)) return { run: true, reason: 'continuation-intent' };
   if (hasDecisionRecallIntent(prompt)) return { run: true, reason: 'decision-recall' };
@@ -600,6 +578,8 @@ export interface HookRetrievalLaneCounts {
   /** Origin class of each injected memory, counted into the diagnostics. */
   injectedOrigins?: MemoryOrigin[];
   qualityFiltered: number;
+  /** Selected, but still in the conversation from an earlier prompt. */
+  alreadyShown?: number;
   selected: number;
   minScore: number;
   topScore: number | null;
@@ -616,6 +596,7 @@ export interface HookRetrievalLaneCounts {
  */
 export function classifyHookOutcomeReason(counts: HookRetrievalLaneCounts): RetrievalOutcomeReason {
   if (counts.selected > 0) return 'selected';
+  if (counts.alreadyShown) return 'already_shown';
   const candidates = counts.semantic + counts.keyword + counts.graduated + counts.lesson;
   if (counts.projectHasEvents === false) return 'no_project_events';
   if (candidates === 0) {
@@ -639,7 +620,8 @@ export function buildHookOutcomeDiagnostics(counts: HookRetrievalLaneCounts): Re
     filteredCounts: {
       threshold: counts.thresholdFiltered,
       quality: counts.qualityFiltered,
-      ...(counts.sourceTrustFiltered ? { source_trust: counts.sourceTrustFiltered } : {})
+      ...(counts.sourceTrustFiltered ? { source_trust: counts.sourceTrustFiltered } : {}),
+      ...(counts.alreadyShown ? { already_shown: counts.alreadyShown } : {})
     },
     topScore: counts.topScore,
     threshold: counts.minScore,
@@ -1020,13 +1002,15 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
     }
 
     // Search strategy: turn-1 always enforce adherence check,
-    // then adaptively enforce on write-intent/continuation/decision/code/topic-shift/interval
+    // then adaptively enforce on write-intent/continuation/decision/code/topic-shift/interval,
+    // except for a short follow-up
     // Recall is best-effort: a failure here injects nothing, but the prompt
     // below is still stored.
     let retrievalFailed = false;
+    let { shownPassages = [], lastShownNumber = 0 } = adherenceState;
     if (ENABLE_SEARCH && shouldRunMemorySearch(prompt, adherenceDecision)) { try {
       // On turn 2+, enrich ambiguous follow-up retrieval with the previous user prompt
-      // and assistant response so short prompts ("그거 고쳐줘") resolve correctly.
+      // and assistant response so a prompt like "지난번 그거 고쳐줘" resolves correctly.
       const lastSnippet = options.persistPrompt === false
         ? await readImportedAnswerSnippet(memoryService, adherenceState)
         : readLastAssistantSnippet(input.session_id);
@@ -1042,7 +1026,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
       const {
         minScore,
         mergedMemories,
-        injectableMemories,
+        injectableMemories: selectedMemories,
         semanticCandidateCount,
         laneFailures,
         keywordCandidateCount,
@@ -1088,6 +1072,10 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
       );
 
       if (hostTimings) reportHostCheckpoint(hostTimings, 'selection_complete');
+      // A passage shown earlier is still in the conversation. Another passage of the same memory is new to it.
+      const passageKey = (memory: HookMemoryCandidate): string =>
+        memoryContentHash(memoryEvidencePreview(memory, retrievalQuery, options.previewChars)) ?? '';
+      const injectableMemories = selectedMemories.filter((memory) => !shownPassages.includes(passageKey(memory)));
       // One trace id shared by the query trace and every helpfulness row it
       // produced, so the dashboard can show question -> memories -> evidence.
       const retrievalTraceId = randomUUID();
@@ -1098,8 +1086,12 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
       const retrievalRequestId = `${deliveryClient}:${input.session_id}:${turnId}`;
 
       if (injectableMemories.length > 0) {
+        // An answer may name a memory from any earlier list, so a number is not used twice in a conversation.
+        const firstNumber = lastShownNumber + 1;
+        lastShownNumber += injectableMemories.length;
         // Before the records below, which can fail on a store another process has locked.
-        context = formatMemoryContext(injectableMemories, retrievalQuery, options.previewChars);
+        context = formatMemoryContext(injectableMemories, retrievalQuery, options.previewChars, firstNumber);
+        shownPassages = [...shownPassages, ...injectableMemories.map(passageKey)];
 
         // Increment access count only for high-confidence memories injected into
         // the prompt, and only for the ones that are actually events: a lesson
@@ -1114,7 +1106,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
         }
 
         // Record each injected retrieval for helpfulness tracking.
-        for (const m of isHookEvaluationMode() ? [] : injectableMemories) {
+        for (const [index, m] of isHookEvaluationMode() ? [] : injectableMemories.entries()) {
           if (!m.id) continue;
           try {
             await memoryService.recordRetrieval(
@@ -1134,7 +1126,8 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
                 triggerType: 'user_prompt',
                 deliveryClient,
                 requestId: retrievalRequestId,
-                injectedContent: memoryEvidencePreview(m, retrievalQuery, options.previewChars)
+                injectedContent: memoryEvidencePreview(m, retrievalQuery, options.previewChars),
+                shownNumber: firstNumber + index
               }
             );
           } catch { /* non-critical */ }
@@ -1185,7 +1178,8 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
           thresholdFiltered: thresholdFilteredCount,
           sourceTrustFiltered: sourceTrustFilteredCount,
           injectedOrigins: injectableMemories.map(hookCandidateOrigin),
-          qualityFiltered: Math.max(0, mergedMemories.length - injectableMemories.length),
+          qualityFiltered: Math.max(0, mergedMemories.length - selectedMemories.length),
+          alreadyShown: selectedMemories.length - injectableMemories.length,
           selected: injectableMemories.length,
           minScore,
           topScore: mergedMemories.reduce<number | null>(
@@ -1228,9 +1222,9 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
           });
         }
 
-        // Access/helpfulness evidence above must be durable before graduation
-        // is scheduled. The daemon only acknowledges the schedule here; the
-        // bounded pass runs later and never delays this hook with worker work.
+        // Raises the levels of the memories earlier answers used. The daemon
+        // only acknowledges the schedule here; the bounded pass runs later and
+        // never delays this hook with worker work.
         if (options.maintenance !== false) {
           try {
             await scheduleSemanticGraduation(input.session_id);
@@ -1251,14 +1245,16 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
 
     if (!isHookEvaluationMode()) {
       writeAdherenceState({
-        sessionId: input.session_id,
+        ...adherenceState,
         turnCount: currentTurn,
         lastCheckedTurn: adherenceDecision.run ? currentTurn : adherenceState.lastCheckedTurn,
         // Also redacted: this file feeds the next turn's retrieval-query
         // enrichment, so an unfiltered prompt here would resurface a secret.
         lastPrompt: redactForStorage(prompt),
         lastReason: adherenceDecision.reason,
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
+        shownPassages,
+        lastShownNumber
       });
     }
 

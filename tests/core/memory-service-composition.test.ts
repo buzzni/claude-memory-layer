@@ -126,7 +126,6 @@ describe('createMemoryServiceComposition', () => {
       eventStore: sqliteStore,
       vectorStore,
       embedder,
-      retriever,
       graduation,
       endlessMemoryServices,
       sharedMemoryServices,

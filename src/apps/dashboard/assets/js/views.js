@@ -182,8 +182,8 @@ async function loadMemoryBanksView() {
             <div style="font-size:14px; font-weight:600; color:var(--accent-primary); margin-bottom:8px;">${key}</div>
             <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:8px;">
               <div class="cfg-row" style="padding:8px 12px; background:rgba(255,255,255,0.02); border-radius:8px; border:none;">
-                <span class="cfg-row-label">Min Access</span>
-                <span class="cfg-row-value">${c.minAccessCount}</span>
+                <span class="cfg-row-label">Min Uses</span>
+                <span class="cfg-row-value">${c.minUses}</span>
               </div>
               <div class="cfg-row" style="padding:8px 12px; background:rgba(255,255,255,0.02); border-radius:8px; border:none;">
                 <span class="cfg-row-label">Min Confidence</span>
@@ -1031,7 +1031,7 @@ async function loadConfigurationView() {
           ${Object.entries(criteria).map(([key, c]) => `
             <div style="background:var(--bg-panel); border-radius:12px; padding:16px;">
               <div style="font-size:14px; font-weight:600; color:var(--accent-primary); margin-bottom:12px;">${key}</div>
-              <div class="cfg-row"><span class="cfg-row-label">Min Access Count</span><span class="cfg-row-value">${c.minAccessCount}</span></div>
+              <div class="cfg-row"><span class="cfg-row-label">Min Uses</span><span class="cfg-row-value">${c.minUses}</span></div>
               <div class="cfg-row"><span class="cfg-row-label">Min Confidence</span><span class="cfg-row-value">${c.minConfidence}</span></div>
               <div class="cfg-row"><span class="cfg-row-label">Cross-Session Refs</span><span class="cfg-row-value">${c.minCrossSessionRefs}</span></div>
               <div class="cfg-row"><span class="cfg-row-label">Max Age (days)</span><span class="cfg-row-value">${c.maxAgeDays}</span></div>
