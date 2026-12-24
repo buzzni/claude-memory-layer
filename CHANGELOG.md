@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.25] - 2026-12-24
+
+### Added
+
+- feat(codex): show Codex the notes Claude Code keeps, and stop storing calls that touch them (2.5.25) ([#349](https://github.com/buzzni/claude-memory-layer/pull/349))
+
 ## [2.5.24] - 2026-12-24
 
 ### Added
