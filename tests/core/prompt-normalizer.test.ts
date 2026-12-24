@@ -43,7 +43,7 @@ describe('normalizeUserPrompt', () => {
       kind: 'user',
       requestText: '배포 스크립트의 버그를 고쳐줘',
       removedScaffolds: ['lesson_proposal_wrapper', 'title_directive'],
-      classifierVersion: 5
+      classifierVersion: 6
     });
     expect(JSON.stringify(result)).not.toContain(TOKEN);
     expect(JSON.stringify(promptClassifierMetadata(result))).not.toContain(TOKEN);
@@ -190,6 +190,38 @@ describe('normalizeUserPrompt', () => {
     for (const userText of [context.slice(0, -15), '<role-context role="developer">My own rule</role-context>', '```\n' + context + '\n```']) {
       expect(normalizeUserPrompt(userText)).toMatchObject({ requestText: userText.trimEnd(), removedScaffolds: [] });
     }
+  });
+
+  describe('messenger and office headers', () => {
+    const AUTHOR = '<saycode-chat-author>{"userId":"u-1","username":"tester","displayName":null,"picture":null}</saycode-chat-author>';
+    const OFFICE = '<role-context role="office">\n현재 모드는 office입니다. 사용자의 문서 작성·수정·자료 분석 요청을 수행합니다.\n</role-context>';
+    const OFFICE_EN = '<role-context role="office">\nOffice mode replaces earlier planning and development roles. Help with documents and analysis.\n</role-context>';
+    const PLANNER = '<role-context role="planner">\n당신은 사용자의 아이디어를 기획안 (specs/[feature]/prd.md) 으로 정리하는 "기획 도우미" 입니다.\n\n규칙:\n- 정리합니다.\n</role-context>';
+
+    it.each([[OFFICE], [OFFICE_EN], [PLANNER]])('leaves only the request', (role) => {
+      expect(normalizeUserPrompt(`${AUTHOR}\n${role}\n\n제목은 바꾸지말자`)).toMatchObject({
+        requestText: '제목은 바꾸지말자', removedScaffolds: ['chat_author', 'host_mode_context']
+      });
+      expect(normalizeUserPrompt(`${AUTHOR}\n안녕`)).toMatchObject({ requestText: '안녕', removedScaffolds: ['chat_author'] });
+      expect(normalizeUserPrompt(`${role}\n\n안녕`)).toMatchObject({ requestText: '안녕', removedScaffolds: ['host_mode_context'] });
+    });
+
+    it('keeps text that only resembles one', () => {
+      for (const userText of [
+        `이 태그는 뭐야? ${AUTHOR}`, '```\n' + AUTHOR + '\n```', '<saycode-chat-author>me</saycode-chat-author>\n안녕',
+        '<saycode-chat-author>{"name":"me"}</saycode-chat-author>\n안녕',
+        OFFICE.slice(0, -15), '<role-context role="office">My own rule</role-context>'
+      ]) {
+        expect(normalizeUserPrompt(userText)).toMatchObject({ requestText: userText.trimEnd(), removedScaffolds: [] });
+      }
+    });
+
+    it('recognizes what 2.5.25 stored for the same message, so a re-import adds no second copy', () => {
+      const request = `${AUTHOR}\n${OFFICE}\n\n안녕`;
+      expect(planPromptStorage(`${WRAPPER}\n\n${request}\n\n[Saycode context for this request 5-84l2q5]\n안내 🔍`)).toMatchObject({
+        storedText: '안녕', legacyContents: expect.arrayContaining([request])
+      });
+    });
   });
 
   it.each(['incomplete', 'quoted', 'fenced'] as const)('preserves a lesson-list heading with %s closing text', (kind) => {
