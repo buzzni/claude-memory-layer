@@ -760,6 +760,13 @@ describe('MCP memory operation handlers', () => {
     expect(JSON.stringify(payload)).not.toContain('/repo/app');
   });
 
+  it('masks paths in a saved lesson it echoes, which only mem-lesson-get keeps', async () => {
+    const saved = await mocks.lessonService.saveCurated();
+    mocks.lessonService.saveCurated.mockResolvedValue({ ...saved, steps: ['Run ~/tools/run.py', 'Open http://127.0.0.1:58600/travel'] });
+    const payload = jsonOf(await handleToolCall('mem-lesson-save', { projectPath: '/repo/app', actor: 'operator', name: 'n', trigger: 't', steps: ['s'] }));
+    expect(payload).toMatchObject({ lesson: { steps: ['Run [path]', 'Open htt[path]'] } });
+  });
+
   // specs/lesson-recall-hooks R4 — the session-start index carries names only, so the model
   // needs a single-lesson lookup instead of paging the whole catalog through mem-lesson-list.
   it('returns one lesson by its project-unique name', async () => {
