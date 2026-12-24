@@ -73,6 +73,8 @@ export class CanonicalMemoryInjectionService {
     actorId?: string;
     lane: CanonicalMemoryInjectionLane;
     candidates: CanonicalMemoryInjectionCandidate<T>[];
+    /** Keep lessons that hold for some versions only: for a listing, whose reader opens the body and sees them. */
+    versionConditional?: boolean;
   }): CanonicalMemoryInjectionSelection<T> {
     const actorId = resolveCanonicalMemoryActorId(input.actorId, this.env);
     if (this.mode !== 'legacy' && !actorId) {
@@ -81,10 +83,12 @@ export class CanonicalMemoryInjectionService {
 
     // Lesson lifecycle eligibility is independent of legacy ACL compatibility.
     // Apply it before the legacy fast-path so disabled/version-conditional
-    // lessons never enter any automatic injection lane.
+    // lessons never enter any automatic injection lane with their body.
     const candidates = input.candidates.filter((candidate) => {
       const lesson = candidate.value as Partial<{ recallEnabled: boolean; validVersions: string[] }>;
-      return candidate.canonicalType !== 'lesson' || (lesson.recallEnabled !== false && (lesson.validVersions?.length ?? 0) === 0);
+      return candidate.canonicalType !== 'lesson' || (
+        lesson.recallEnabled !== false && (input.versionConditional || (lesson.validVersions?.length ?? 0) === 0)
+      );
     });
 
     if (this.mode === 'legacy') {

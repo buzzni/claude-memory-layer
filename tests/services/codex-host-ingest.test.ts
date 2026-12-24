@@ -219,7 +219,7 @@ describe('Codex host completed-turn import', () => {
     transcript.turns[0].userMessages = [client + '\n\n방금 업데이트 했어'];
     await run();
     expect(service.storeUserPrompt).toHaveBeenCalledWith('thread', '방금 업데이트 했어', expect.objectContaining({
-      promptClassifier: { version: 5, kind: 'user', removed: ['client_turn_prompt'] }
+      promptClassifier: { version: 6, kind: 'user', removed: ['client_turn_prompt'] }
     }));
     service.hasSessionUserPrompt.mockResolvedValue(true);
     await run();

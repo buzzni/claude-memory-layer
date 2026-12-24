@@ -397,6 +397,16 @@ describe('memory operations CLI commands', () => {
       ]);
       expect(listed).toMatchObject({ operation: 'mem-lesson-list', projectHash: fixture.projectHash, count: 1 });
       expect((listed.lessons as JsonObject[])[0]).toMatchObject({ name: 'Deploy GPU before API', sourceClass: 'curated' });
+
+      // The session-start index names this command, so the whole body must come back.
+      const show = (selector: string) => expectJsonCommand(fixture, ['lesson', 'show', selector, '--project', fixture.projectDir]);
+      const shown = show('Deploy GPU before API');
+      expect(shown).toMatchObject({
+        operation: 'mem-lesson-get', found: true,
+        lesson: { trigger: 'When rolling out the runtime split', steps: ['Roll out GPU', 'Verify readiness', 'Roll out API'], failureModes: [], validation: [] }
+      });
+      expect(show((shown.lesson as JsonObject).lessonId as string)).toMatchObject({ found: true });
+      expect(show('No such lesson')).toEqual({ operation: 'mem-lesson-get', projectHash: fixture.projectHash, found: false });
     } finally {
       rmSync(fixture.home, { recursive: true, force: true });
     }

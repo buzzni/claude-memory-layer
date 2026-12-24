@@ -170,7 +170,8 @@ export class MemoryQueryService {
   async listProjectLessonInjections(
     projectHash: string,
     actorId: string | undefined,
-    _limit = 25
+    _limit = 25,
+    options: { versionConditional?: boolean } = {}
   ): Promise<CanonicalMemoryInjection<MemoryLesson>[]> {
     await this.initialize();
     const db = this.queryStore.getDatabase?.();
@@ -187,6 +188,7 @@ export class MemoryQueryService {
         projectHash,
         actorId,
         lane: 'prompt',
+        versionConditional: options.versionConditional,
         candidates: lessons.map((lesson) => ({
           canonicalType: 'lesson',
           canonicalId: lesson.lessonId,

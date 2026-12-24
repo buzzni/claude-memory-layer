@@ -203,11 +203,33 @@ const CONTENT_FREE_ANSWER_MAX_CHARS = 300;
 const SERVICE_NOTICE = /^(?:you've hit your\b.{0,40}\blimit\b|failed to authenticate: oauth\b|not logged in\b|your account is on hold\b|no response requested\b)/i;
 
 /** Statements about what comes next, not about what is so. Matched without the final punctuation. */
+/**
+ * Work the assistant started and waits for. Only with such a subject: "is still
+ * running" and "진행 중입니다" also state facts about servers and other teams.
+ */
+const OWN_RUN_EN = /\b(?:agents?|builds?|checks?|ci|evals?|jobs?|preflight|reviews?|reviewers?|suite|tests?|wait(?:er|s)?|watch(?:er|es)?)\b(?:\s+\([^)]*\))?\s+(?:is|are)\s+(?:both\s+)?(?:still (?:in progress|running)|(?:still )?running in the background)$/i;
+const OWN_RUN_KO = /(?:CI|검사|검토|리뷰|리뷰어|빌드|에이전트|점검|조사|체크|테스트|평가)(?:[가이은는도]\s(?:(?:아직|계속|뒤에서|백그라운드에서)\s)*|\s)(?:(?:대기|검토|빌드|실행|조사|진행) 중(?:입니다|이에요)|(?<=(?:아직|계속|뒤에서|백그라운드에서)\s)돌고 있(?:습니다|어요))$/u;
+
 const ANNOUNCEMENTS = [
   /^(?:now\s+|next,?\s+|first,?\s+|then\s+)?(?:i'll|i\s+will|i'm\s+going\s+to|let\s+me|let's)\b/i,
   /^now\s+(?:cleanup\b|[a-z]+ing\s+the\b)/i,
   /^(?:still\s+)?waiting\b/i,
+  /^i'm\s+(?:also\s+|now\s+)?(?:checking|confirming|looking|reading|waiting)\b/i,
+  /^now\s+waiting\b/i,
+  /^(?:(?:first|now),?\s+)?checking\s+(?:how|if|what|where|whether|which|why)\b/i,
+  /^(?:after|as soon as|once|when|while)\b[^,]*\b(?:arrives?|back|completes?|done|finish(?:es)?|ready|reports?|runs?),\s+i'll\b/i,
+  /^before\s+[a-z]+ing\b[^,]*,\s+i'll\b/i,
+  /^still running$/i,
+  OWN_RUN_EN,
   /(?:(?<!모르)겠습니다|게요|기다립니다|기다리는 중(?:입니다|이에요)|기다리고 있(?:습니다|어요))$/u,
+  // The present tense also states what a program does ("서버가 서명을 확인합니다"),
+  // so it needs a word of order, and a question or no subject of its own.
+  /^(?:먼저|우선|이어서|다음으로)\s.*지(?:를|도)?\s(?:\S+\s){0,2}(?:확인합니다|봅니다|읽습니다|조사합니다|찾습니다)$/u,
+  /^(?:먼저|우선|이어서|다음으로)\s(?!.*[가-힣](?:[는이가]|(?<!남|같)은)\s).*(?:확인|정리|조사|진행)합니다$/u,
+  /^(?!.*[가-힣][은는]\s).*지 먼저 확인합니다$/u,
+  /^(?!.*[가-힣][은는이가]\s).*[을를]\s(?:\S+\s)?조사 중(?:입니다|이에요)$/u,
+  /^(?!.*[가-힣][은는이가]\s).*(?:뒤에서|백그라운드에서)\s돌리고 있(?:습니다|어요)$/u,
+  OWN_RUN_KO,
   /(?:골라|선택해|카드에서\s.*(?:정해|확인해))\s*(?:주세요|주시면)/u,
   /\bin the card (?:below|above)\b|\bcard is shown (?:under this reply|with the next)\b/i
 ];

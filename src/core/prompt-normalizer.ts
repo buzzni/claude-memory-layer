@@ -19,7 +19,7 @@ import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, showsAllTextOf } fr
 import { RECALLED_MEMORY_TAG } from './recall-sanitizer.js';
 import type { Config } from './types.js';
 
-export const PROMPT_CLASSIFIER_VERSION = 5;
+export const PROMPT_CLASSIFIER_VERSION = 6;
 
 export type PromptKind = 'user' | 'task_notification' | 'scaffold_only';
 
@@ -31,6 +31,8 @@ export type PromptScaffoldKind =
   | 'turn_reference'
   | 'client_turn_prompt'
   | 'host_role_context'
+  | 'chat_author'
+  | 'host_mode_context'
   | 'task_notification';
 
 export const PROMPT_SCAFFOLD_KINDS: readonly PromptScaffoldKind[] = [
@@ -41,6 +43,8 @@ export const PROMPT_SCAFFOLD_KINDS: readonly PromptScaffoldKind[] = [
   'turn_reference',
   'client_turn_prompt',
   'host_role_context',
+  'chat_author',
+  'host_mode_context',
   'task_notification'
 ];
 
@@ -144,9 +148,10 @@ export function planPromptStorage(raw: string): PromptStoragePlan {
       ? [redactPromptAsStoredBeforeSettling(normalized.requestText), redactPromptAsStoredBeforeUnclosedMasking(normalized.requestText)]
       : [])
   ]);
-  // What each earlier version stored: v3 did not know the turn reference, v2 also not
-  // the client blocks, and all of them only the older wordings of the memory blocks.
-  const later = (['turn_reference', 'client_turn_prompt'] as const).filter((kind) => normalized.removedScaffolds.includes(kind));
+  // What each earlier version stored: v5 did not know the messenger and mode headers, v3 also
+  // not the turn reference, v2 also not the client blocks, and versions before v5 only the
+  // older wordings of the memory blocks.
+  const later = (['chat_author', 'host_mode_context', 'turn_reference', 'client_turn_prompt'] as const).filter((kind) => normalized.removedScaffolds.includes(kind));
   for (const memory of [[], ['injected_memory_index']] as const) {
     for (let count = 0; count <= later.length; count++) {
       legacy.add(redactPromptForStorage(classifyPrompt(raw, [...memory, ...later.slice(0, count)]).requestText));
@@ -196,6 +201,15 @@ export const CLIENT_PROMPT_MARKERS: readonly string[] = [
   'saycode:client-turn-prompt:', '[Saycode context for this request ', `<${RECALLED_MEMORY_TAG}>`, MEMORY_INDEX_INTRO
 ];
 const WORK_MODE_CONTEXT_START = '<role-context role="developer">\n당신은 현재 "작업 모드"에서 구현, 수정, 검증을 수행하는 개발 어시스턴트입니다.';
+
+/** The app's other modes. Kept apart from the work mode, which version 5 already removed. */
+const MODE_CONTEXT_STARTS: readonly string[] = [
+  '<role-context role="office">\n현재 모드는 office입니다.',
+  '<role-context role="office">\nOffice mode replaces earlier planning and development roles.',
+  '<role-context role="planner">\n당신은 사용자의 아이디어를 기획안 (specs/[feature]/prd.md) 으로 정리하는 "기획 도우미" 입니다.'
+];
+/** Who wrote a message in a shared or messenger conversation: one line of JSON in front of it. */
+const CHAT_AUTHOR = /^<saycode-chat-author>(\{[^\n]{1,4000}\})<\/saycode-chat-author>(?=\n|$)/;
 
 /** Each block is a single paragraph or a bounded list; anything longer is not a scaffold we know. */
 const MAX_WRAPPER_LENGTH = 4_000;
@@ -315,14 +329,28 @@ function stripRecalledMemory(text: string): { kind: 'injected_memory_index'; res
   return rest === null ? null : { kind: 'injected_memory_index', rest };
 }
 
+function stripChatAuthor(text: string): string | null {
+  const match = CHAT_AUTHOR.exec(text);
+  if (!match) return null;
+  try {
+    const { userId, username } = JSON.parse(match[1]) as Record<string, unknown>;
+    return typeof userId === 'string' && typeof username === 'string' ? text.slice(match[0].length) : null;
+  } catch {
+    return null;
+  }
+}
+
 function stripLeadingScaffold(text: string): { kind: PromptScaffoldKind; rest: string } | null {
-  if (text.startsWith(WORK_MODE_CONTEXT_START)) {
+  const author = stripChatAuthor(text);
+  if (author !== null) return { kind: 'chat_author', rest: author };
+  const workMode = text.startsWith(WORK_MODE_CONTEXT_START);
+  if (workMode || MODE_CONTEXT_STARTS.some((start) => text.startsWith(start))) {
     const end = text.indexOf('</role-context>');
     const prefix = text.slice(0, end);
     const rest = text.slice(end + '</role-context>'.length);
     if (end > 0 && end < MAX_WRAPPER_LENGTH && prefix.endsWith('\n')
       && !endsInsideOpenFence(prefix) && startsAtLineBoundary(rest)) {
-      return { kind: 'host_role_context', rest };
+      return { kind: workMode ? 'host_role_context' : 'host_mode_context', rest };
     }
   }
   for (const directive of TITLE_DIRECTIVES) {

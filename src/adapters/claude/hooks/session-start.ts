@@ -232,30 +232,29 @@ function compactCoreMemorySummary(content: string): string {
  * Items follow rankSessionStartLessons and fill until the character budget
  * would be exceeded.
  */
-const SESSION_START_LESSON_BUDGET_DEFAULT = 2400;
-const SESSION_START_LESSON_TRIGGER_CHARS = 90;
-/** Runbook triggers carry the request wordings that route to them; 90 chars cut those off. */
-const SESSION_START_RUNBOOK_TRIGGER_CHARS = 200;
+const SESSION_START_LESSON_BUDGET_DEFAULT = 4000;
+/** Codex installs the hook with a limit that this shares with the recap and Claude's notes. */
+const SESSION_START_LESSON_BUDGET_CODEX = 2400;
+/** Triggers carry the request wordings that route to a lesson, so they are cut short only when the list does not fit. */
+const SESSION_START_LESSON_TRIGGER_CHARS = [200, 90];
 /** Listings older than this no longer push a lesson down the index. */
 const SESSION_START_LESSON_USAGE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
- * specs/host-lesson-matching-2026-10-18 P1 — which lessons the index lists.
- * When the host owns per-turn lessons, the index keeps only consolidated
- * runbooks (a short list of task kinds, Hermes-style); the host still
- * delivers single lessons per turn. The Codex path has no runbook index yet.
+ * Whether the index lists lessons. It does so under a host that owns per-turn
+ * lessons too: those match so rarely that approved lessons went unseen
+ * (specs/lesson-index-and-noise-2026-12-24). A host's Codex sessions list none.
  */
-export function sessionStartLessonIndexScope(env: NodeJS.ProcessEnv, deliveryClient: string): 'all' | 'runbooks' | 'none' {
-  // 'all' narrows to 'runbooks' at the call site once the project has runbooks.
-  if (env.CLAUDE_MEMORY_LESSON_OWNER !== 'host') return 'all';
-  return deliveryClient.startsWith('codex') ? 'none' : 'runbooks';
+export function sessionStartLessonIndexScope(env: NodeJS.ProcessEnv, deliveryClient: string): 'all' | 'none' {
+  return env.CLAUDE_MEMORY_LESSON_OWNER === 'host' && deliveryClient.startsWith('codex') ? 'none' : 'all';
 }
 
-export function sessionStartLessonBudget(env: NodeJS.ProcessEnv = process.env): number {
+export function sessionStartLessonBudget(env: NodeJS.ProcessEnv = process.env, deliveryClient = ''): number {
+  const fallback = deliveryClient.startsWith('codex') ? SESSION_START_LESSON_BUDGET_CODEX : SESSION_START_LESSON_BUDGET_DEFAULT;
   const raw = env.CLAUDE_MEMORY_SESSION_START_LESSON_BUDGET;
-  if (raw === undefined || raw === '') return SESSION_START_LESSON_BUDGET_DEFAULT;
+  if (raw === undefined || raw === '') return fallback;
   const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : SESSION_START_LESSON_BUDGET_DEFAULT;
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 function clipLessonTrigger(trigger: string, limit: number): string {
@@ -294,29 +293,25 @@ export function lessonIndexLabel(lesson: { sourceClass?: string }): string {
 
 export function formatLessonIndexContext(
   lessons: ReadonlyArray<{ name: string; trigger: string; sourceClass?: string }>,
-  options: { budgetChars: number; totalCount: number; variant?: 'lessons' | 'runbooks' }
+  options: { budgetChars: number; totalCount: number }
 ): string {
-  const runbooks = options.variant === 'runbooks';
-  // The runbook wording follows hermes' skills index: open on a partial match, err on opening.
-  const header = runbooks
-    ? '## Project Runbooks\n\n'
-      + 'Runbooks for the recurring kinds of task in this project — the trigger says when each applies. '
-      + 'Before you start a task that matches one, even partly, open it with `mem-lesson-get` (name) and follow it; '
-      + 'when unsure, open it.\n\n'
-    : '## Project Lessons\n\n'
-      + 'Curated lessons from earlier sessions in this project — the trigger says when each applies. '
-      + 'When one matches the task at hand, open it with `mem-lesson-get` (name) before acting; '
-      + '`mem-lesson-list` shows everything.\n\n';
-  const footer = (shown: number) => runbooks
-    ? `\n(${shown} of ${options.totalCount} runbooks shown.)\n`
-    : `\n(${shown} of ${options.totalCount} lessons shown; the rest are reachable with \`mem-lesson-list\`.)\n`;
-  const triggerChars = runbooks ? SESSION_START_RUNBOOK_TRIGGER_CHARS : SESSION_START_LESSON_TRIGGER_CHARS;
-  const items: string[] = [];
-  for (const lesson of lessons) {
-    const line = `- ${lessonIndexLabel(lesson)}${singleLineRecallText(lesson.name)} — ${clipLessonTrigger(lesson.trigger, triggerChars)}\n`;
-    const candidate = header + items.join('') + line + footer(items.length + 1);
-    if (candidate.length > options.budgetChars) break;
-    items.push(line);
+  // The wording follows hermes' skills index: open on a partial match, err on opening.
+  const header = '## Project Lessons\n\n'
+    + 'Curated lessons from earlier sessions in this project — the trigger says when each applies. '
+    + 'Before you start a task that matches one, even partly, open it with `mem-lesson-get` (name) and follow it; when unsure, open it. '
+    + 'Without that tool, run `claude-memory-layer lesson show "<name>"`.\n\n';
+  const footer = (shown: number) => `\n(${shown} of ${options.totalCount} lessons shown`
+    + `${shown < options.totalCount ? '; the rest are reachable with `mem-lesson-list`' : ''}.)\n`;
+  let items: string[] = [];
+  for (const triggerChars of SESSION_START_LESSON_TRIGGER_CHARS) {
+    items = [];
+    for (const lesson of lessons) {
+      const line = `- ${lessonIndexLabel(lesson)}${singleLineRecallText(lesson.name)} — ${clipLessonTrigger(lesson.trigger, triggerChars)}\n`;
+      const candidate = header + items.join('') + line + footer(items.length + 1);
+      if (candidate.length > options.budgetChars) break;
+      items.push(line);
+    }
+    if (items.length === lessons.length) break;
   }
   if (items.length === 0) return '';
   return header + items.join('') + footer(items.length);
@@ -491,22 +486,17 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
 
     // specs/lesson-recall-hooks R1 — lesson index. Bounded like the core lane,
     // never query-scored; the per-turn lane handles relevance for what is cut here.
-    let lessonScope = sessionStartLessonIndexScope(process.env, deliveryClient);
-    const lessonBudget = lessonScope === 'none' ? 0 : sessionStartLessonBudget();
+    const lessonBudget = sessionStartLessonIndexScope(process.env, deliveryClient) === 'none' ? 0 : sessionStartLessonBudget(process.env, deliveryClient);
     if (lessonBudget > 0 && process.env.CLAUDE_MEMORY_EVAL_DISABLE_SESSION_CONTEXT !== 'true') {
       try {
-        let injections = await memoryService.listProjectLessonInjections(
+        const injections = await memoryService.listProjectLessonInjections(
           resolveCanonicalMemoryActorId(input.actor_id),
-          500
+          500,
+          { versionConditional: true }
         );
         const runbookIds = new Set(await memoryService.listProjectRunbookIds());
-        // Once a project has consolidated runbooks, the index is the runbook
-        // index on every path (P1): the full lesson list only measured 0 opens.
-        if (lessonScope === 'all' && runbookIds.size > 0) lessonScope = 'runbooks';
-        if (lessonScope === 'runbooks') {
-          injections = injections.filter((item) => runbookIds.has(item.value.lessonId));
-        }
-        const indexLabel = lessonScope === 'runbooks' ? SESSION_START_RUNBOOK_INDEX_LABEL : '[session-start] lesson index';
+        // The audit counts runbook listings by their label.
+        const indexLabel = (lessonId: string) => runbookIds.has(lessonId) ? SESSION_START_RUNBOOK_INDEX_LABEL : '[session-start] lesson index';
         // Order only: a usage read that fails must not cost the index itself.
         let usage = new Map<string, SessionStartLessonUsage>();
         try {
@@ -514,8 +504,12 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
         } catch {
           // Recency order.
         }
-        const lessons = rankSessionStartLessons(injections.map((item) => item.value), usage);
-        const lessonContext = formatLessonIndexContext(lessons, { budgetChars: lessonBudget, totalCount: lessons.length, variant: lessonScope === 'runbooks' ? 'runbooks' : 'lessons' });
+        const ranked = rankSessionStartLessons(injections.map((item) => item.value), usage);
+        const lessons = [
+          ...ranked.filter((lesson) => runbookIds.has(lesson.lessonId)),
+          ...ranked.filter((lesson) => !runbookIds.has(lesson.lessonId))
+        ];
+        const lessonContext = formatLessonIndexContext(lessons, { budgetChars: lessonBudget, totalCount: lessons.length });
         if (lessonContext) {
           if (context) context += '\n';
           context += lessonContext;
@@ -529,7 +523,7 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
             await memoryService.recordQueryTrace({
               traceId: lessonTraceId,
               sessionId: input.session_id,
-              queryText: indexLabel,
+              queryText: '[session-start] lesson index',
               strategy: 'session-start-lessons',
               candidateEventIds: lessons.map((lesson) => lesson.lessonId),
               selectedEventIds: shownIds,
@@ -565,7 +559,7 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
                 lesson.lessonId,
                 input.session_id,
                 0.5,
-                indexLabel,
+                indexLabel(lesson.lessonId),
                 {
                   traceId: lessonTraceId,
                   source: 'session_start',

@@ -695,6 +695,26 @@ describe('authenticated lesson host service', () => {
     } finally { await cleanup(); }
   });
 
+  it('leaves a version-conditional lesson out of automatic injection but offers it to the session-start index', async () => {
+    const { store, cleanup } = fixture();
+    await store.initialize();
+    const sourceEventId = await seedSource(store);
+    const repository = new LessonRepository(store.getDatabase());
+    const add = (name: string, validVersions: string[], recallEnabled = true) => repository.upsert({
+      projectHash: 'project-a', name, trigger: `When ${name}`, steps: ['Verify'], confidence: 1, sourceEventIds: [sourceEventId], validVersions, recallEnabled
+    });
+    await add('any-version', []);
+    await add('one-version', ['iOS 27.2']);
+    await add('switched-off', ['iOS 27.2'], false);
+    const query = new MemoryQueryService(() => store.initialize(), store);
+    const names = async (options?: { versionConditional: boolean }) =>
+      (await query.listProjectLessonInjections('project-a', undefined, 500, options)).map((item) => item.value.name).sort();
+    const listed = [await names(), await names({ versionConditional: true })];
+    await cleanup();
+
+    expect(listed).toEqual([['any-version'], ['any-version', 'one-version']]);
+  });
+
   it('keeps the 501st eligible lesson in the shared native injection scan', async () => {
     const { store, cleanup } = fixture();
     await store.initialize();
