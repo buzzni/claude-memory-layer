@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 
 import { tsxArgs, tsxCommand } from '../helpers/tsx-process.js';
@@ -238,6 +238,124 @@ describe('PreCompact hook', () => {
   });
 });
 
+describe('files the branch changed', () => {
+  function git(...args: string[]): void {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-C', project, ...args], { encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+  }
+
+  function write(file: string, minutesAgo: number, text = file): void {
+    const target = join(project, file);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, text);
+    const at = new Date(Date.now() - minutesAgo * 60_000);
+    utimesSync(target, at, at);
+  }
+
+  function commitAll(message: string): void {
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+  }
+
+  /** A repository whose work branch forked from origin/main, which has moved on since. */
+  function branchedRepo(): void {
+    git('init', '-q', '-b', 'main');
+    write('packages/web/kept.ts', 90);
+    write('packages/web/shared.ts', 90);
+    commitAll('base');
+    git('switch', '-q', '-c', 'work');
+    git('switch', '-q', 'main');
+    write('on-main.ts', 80);
+    write('packages/web/shared.ts', 80, 'changed on main');
+    commitAll('someone else on main');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('switch', '-q', 'work');
+  }
+
+  async function changedFiles(cwd = project) {
+    await runPreCompact({ session_id: 'session-a', cwd, trigger: 'auto' });
+    const { readCompactionCheckpoint } = await import('../../src/adapters/claude/hooks/compaction-checkpoint.js');
+    return readCompactionCheckpoint(cwd, 'session-a');
+  }
+
+  beforeEach(async () => {
+    branchedRepo();
+    await seed('session-a', [
+      { eventType: 'user_prompt', content: 'Change it with a script', turnId: 't1', secondsAgo: 60 }
+    ]);
+  });
+
+  it('lists what a shell command wrote, committed or not, most recent first and without main’s changes', async () => {
+    write('packages/web/committed.ts', 30);
+    commitAll('work');
+    write('packages/web/kept.ts', 10, 'rewritten by a script');
+    write('generated/a.ts', 20);
+
+    expect((await changedFiles())?.editedFiles).toEqual([
+      join('packages', 'web', 'kept.ts'), join('generated', 'a.ts'), join('packages', 'web', 'committed.ts')
+    ]);
+  });
+
+  it('covers the whole repository when the session stands in a subdirectory', async () => {
+    write('packages/web/kept.ts', 10, 'rewritten');
+    write('docs/note.md', 20);
+    commitAll('work');
+
+    expect((await changedFiles(join(project, 'packages', 'web')))?.editedFiles)
+      .toEqual(['kept.ts', join('..', '..', 'docs', 'note.md')]);
+  });
+
+  it('leaves main’s changes out while a merge of main waits for its conflicts', async () => {
+    write('packages/web/shared.ts', 10, 'changed on the branch');
+    commitAll('work');
+    expect(() => git('merge', '-q', 'main')).toThrow();
+
+    expect((await changedFiles())?.editedFiles).toEqual([join('packages', 'web', 'shared.ts')]);
+  });
+
+  it('counts what an unmerged branch being merged brings in, but nothing main has', async () => {
+    git('switch', '-q', '-c', 'feature', 'main');
+    write('feature.ts', 40);
+    write('packages/web/kept.ts', 40, 'changed on feature');
+    commitAll('feature');
+    git('switch', '-q', 'work');
+    write('packages/web/kept.ts', 10, 'changed on the branch');
+    commitAll('work');
+    expect(() => git('merge', '-q', 'feature')).toThrow();
+
+    expect((await changedFiles())?.editedFiles.sort()).toEqual(['feature.ts', join('packages', 'web', 'kept.ts')]);
+  });
+
+  it('still saves the checkpoint when a changed path cannot be read', async () => {
+    symlinkSync('loop', join(project, 'loop'));
+
+    expect(await changedFiles()).toMatchObject({ recentPrompts: ['Change it with a script'], editedFiles: ['loop'] });
+  });
+
+  it('says how many files it left out', async () => {
+    for (let i = 0; i < 25; i++) write(`packages/web/file-${i}.ts`, i + 1);
+    git('add', '-A');
+
+    const checkpoint = await changedFiles();
+    const { formatCompactionCheckpointContext } = await import('../../src/adapters/claude/hooks/compaction-checkpoint.js');
+    expect(checkpoint).toMatchObject({ moreEditedFiles: 5 });
+    expect(checkpoint?.editedFiles).toHaveLength(20);
+    expect(checkpoint?.editedFiles[0]).toBe(join('packages', 'web', 'file-0.ts'));
+    expect(formatCompactionCheckpointContext(checkpoint!)).toContain('file-19.ts, and 5 more');
+  });
+
+  it('keeps an edited file git does not report, such as an ignored one', async () => {
+    write('.gitignore', 40, 'local.config.ts\n');
+    commitAll('ignore');
+    write('local.config.ts', 5);
+    await seed('session-a', [
+      { eventType: 'tool_observation', content: editObservation(join(project, 'local.config.ts'), 't2'), turnId: 't2', secondsAgo: 30 }
+    ]);
+
+    expect((await changedFiles())?.editedFiles).toEqual(['local.config.ts', '.gitignore']);
+  });
+});
+
 describe('the compaction a checkpoint belongs to', () => {
   const SAVED_AT = new Date('2026-11-17T03:00:00.000Z');
 
@@ -348,6 +466,6 @@ describe('formatCompactionCheckpointContext', () => {
 
     expect(context).toContain('Only request');
     expect(context).not.toContain('Last response');
-    expect(context).not.toContain('Files edited');
+    expect(context).not.toContain('Files changed');
   });
 });

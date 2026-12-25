@@ -112,7 +112,7 @@ in [CONFIGURATION.md](CONFIGURATION.md#llm-summaries-and-lessons).
 
 ## Compaction checkpoint
 
-Right before Claude Code compacts the conversation (manually or automatically), the PreCompact hook saves where the session stood as a checkpoint: the last 3 requests, the latest response, and up to 10 files inside the project that the session recently edited (Write, Edit, MultiEdit, NotebookEdit). It reads only stored events and never calls an LLM, because it runs on the compaction's critical path. It is stored with the other checkpoints (`memory_checkpoints`) in the project store; a project without a store gets none.
+Right before Claude Code compacts the conversation (manually or automatically), the PreCompact hook saves where the session stood as a checkpoint: the last 3 requests, the latest response, and up to 20 changed files, most recent first, with a count of the rest. Changed files are what git reports for the branch (since it left the remote default branch, plus uncommitted and untracked files), so files written by scripts and shell commands count too, along with those the session edited with Write, Edit, MultiEdit or NotebookEdit. It reads only stored events and git and never calls an LLM, because it runs on the compaction's critical path. It is stored with the other checkpoints (`memory_checkpoints`) in the project store; a project without a store gets none.
 
 The hook always prints nothing, since its output would become instructions for the compaction summary, and it exits 0 on any error, so compaction always proceeds.
 
