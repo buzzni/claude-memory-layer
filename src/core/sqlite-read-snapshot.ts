@@ -36,6 +36,9 @@ const SNAPSHOT_PREFIX = 'cml-sqlite-read-';
 const OWNED_SNAPSHOT_NAME = /^cml-sqlite-read-(\d+)-[A-Za-z0-9]{6}$/;
 const LEGACY_SNAPSHOT_NAME = /^cml-sqlite-read-[A-Za-z0-9]{6}$/;
 const LEGACY_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** The parent is usually the system temp directory; listing one with 400,000 entries takes over a second. */
+const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+const lastSweptAt = new Map<string, number>();
 
 export function createSQLiteReadSnapshot(
   sourceDatabasePath: string,
@@ -176,6 +179,8 @@ function snapshotError(code: string, message: string): NodeJS.ErrnoException {
  * copy behind. Remove copies whose owner is gone before making a new one.
  */
 function sweepStaleSnapshots(parent: string): void {
+  if (Date.now() - (lastSweptAt.get(parent) ?? 0) < SWEEP_INTERVAL_MS) return;
+  lastSweptAt.set(parent, Date.now());
   let names: string[];
   try {
     names = fs.readdirSync(parent);

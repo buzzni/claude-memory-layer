@@ -222,6 +222,30 @@ describe('createSQLiteReadSnapshot stale snapshot sweep', () => {
     }
   });
 
+  it('sweeps one parent at most every ten minutes, since listing a crowded one is slow', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cml-snapshot-sweep-often-'));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const source = path.join(dir, 'events.sqlite');
+      writeFileSync(source, Buffer.from('SQLite format 3\0fixture-bytes'));
+      const parent = path.join(dir, 'tmp');
+      mkdirSync(parent);
+      createSQLiteReadSnapshot(source, { snapshotDirectory: parent }).cleanup();
+      const orphan = path.join(parent, `cml-sqlite-read-${deadPid()}-AbC123`);
+      mkdirSync(orphan);
+
+      createSQLiteReadSnapshot(source, { snapshotDirectory: parent }).cleanup();
+      expect(existsSync(orphan)).toBe(true);
+
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      createSQLiteReadSnapshot(source, { snapshotDirectory: parent }).cleanup();
+      expect(existsSync(orphan)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('removes unowned legacy snapshots only once they are a day old', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'cml-snapshot-sweep-legacy-'));
     try {
