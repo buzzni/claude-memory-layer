@@ -71,6 +71,22 @@ The inspection steps below are read-only. The optional restart is a separate, de
    the user restarts it (for example by restarting the client session). Retrieval-trace versions alone do not establish this.
 5. **Re-run the same read** — repeat the step 2 read for the same project and compare.
 
+## Development economics
+
+`claude-memory-layer audit economics [--since <iso>] [--until <iso>] [--format json]` shows whether a change makes development
+cheaper. Run it with the same length of time before and after the change. It covers the whole machine, by default the last
+14 days, writes nothing, and prints totals only.
+
+- **Follow-up requests** come from the memory stores, so Claude Code and Codex both count. Each request after a conversation's
+  first is sorted by its wording: `routine` (review, commit, push, pull request, conflict, CI), `needs_permission` (also merge,
+  deploy or release), `approval`, `question` or `other`. On 215 labelled Korean follow-ups, 80% of `routine` and 96% of
+  `approval` matches were right; over half of the approvals are missed, so read `approval` as a lower bound.
+- `workAgreementSince` is when a project first got the `user` core memory block (`mem-core-block-update`) that its sessions start
+  with. Projects without one show what changed for other reasons.
+- **Token flow** comes from the transcripts in `~/.claude/projects`, so it has no Codex. Costs are tokens weighted by price
+  (input 1, cache write 1.25 or 2, cache read 0.1, output 5). `carryShare` and the output read after a compaction are estimated
+  from text length: compare them with each other, not with billed tokens.
+
 ## LLM provider circuit breaker
 
 Session summaries and lesson extraction call a local `claude` (or `codex`) CLI. When that CLI is logged out or has hit a
