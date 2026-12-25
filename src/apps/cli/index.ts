@@ -162,10 +162,12 @@ import {
   resolveBackfillTraceItemsOptions
 } from './backfill-trace-items-command.js';
 import { summarizeTypedSelections } from '../../core/retrieval-trace-ledger.js';
+import { buildEconomicsReport, formatEconomicsMarkdown } from './economics-report.js';
 import {
   buildMemoryAuditReport,
   formatMemoryAuditMarkdown,
-  resolveMemoryAuditOptions
+  resolveMemoryAuditOptions,
+  type MemoryAuditCommandOptions
 } from './memory-audit-report.js';
 import { emptyTypedSelectionSummary } from '../../core/retrieval-telemetry.js';
 import { pruneToolObservationVectors } from '../../core/operations/tool-observation-vector-backfill.js';
@@ -2699,7 +2701,7 @@ lessonCommand
 /**
  * Retention command - dry-run lifecycle audits for project-scoped memory
  */
-program
+const auditCommand = program
   .command('audit')
   .description('Read-only per-project memory audit (schema, aliases, denominators, coverage)')
   .option('--classify <assignments...>', 'Explicit HASH=production|test|unknown labels; default unknown')
@@ -2725,6 +2727,29 @@ program
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Memory audit failed: ${message}`);
+      process.exit(1);
+    }
+  });
+
+auditCommand
+  .command('economics')
+  .description('Read-only totals of follow-up requests and token flow on this machine (default: the last 14 days)')
+  .option('--since <iso>', 'Window start (inclusive, ISO timestamp)')
+  .option('--until <iso>', 'Window end (exclusive, ISO timestamp)')
+  .option('--format <format>', 'json | markdown (default markdown)')
+  .action(async function (this: Command) {
+    try {
+      // `audit` has these options too, so it is the one that parsed them.
+      const options = this.optsWithGlobals<MemoryAuditCommandOptions>();
+      if (options.project !== undefined || options.allProjects || options.classify) {
+        throw new Error('audit economics covers the whole machine; it takes no --project, --all-projects or --classify');
+      }
+      const { since, until, format } = resolveMemoryAuditOptions(options);
+      const report = await buildEconomicsReport({ since, until });
+      console.log(format === 'json' ? JSON.stringify(report, null, 2) : formatEconomicsMarkdown(report));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Economics audit failed: ${message}`);
       process.exit(1);
     }
   });
