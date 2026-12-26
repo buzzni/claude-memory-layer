@@ -17,6 +17,41 @@
 
 These scripts are best-effort operational automation for Claude memory DB (`~/.claude-code/memory/events.sqlite`).
 
+## When the hooks cannot reach the store
+
+Every hook fails open: when it cannot open the store it exits 0 and the session goes on without memory. Nothing is recalled and nothing is saved, and from inside a session that looks the same as a project with no memories. Three things report it.
+
+**Session start.** A SessionStart hook that cannot open or read the store prints one line, to the person as `systemMessage` and to the model as `additionalContext`:
+
+```text
+claude-memory-layer: memory is off. The Node running its hooks (v26.15.1) cannot load its SQLite module, so nothing is recalled or saved until that is fixed. Run: claude-memory-layer doctor
+claude-memory-layer: memory did not load for this session because its store could not be opened (SQLITE_CANTOPEN). Nothing was recalled, and this session is probably not being saved. Run: claude-memory-layer doctor
+```
+
+The line carries the error's code and never its text, which names store paths. A host that runs the hook as its worker (`CLAUDE_MEMORY_RECALL_OWNER=host-worker`) still gets the empty envelope and reads the `[cml-recall]` diagnostic, where a Node that cannot load the module is `ERR_DLOPEN_FAILED`.
+
+**`doctor`, check `hook-node`.** A hook runs with the Node its command names, in the install its command points at; neither has to be the Node or the install that runs `doctor`. The check starts each registered Node (Claude Code `settings.json`, Codex `hooks.json`, the plugin) and has it open SQLite from that install.
+
+| Result | Meaning | What to do |
+|---|---|---|
+| fail | That Node cannot open SQLite from the install, or the Node is gone. The hooks store and recall nothing | `claude-memory-layer install` (Codex: `claude-memory-layer codex hooks install`), run with a Node that opens SQLite |
+| warn | A command says `node`: it runs with whichever Node is first on the `PATH` of the program that starts it, which can differ from this terminal's | The same command; it writes the Node it runs with into each hook command |
+| pass | The named Node opens SQLite | |
+
+`install` registers nothing when its own Node cannot open SQLite, so it cannot write a command that fails. On Windows the commands keep `node`, and the plugin always runs `node` from `PATH`; for both the check passes while that Node opens SQLite.
+
+**`doctor`, check `capture`.** The transcripts Claude Code keeps are the one record made without the hooks. The check takes the requests typed in this project's Claude Code conversations in the last 7 days (the 30 most recently written conversations at most) and looks in the store for each: a request is saved when the store holds any event of its conversation from that request up to the next one.
+
+| Result | Meaning | What to do |
+|---|---|---|
+| fail | The latest requests left nothing in the store | Fix `hook-node`, `sqlite` and `hooks` first, then import |
+| warn | An earlier stretch left nothing; later requests were saved | `claude-memory-layer import --project <path>` brings in what the transcripts hold |
+| pass | Every request left something, or one did not among saved ones | |
+
+It reads a temporary copy of the store, like the other read-only diagnostics, so it takes longer on a large store. Requests from the last two minutes are not judged.
+
+**The semantic daemon.** A daemon started by a Node that cannot load the SQLite module answers one request with an error and exits, so the next hook starts one with its own Node. Before 2.5.29 such a daemon kept answering every request with an error for as long as requests kept arriving.
+
 ## Dashboard network access
 
 The dashboard answers a request only when its `Host` header names an allowed host. This blocks DNS-rebinding pages

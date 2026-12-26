@@ -8,9 +8,9 @@ After a global install, run `claude-memory-layer`. From a local checkout use `np
 
 | Command | Purpose |
 |---|---|
-| `install` / `uninstall` | Add / remove the Claude Code hooks in `~/.claude/settings.json` (`install --with-maintenance` also installs the maintenance scheduler) |
+| `install` / `uninstall` | Add / remove the Claude Code hooks in `~/.claude/settings.json`; each hook command names the Node that ran `install` (`install --with-maintenance` also installs the maintenance scheduler) |
 | `status` | Check the hook and plugin installation |
-| `doctor [--fix]` | Diagnose Node version, embedding backend, `PATH` conflicts, hooks, session-end work, MCP client configs and store access |
+| `doctor [--fix]` | Diagnose Node version, embedding backend, `PATH` conflicts, hooks and the Node they run with, session-end work, MCP client configs, store access, and whether recent conversations reached the store ([OPERATIONS.md](OPERATIONS.md#when-the-hooks-cannot-reach-the-store)) |
 | `doctor --host` | Run isolated lesson approval and Codex ingestion checks, then show the current project's last recorded lesson store open and Codex import |
 | `search <query>` | Search memories (`--top-k`, `--min-score`, `--strategy auto\|fast\|deep`, `--disclosure`, `--include-shared`) |
 | `expand <resultId>` / `source <resultId>` | Expand a `search --disclosure` result with surrounding context / show its source |

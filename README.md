@@ -55,7 +55,7 @@ Local checkout, embedding model, scheduled maintenance and CUDA 11 troubleshooti
 
 ```bash
 claude-memory-layer status     # are the hooks installed?
-claude-memory-layer doctor     # Node, embedding backend, PATH, hooks, MCP configs, store access
+claude-memory-layer doctor     # Node, embedding backend, PATH, hooks and their Node, MCP configs, store access, what recent conversations saved
 
 cd /path/to/your-project
 claude-memory-layer import     # optional: load this project's existing Claude Code sessions
@@ -103,7 +103,8 @@ Hooks pick it up in the next session. Recall thresholds, retrieval mode, LLM sum
 
 ## Troubleshooting
 
-- Run `claude-memory-layer doctor` first. It checks Node version, the embedding backend, duplicate installs on `PATH`, hooks, MCP client configs and store write access. `doctor --fix` repairs the embedding backend when that is safe.
+- Run `claude-memory-layer doctor` first. It checks Node version, the embedding backend, duplicate installs on `PATH`, hooks and the Node they run with, MCP client configs, store write access, and whether the requests typed in this project's recent conversations reached the store. `doctor --fix` repairs the embedding backend when that is safe.
+- A session opens with `claude-memory-layer: memory is off` or `memory did not load for this session`: the hooks cannot reach the store, so nothing is recalled or saved. `doctor` names the cause in `hook-node`, `sqlite` or `project-store`. The usual one is a hook registered as `node` in a session whose `PATH` starts with another Node than the one the package was installed with; `claude-memory-layer install` writes the Node it runs with into each hook command. See [docs/OPERATIONS.md](docs/OPERATIONS.md#when-the-hooks-cannot-reach-the-store).
 - `npm install` fails with `CUDA 11 binaries are not supported by this script yet`: see [CUDA 11 troubleshooting](docs/INSTALL.md#troubleshooting-cuda-11-and-onnxruntime-node).
 - Context appears twice, or `doctor` warns that the hooks are registered twice: both `install` and the plugin are active. The plugin skips its own copy only when it can confirm the `settings.json` hook is the same one, so keep just one of them (see [Install](#install-in-60-seconds)).
 - Sessions from before you installed are not in memory: run `claude-memory-layer import` in that project to load them.

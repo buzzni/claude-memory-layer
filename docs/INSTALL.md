@@ -32,7 +32,8 @@ claude-memory-layer doctor
 
 - A global install is recommended. `install` stores the hook file paths in `~/.claude/settings.json`, so a one-off `npx claude-memory-layer install` is less safe than a global install or a fixed local checkout.
 - `install` only needs to be run **once** per machine. Restart Claude Code if it is already running.
-- After upgrading, run `install` again: it adds hooks introduced by the new version (for example PreCompact) to an older installation. `claude-memory-layer doctor` fails the hooks check and lists any hook that is not installed.
+- `install` writes the Node it runs with into each hook command, so the hooks run with that Node whatever `node` is first on the `PATH` of the session that starts them. It registers nothing when that Node cannot open SQLite, and says so. On Windows the commands keep `node`.
+- After upgrading, run `install` again: it adds hooks introduced by the new version (for example PreCompact) to an older installation, and replaces the `node` that 2.5.28 and earlier registered with a named Node. `claude-memory-layer doctor` fails the hooks check and lists any hook that is not installed, and its `hook-node` check warns about a hook still registered as `node`.
 - `install` / `uninstall` modify `~/.claude/settings.json` and keep your other hooks.
 - `npm install` alone does not register any background service; see [Maintenance](#maintenance-optional).
 
@@ -85,7 +86,7 @@ npx claude-memory-layer doctor
 
 The embedding backend is required at runtime. `postinstall` installs `@huggingface/transformers` into an isolated managed directory inside the package, pins a patched `sharp` there, and installs a CPU-only `onnxruntime-node` on CUDA 11 machines. Contributors who do not touch vector features can skip that download with `CLAUDE_MEMORY_LAYER_SKIP_EMBEDDING_POSTINSTALL=1 npm ci` (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
-`claude-memory-layer doctor` checks Node version, the SQLite and LanceDB native modules, the embedding backend, duplicate installs on `PATH`, hooks, MCP client configs and store access. `doctor --fix` reinstalls the managed embedding backend when that check fails and repairing is safe; otherwise it prints why it declined and the manual command. All other checks stay report-only.
+`claude-memory-layer doctor` checks Node version, the SQLite and LanceDB native modules, the embedding backend, duplicate installs on `PATH`, hooks and the Node each one runs with, MCP client configs, store access, and whether the requests typed in recent conversations reached the store. `doctor --fix` reinstalls the managed embedding backend when that check fails and repairing is safe; otherwise it prints why it declined and the manual command. All other checks stay report-only.
 
 ### Embedding model
 
