@@ -182,6 +182,7 @@ import { backfillVectorCoverage } from '../../core/operations/vector-coverage-ba
 import { formatBackfillVectorsResult, resolveBackfillVectorsOptions } from './backfill-vectors-command.js';
 import { dropSpareEventVectorTables } from '../../core/operations/spare-vector-tables.js';
 import { formatDropSpareVectorsResult, resolveDropSpareVectorsOptions } from './drop-spare-vectors-command.js';
+import { formatSearchIndexReport, resolveSearchIndexOptions, runSearchIndexCommand } from './search-index-command.js';
 import { formatPreviewableCommandFailure, openPreviewableStore } from './preview-store.js';
 import {
   formatSupersedeSessionSummariesFailure,
@@ -2071,6 +2072,25 @@ repairCommand
     } catch (error) {
       console.error(formatPreviewableCommandFailure('Drop spare vectors failed', error));
       process.exit(1);
+    }
+  });
+
+repairCommand
+  .command('search-index')
+  .description('Make the full-text index read event text instead of keeping its own copy (dry-run by default)')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .option('--apply', 'Convert the index in short write transactions; other sessions keep writing meanwhile')
+  .option('--vacuum', 'With --apply: then drop the old copies and VACUUM to shrink the file (blocks writers until done; needs free disk about the size of the store)')
+  .action(async (options) => {
+    try {
+      const resolved = resolveSearchIndexOptions(options);
+      const report = await runSearchIndexCommand(getProjectStoragePath(resolved.projectPath), resolved, {
+        onProgress: (line) => console.error(line)
+      });
+      console.log(formatSearchIndexReport(report));
+    } catch (error) {
+      console.error(`Search index repair failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
     }
   });
 
