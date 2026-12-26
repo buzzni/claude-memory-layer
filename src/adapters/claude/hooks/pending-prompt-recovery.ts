@@ -6,19 +6,21 @@ type PromptStore = Pick<ReturnType<typeof getLightweightMemoryServiceForProject>
 /**
  * Store the prompt a killed UserPromptSubmit hook left on disk (see the
  * pending prompt state in turn-state.ts). Called by the session's next hook.
- * A store that throws keeps the file, so the hook after that tries again;
- * storing the same prompt twice is harmless, events dedupe on session + content.
+ * A store that throws, or reports that it did not take the prompt (as one
+ * another process has locked does), keeps the file, so the hook after that
+ * tries again; storing the same prompt twice is harmless, events dedupe on
+ * session + content.
  */
 export async function recoverPendingPrompt(memoryService: PromptStore, sessionId: string): Promise<void> {
   const pending = readPendingPrompt(sessionId);
   if (!pending) return;
   try {
-    await memoryService.storeUserPrompt(sessionId, pending.content, {
+    const stored = await memoryService.storeUserPrompt(sessionId, pending.content, {
       ...pending.metadata,
       // Stored late; keep when it was asked, as Stop does for responses.
       originalTimestamp: pending.createdAt
     });
-    clearPendingPrompt(sessionId);
+    if (stored.success) clearPendingPrompt(sessionId);
   } catch {
     // Left for the next hook.
   }

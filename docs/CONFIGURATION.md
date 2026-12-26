@@ -84,7 +84,8 @@ Core memory blocks, `mem-entity-supersede` and temporal graph queries are always
 | Variable | Default | Meaning |
 |---|---|---|
 | `CLAUDE_MEMORY_RETRIEVAL_MODE` | `hybrid` | `keyword`, `hybrid` or `semantic` |
-| `CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS` | `2000` | How long a prompt waits for semantic search. The other searches start up to 3 s after that |
+| `CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS` | `2000` | How long a prompt waits for semantic search, at most. The wait also ends half a second before the limit below |
+| `CLAUDE_MEMORY_PROMPT_BUDGET_MS` | semantic wait + 1 s (`3000`) | How long a prompt waits for its hook, counted from the start of the hook process. Past this the hook starts no search and none of its records, and answers with what it has. A step already running is not cut short |
 | `CLAUDE_MEMORY_SEMANTIC_DAEMON_IDLE_MS` | `600000` | Idle time before the semantic daemon exits |
 | `CLAUDE_MEMORY_MIN_SCORE` | `0.4` | Minimum score for injected memories |
 | `CLAUDE_MEMORY_FALLBACK_MIN_SCORE` | `0.3` | Retry threshold used when the first search returns nothing |

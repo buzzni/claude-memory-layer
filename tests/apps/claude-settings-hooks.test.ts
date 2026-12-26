@@ -102,7 +102,7 @@ describe('Claude Code hook settings helpers', () => {
       },
       {
         matcher: '',
-        hooks: [{ type: 'command', command: "node '/new/plugin dist/hooks/user-prompt-submit.js'" }]
+        hooks: [{ type: 'command', command: "node '/new/plugin dist/hooks/user-prompt-submit.js'", timeout: 10 }]
       }
     ]);
     expect(merged.hooks?.Stop).toEqual([
@@ -162,8 +162,35 @@ describe('Claude Code hook settings helpers', () => {
     const merged = mergePluginHooksIntoSettings({}, '/plugin/dist');
 
     expect(merged.hooks?.PostToolUseFailure).toEqual([
-      { matcher: '', hooks: [{ type: 'command', command: "node '/plugin/dist/hooks/post-tool-use-failure.js'" }] }
+      { matcher: '', hooks: [{ type: 'command', command: "node '/plugin/dist/hooks/post-tool-use-failure.js'", async: true }] }
     ]);
+  });
+
+  it('has Claude Code end a prompt hook that hangs, since the prompt waits for it', () => {
+    expect(getHooksConfig('/plugin/dist').UserPromptSubmit).toEqual([
+      { matcher: '', hooks: [{ type: 'command', command: "node '/plugin/dist/hooks/user-prompt-submit.js'", timeout: 10 }] }
+    ]);
+  });
+
+  it.each(['PostToolUse', 'PostToolUseFailure'] as const)('stores a tool call in the background for %s, which returns nothing to wait for', (event) => {
+    expect(getHooksConfig('/plugin/dist')[event]?.flatMap((entry) => entry.hooks.map((hook) => hook.async))).toEqual([true]);
+  });
+
+  it.each(['SessionStart', 'Stop', 'SessionEnd', 'PreCompact', 'PreToolUse'] as const)('still has Claude Code wait for %s', (event) => {
+    expect(getHooksConfig('/plugin/dist')[event]?.flatMap((entry) => entry.hooks)).toEqual([
+      { type: 'command', command: expect.any(String) }
+    ]);
+  });
+
+  it('applies the timeout and background settings when install runs again over an earlier install', () => {
+    const earlierHooks = Object.fromEntries(Object.entries(getHooksConfig('/plugin/dist')).map(([event, entries]) => [
+      event,
+      entries!.map((entry) => ({ ...entry, hooks: entry.hooks.map(({ type, command }) => ({ type, command })) }))
+    ]));
+
+    const merged = mergePluginHooksIntoSettings({ hooks: earlierHooks }, '/plugin/dist');
+
+    expect(merged.hooks).toEqual(getHooksConfig('/plugin/dist'));
   });
 
   it('adds PostToolUseFailure when install runs again over an earlier install, and uninstall removes it', () => {

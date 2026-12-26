@@ -11,7 +11,9 @@
         "excludeSessionId": "session-golden"
       },
       2000,
-      {}
+      {
+        "waitForDaemonStart": false
+      }
     ]
   ],
   "keywordRequests": [

@@ -87,6 +87,10 @@ async function storeToolCall(
   const { toolOutput, success } = call;
 
   try {
+    // Read the call's turn first. Claude Code does not wait for this hook, so
+    // the next prompt can start, and replace the turn, while the store opens.
+    const turnId = readTurnState(input.session_id);
+
     const memoryService = getLightweightMemoryService(input.session_id);
 
     // 4.6. Capture policy (operations.json `capturePolicy`): not stored, only counted
@@ -109,9 +113,6 @@ async function storeToolCall(
       toolOutput,
       success
     );
-
-    // 8.5. Read current turn_id from state file
-    const turnId = readTurnState(input.session_id);
 
     // 9. Create payload (include turnId in metadata for grouping)
     const payload: ToolObservationPayload = {

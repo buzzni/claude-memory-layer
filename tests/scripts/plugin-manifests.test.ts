@@ -4,7 +4,7 @@ import * as path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { CLAUDE_PLUGIN_NAME, PLUGIN_HOOK_MATCHERS, PLUGIN_HOOKS, REQUIRED_HOOK_FILES } from '../../src/apps/cli/claude-settings-hooks.js';
+import { CLAUDE_PLUGIN_NAME, PLUGIN_HOOK_MATCHERS, PLUGIN_HOOK_RUN_OPTIONS, PLUGIN_HOOKS, REQUIRED_HOOK_FILES } from '../../src/apps/cli/claude-settings-hooks.js';
 
 const repoRoot = process.cwd();
 
@@ -12,7 +12,7 @@ function readJson<T = Record<string, unknown>>(relativePath: string): T {
   return JSON.parse(readFileSync(path.join(repoRoot, relativePath), 'utf8')) as T;
 }
 
-type HookConfig = { hooks: Record<string, Array<{ matcher: string; hooks: Array<{ type: string; command: string }> }>> };
+type HookConfig = { hooks: Record<string, Array<{ matcher: string; hooks: Array<{ type: string; command: string; timeout?: number; async?: boolean }> }>> };
 
 const pkg = readJson<{ version: string }>('package.json');
 const plugin = readJson<{ name: string; version: string; repository: unknown; hooks: string; commands?: string }>(
@@ -64,6 +64,15 @@ describe('Claude Code plugin manifests', () => {
       expect(hooks[event].map((entry) => entry.matcher), event).toEqual([PLUGIN_HOOK_MATCHERS[event as keyof typeof PLUGIN_HOOKS] ?? '']);
       // scripts/build.ts builds dist/hooks/<name>.js from src/hooks/<name>.ts.
       expect(existsSync(path.join(repoRoot, 'src', 'hooks', `${hookName}.ts`)), hookName).toBe(true);
+    }
+  });
+
+  it('has Claude Code run every hook as install registers it: a time limit on the prompt hook, tool calls stored in the background', () => {
+    const { hooks } = readJson<HookConfig>(plugin.hooks);
+
+    for (const event of Object.keys(PLUGIN_HOOKS) as Array<keyof typeof PLUGIN_HOOKS>) {
+      const runOptions = hooks[event].flatMap((entry) => entry.hooks.map(({ type: _type, command: _command, ...rest }) => rest));
+      expect(runOptions, event).toEqual([PLUGIN_HOOK_RUN_OPTIONS[event] ?? {}]);
     }
   });
 

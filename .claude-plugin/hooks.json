@@ -17,7 +17,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/hook-launcher.cjs\" user-prompt-submit"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/hook-launcher.cjs\" user-prompt-submit",
+            "timeout": 10
           }
         ]
       }
@@ -28,7 +29,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/hook-launcher.cjs\" post-tool-use"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/hook-launcher.cjs\" post-tool-use",
+            "async": true
           }
         ]
       }
@@ -39,7 +41,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/hook-launcher.cjs\" post-tool-use-failure"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude-plugin/hook-launcher.cjs\" post-tool-use-failure",
+            "async": true
           }
         ]
       }

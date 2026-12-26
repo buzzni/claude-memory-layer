@@ -60,7 +60,7 @@ function createService(project: string) {
     recordRetrieval: vi.fn().mockResolvedValue(undefined),
     recordQueryTrace: vi.fn().mockResolvedValue('trace-id'),
     recordDeliveryOutcome: vi.fn().mockResolvedValue(1),
-    storeUserPrompt: vi.fn().mockResolvedValue(undefined),
+    storeUserPrompt: vi.fn().mockResolvedValue({ success: true, eventId: 'prompt-event', isDuplicate: false }),
     getSessionHistory: vi.fn().mockResolvedValue([]),
     close: vi.fn().mockResolvedValue(undefined)
   };
@@ -279,7 +279,7 @@ describe('cwd-authoritative automatic recall', () => {
     const service = fixture.services.get('/repo/a')!;
 
     expect(output.hookSpecificOutput.additionalContext).toContain('Project a');
-    expect(fixture.retrieveSemanticMemories).toHaveBeenCalledWith(expect.objectContaining({ projectPath: '/repo/a', sessionId: 'unregistered-session' }), expect.any(Number), { allowDaemonStart: false });
+    expect(fixture.retrieveSemanticMemories).toHaveBeenCalledWith(expect.objectContaining({ projectPath: '/repo/a', sessionId: 'unregistered-session' }), expect.any(Number), { allowDaemonStart: false, waitForDaemonStart: false });
     expect(service.recordQueryTrace).toHaveBeenCalledWith(expect.objectContaining({ deliveryClient: 'codex-host' }));
     expect(service.evaluatePendingSessions).not.toHaveBeenCalled();
     expect(fixture.scheduleSemanticGraduation).not.toHaveBeenCalled();

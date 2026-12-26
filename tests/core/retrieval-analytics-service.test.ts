@@ -140,6 +140,32 @@ describe('RetrievalAnalyticsService', () => {
     expect(evaluated).toEqual(['ok-1', 'ok-2']);
   });
 
+  it('ends the backfill at the first session a busy store refuses', async () => {
+    const attempted: string[] = [];
+    let reevaluations = 0;
+
+    const service = new RetrievalAnalyticsService({
+      initialize: async () => {},
+      retrievalStore: baseStore({
+        getUnevaluatedSessions: async () => ['ok-1', 'refused', 'not-reached'],
+        evaluateSessionHelpfulness: async (sessionId: string) => {
+          attempted.push(sessionId);
+          // Each session after this one would wait for the same lock again.
+          if (sessionId === 'refused') throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+        },
+        reevaluateBoundedUsefulness: async () => {
+          reevaluations += 1;
+          return { sessionsReevaluated: 0, rowsReevaluated: 0, windowMs: 0, cutoff: '' };
+        }
+      })
+    });
+
+    await service.evaluatePendingSessions('current-session');
+
+    expect(attempted).toEqual(['ok-1', 'refused']);
+    expect(reevaluations).toBe(0);
+  });
+
   it('delegates trace and helpfulness read-model methods after initialization', async () => {
     let initialized = 0;
     const traceStats = {

@@ -63,11 +63,22 @@ const DAEMON_SOCKET_PATH = process.env.CLAUDE_MEMORY_SEMANTIC_SOCKET || DEFAULT_
 const DAEMON_START_TIMEOUT_MS = readNumberEnv('CLAUDE_MEMORY_SEMANTIC_DAEMON_START_MS', 1500, { integer: true, min: 0 });
 
 let daemonStartPromise: Promise<void> | null = null;
+let daemonStartedInBackground = false;
+
+export interface DaemonStartOptions {
+  /**
+   * False when the caller is a prompt hook: the prompt waits for it, and a
+   * daemon that has just started loads its model on the first search, so
+   * waiting for the start and then for that search costs seconds and returns
+   * nothing. The daemon is still started, for the requests after this one.
+   */
+  waitForDaemonStart?: boolean;
+}
 
 export async function retrieveSemanticMemories(
   request: SemanticRequest,
   timeoutMs: number,
-  options: { allowDaemonStart?: boolean } = {}
+  options: { allowDaemonStart?: boolean } & DaemonStartOptions = {}
 ): Promise<SemanticMemory[]> {
   if (request.projectPath !== undefined && !path.isAbsolute(request.projectPath)) {
     throw new Error('invalid semantic project scope');
@@ -87,6 +98,10 @@ export async function retrieveSemanticMemories(
     return (await requestFromDaemon(payload, timeoutMs)).memories || [];
   } catch (error) {
     if (!isConnectionError(error) || options.allowDaemonStart === false) {
+      throw error;
+    }
+    if (options.waitForDaemonStart === false) {
+      startDaemonInBackground();
       throw error;
     }
 
@@ -121,7 +136,8 @@ export async function embedQueryWithDaemon(text: string, timeoutMs: number): Pro
  */
 export async function scheduleSemanticGraduation(
   sessionId: string,
-  timeoutMs: number = 500
+  timeoutMs: number = 500,
+  options: DaemonStartOptions = {}
 ): Promise<void> {
   const payload: SemanticDaemonRequest = {
     type: 'graduate',
@@ -133,6 +149,11 @@ export async function scheduleSemanticGraduation(
     await requestFromDaemon(payload, timeoutMs);
   } catch (error) {
     if (!isConnectionError(error)) throw error;
+    if (options.waitForDaemonStart === false) {
+      // The session's next prompt schedules the pass again.
+      startDaemonInBackground();
+      return;
+    }
     await ensureDaemonRunning();
     await requestFromDaemon(payload, timeoutMs);
   }
@@ -239,22 +260,7 @@ export async function ensureDaemonRunning(): Promise<void> {
       return;
     }
 
-    const daemonScriptPath = getDaemonScriptPath();
-    if (!fs.existsSync(daemonScriptPath)) {
-      throw new Error(`semantic daemon script not found: ${daemonScriptPath}`);
-    }
-
-    const daemonDir = path.dirname(DAEMON_SOCKET_PATH);
-    if (!fs.existsSync(daemonDir)) {
-      fs.mkdirSync(daemonDir, { recursive: true });
-    }
-
-    const child = spawn(process.execPath, [daemonScriptPath], {
-      detached: true,
-      stdio: 'ignore',
-      env: process.env
-    });
-    child.unref();
+    spawnDaemon();
 
     const startDeadline = Date.now() + DAEMON_START_TIMEOUT_MS;
     while (Date.now() < startDeadline) {
@@ -272,6 +278,36 @@ export async function ensureDaemonRunning(): Promise<void> {
   } finally {
     daemonStartPromise = null;
   }
+}
+
+/** Start the daemon once per process and return without waiting for it to listen. */
+function startDaemonInBackground(): void {
+  if (daemonStartedInBackground || daemonStartPromise) return;
+  daemonStartedInBackground = true;
+  try {
+    spawnDaemon();
+  } catch {
+    // Best-effort: the request that found no daemon has already failed.
+  }
+}
+
+function spawnDaemon(): void {
+  const daemonScriptPath = getDaemonScriptPath();
+  if (!fs.existsSync(daemonScriptPath)) {
+    throw new Error(`semantic daemon script not found: ${daemonScriptPath}`);
+  }
+
+  const daemonDir = path.dirname(DAEMON_SOCKET_PATH);
+  if (!fs.existsSync(daemonDir)) {
+    fs.mkdirSync(daemonDir, { recursive: true });
+  }
+
+  const child = spawn(process.execPath, [daemonScriptPath], {
+    detached: true,
+    stdio: 'ignore',
+    env: process.env
+  });
+  child.unref();
 }
 
 function getDaemonScriptPath(): string {

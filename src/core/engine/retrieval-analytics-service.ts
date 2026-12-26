@@ -7,6 +7,7 @@
 
 import type { RetrievalDebugLane } from '../retrieval-debug-lanes.js';
 import { emptyTypedSelectionSummary } from '../retrieval-telemetry.js';
+import { isStoreBusyError } from '../store-busy.js';
 import type {
   RecordReferenceNavigationInput,
   RecordReferenceNavigationResult,
@@ -251,7 +252,10 @@ export class RetrievalAnalyticsService {
     for (const sessionId of sessions) {
       try {
         await this.deps.retrievalStore.evaluateSessionHelpfulness(sessionId);
-      } catch {
+      } catch (error) {
+        // Another process is writing to the store, and each session after this
+        // one would wait for its lock again. The next first turn tries again.
+        if (isStoreBusyError(error)) return;
         // Best-effort backfill: one broken session should not block hook startup.
       }
     }

@@ -90,4 +90,16 @@ describe('Stop hook pending prompt recovery', () => {
     expect(turnState.readPendingPrompt(SESSION)).toMatchObject({ content: killedPrompt });
     expect(service.storeAgentResponse).toHaveBeenCalledOnce();
   });
+
+  it('keeps the prompt for the next hook when the store reports that it did not take it', async () => {
+    const turnState = await import('../../src/core/turn-state.js');
+    turnState.writePendingPrompt(SESSION, killedPrompt, { turnId: 'turn-killed' });
+    // What a store another process has locked answers: a result, not an exception.
+    service.storeUserPrompt.mockResolvedValue({ success: false, error: 'database is locked' });
+
+    await runStop();
+
+    expect(turnState.readPendingPrompt(SESSION)).toMatchObject({ content: killedPrompt });
+    expect(service.storeAgentResponse).toHaveBeenCalledOnce();
+  });
 });

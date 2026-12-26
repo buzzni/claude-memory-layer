@@ -43,10 +43,15 @@ export function reportRecallDiagnostic(input: {
   }
 }
 
+/** How long a semantic search may wait: its configured timeout, cut so that it ends `endByMs` after the start. */
+export function semanticWaitBudget(configuredMs: number, elapsedMs: number, endByMs: number): number {
+  return Math.max(0, Math.min(configuredMs, endByMs - Math.ceil(elapsedMs)));
+}
+
 // Happy 496 terminates the whole child after 3 s. Reserve 1.3 s for launch
 // overhead, local retrieval, disclosure, trace writes and stdout delivery.
 export function hostSemanticBudget(configuredMs: number, elapsedMs: number): number {
-  return Math.max(0, Math.min(configuredMs, 1700 - Math.ceil(elapsedMs)));
+  return semanticWaitBudget(configuredMs, elapsedMs, 1700);
 }
 
 /**
