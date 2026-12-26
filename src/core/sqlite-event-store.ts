@@ -27,7 +27,14 @@ import {
 import { makeCanonicalKey, makeDedupeKey } from './canonical-key.js';
 import { generateCitationId } from './citation-generator.js';
 import { buildFtsMatchQuery } from './fts-match-query.js';
-import { FTS_TRIGGERS, LEGACY_EVENTS_FTS_DDL, LEGACY_EVENTS_FTS_POPULATE } from './events-fts-layout.js';
+import {
+  ensureEventsFtsTables,
+  eventsFtsLayout,
+  EXTERNAL_EVENTS_FTS_DDL,
+  EXTERNAL_EVENTS_FTS_POPULATE,
+  FTS_TRIGGERS,
+  type EventsFtsLayout
+} from './events-fts-layout.js';
 import * as nodePath from 'path';
 import { hashProjectPath, hashProjectPathIgnoringMarker } from './registry/project-path.js';
 import {
@@ -1314,7 +1321,6 @@ export class SQLiteEventStore {
       CREATE INDEX IF NOT EXISTS idx_memory_governance_audit_project_operation ON memory_governance_audit(project_hash, operation, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_memory_governance_audit_target ON memory_governance_audit(target_type, target_id, created_at DESC);
 
-      ${LEGACY_EVENTS_FTS_DDL}
       -- Reverse index for citation ids (a non-reversible hash of event id), so
       -- citation lookups are O(1) instead of scanning recent events and hashing
       -- each one. Populated lazily/self-healing by getEventByCitationId.
@@ -1324,6 +1330,7 @@ export class SQLiteEventStore {
       );
       CREATE INDEX IF NOT EXISTS idx_event_citations_citation ON event_citations(citation_id);
     `);
+    ensureEventsFtsTables(this.db);
 
     // Every hook starts here, so a start with nothing to change only reads: one
     // that writes waits for whichever process is writing before it can search.
@@ -4822,15 +4829,23 @@ export class SQLiteEventStore {
    * DELETEs against it) sidesteps a quirk where older migrated FTS5 tables fail
    * with `no such column: T.event_id` on synthetic deletes. Safe to call inside
    * a transaction (pure DDL + INSERT...SELECT, no transaction control).
+   * The new tables read their text from `events`, so a store with the old
+   * content-copy tables is converted here.
    */
   private recreateEventsFtsTable(): void {
     this.dropFtsTriggers();
     sqliteExec(this.db, `
       DROP TABLE IF EXISTS events_fts;
       DROP TABLE IF EXISTS events_conversation_fts;
-      ${LEGACY_EVENTS_FTS_DDL}
-      ${LEGACY_EVENTS_FTS_POPULATE}
+      ${EXTERNAL_EVENTS_FTS_DDL}
+      ${EXTERNAL_EVENTS_FTS_POPULATE}
     `);
+  }
+
+  /** Whether the full-text indexes read their text from `events` or keep their own copy. */
+  async fullTextIndexLayout(): Promise<EventsFtsLayout> {
+    await this.initialize();
+    return eventsFtsLayout(this.db);
   }
 
   async rebuildFtsIndex(): Promise<number> {
