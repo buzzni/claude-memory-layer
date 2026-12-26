@@ -189,18 +189,32 @@ interface TranscriptRow {
   type?: unknown;
   timestamp?: unknown;
   sessionId?: unknown;
+  cwd?: unknown;
+  entrypoint?: unknown;
   isMeta?: unknown;
   isSidechain?: unknown;
   isCompactSummary?: unknown;
   message?: { content?: unknown };
 }
 
+/** A request a person typed: the text without what a host wraps around it. */
+export interface TypedRequest {
+  at: number;
+  requestText: string;
+  /** Long enough for the prompt hook to store it; "ok" or "merge it" is not. */
+  worthStoring: boolean;
+  /** The folder the conversation stood in when it was typed. */
+  cwd: string | null;
+  /** How Claude Code was started: `cli`, an app, or `sdk-*` for a program's non-interactive run. */
+  entrypoint: string | null;
+}
+
 /**
- * When a transcript row is a request a hook stores: typed by a person in this
- * conversation, and still a request once the text a host wraps around it is
- * removed. The same two rules decide what the prompt hook and an import store.
+ * Whether a transcript row is a request typed by a person in this conversation,
+ * still a request once the text a host wraps around it is removed. The same
+ * rules, with `worthStoring`, decide what the prompt hook and an import store.
  */
-function typedRequestAt(row: TranscriptRow, sessionId: string): number | null {
+function typedRequestOf(row: TranscriptRow, sessionId: string): TypedRequest | null {
   if (row.type !== 'user' || row.isMeta || row.isSidechain || row.isCompactSummary) return null;
   // History a resumed or forked session copied in was typed in another conversation.
   if (typeof row.sessionId === 'string' && row.sessionId !== sessionId) return null;
@@ -217,7 +231,14 @@ function typedRequestAt(row: TranscriptRow, sessionId: string): number | null {
   const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : NaN;
   if (!Number.isFinite(at)) return null;
   const prompt = normalizeUserPrompt(text);
-  return prompt.kind === 'user' && isWorthStoringPrompt(prompt.requestText) ? at : null;
+  if (prompt.kind !== 'user' || !prompt.requestText.trim()) return null;
+  return {
+    at,
+    requestText: prompt.requestText,
+    worthStoring: isWorthStoringPrompt(prompt.requestText),
+    cwd: typeof row.cwd === 'string' ? row.cwd : null,
+    entrypoint: typeof row.entrypoint === 'string' ? row.entrypoint : null
+  };
 }
 
 /**
@@ -246,8 +267,9 @@ function forEachLine(file: string, onLine: (line: Buffer) => void): void {
   }
 }
 
-function typedRequestTimes(file: string, sessionId: string): number[] {
-  const times: number[] = [];
+/** The requests typed in one conversation's transcript, oldest first. */
+export function typedRequests(file: string, sessionId: string): TypedRequest[] {
+  const requests: TypedRequest[] = [];
   try {
     forEachLine(file, (line) => {
       // Most of a transcript is answers and tool output; only a user row is decoded and parsed.
@@ -255,8 +277,8 @@ function typedRequestTimes(file: string, sessionId: string): number[] {
       const text = line.toString('utf8');
       if (!/"type"\s*:\s*"user"/.test(text)) return;
       try {
-        const at = typedRequestAt(JSON.parse(text) as TranscriptRow, sessionId);
-        if (at !== null) times.push(at);
+        const request = typedRequestOf(JSON.parse(text) as TranscriptRow, sessionId);
+        if (request !== null) requests.push(request);
       } catch {
         // a row cut off mid-write
       }
@@ -264,7 +286,7 @@ function typedRequestTimes(file: string, sessionId: string): number[] {
   } catch {
     // an unreadable transcript has nothing to compare
   }
-  return times.sort((a, b) => a - b);
+  return requests.sort((a, b) => a.at - b.at);
 }
 
 export interface TranscriptFile {
@@ -335,7 +357,7 @@ export function projectSessionIds(homeDir: string, projectHash: string): Set<str
 }
 
 /** When each stored event of the given conversations happened, per conversation, in order. */
-function storedEventTimes(dbPath: string, memoryRoot: string, sessionIds: Iterable<string>): Map<string, number[]> {
+export function storedEventTimes(dbPath: string, memoryRoot: string, sessionIds: Iterable<string>): Map<string, number[]> {
   // A copy: a diagnostic must not write beside a store that sessions are writing to.
   const db = createSQLiteDatabase(dbPath, { readonly: true, snapshot: true, canonicalMemoryRoot: memoryRoot, walMode: false });
   try {
@@ -379,7 +401,7 @@ export function gatherCaptureFacts(input: {
   const sessionIds = projectSessionIds(homeDir, input.projectHash);
   const typed = new Map<string, number[]>();
   for (const { sessionId, file } of recentTranscripts(path.join(homeDir, '.claude', 'projects'), sessionIds, since)) {
-    const times = typedRequestTimes(file, sessionId);
+    const times = typedRequests(file, sessionId).filter((request) => request.worthStoring).map((request) => request.at);
     if (times.some((at) => at >= since)) typed.set(sessionId, times);
   }
 

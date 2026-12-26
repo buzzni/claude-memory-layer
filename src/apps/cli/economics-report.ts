@@ -17,6 +17,7 @@ import { createSQLiteDatabase, sqliteAll, sqliteClose, sqliteGet, type SQLiteDat
 import { TranscriptEconomics, type GroupCompactions, type Percentiles, type TranscriptEconomicsReport } from '../../core/transcript-economics.js';
 import { PRECOMPACT_GUIDANCE_EXPERIMENT } from '../../adapters/claude/hooks/pre-compact.js';
 import { discoverMemoryStores } from './memory-audit-report.js';
+import { readTypedRequests, type EconomicsCapture, type TranscriptFollowUps } from './economics-capture.js';
 
 export const ECONOMICS_SCHEMA_VERSION = 'economics-v1';
 const DEFAULT_WINDOW_DAYS = 14;
@@ -45,6 +46,10 @@ export interface EconomicsReport {
     /** `workAgreementSince`: when the project got the `user` core block its sessions start with. */
     projects: Array<FollowUpCounts & { project: string; workAgreementSince: string | null }>;
   };
+  /** The same split from the requests in Claude Code transcripts: no Codex, but no turn a hook missed is lost. */
+  transcriptFollowUps: TranscriptFollowUps;
+  /** Of the requests typed in Claude Code, how many the memory stores kept. */
+  capture: EconomicsCapture;
 }
 
 function noKinds(): Record<FollowUpKind, number> {
@@ -166,11 +171,15 @@ export async function buildEconomicsReport(options: { homeDir?: string; since?: 
   }
   projects.sort((a, b) => b.followUps - a.followUps || a.project.localeCompare(b.project));
 
+  const files = transcriptFiles(homeDir, since);
+  const typed = readTypedRequests(files, { since, until }, memoryRoot);
   return {
     schemaVersion: ECONOMICS_SCHEMA_VERSION,
     window: { since: since.toISOString(), until: until.toISOString() },
-    ...await readTranscripts(transcriptFiles(homeDir, since), since, until),
-    followUps: { unreadableStores, total, projects }
+    ...await readTranscripts(files, since, until),
+    followUps: { unreadableStores, total, projects },
+    transcriptFollowUps: typed.followUps,
+    capture: typed.capture
   };
 }
 
@@ -182,6 +191,10 @@ function tokens(value: Percentiles | null): string {
   return value ? `${Math.round(value.p50 / 1000)}k / ${Math.round(value.p90 / 1000)}k` : '-';
 }
 
+function captureRow(label: string, counts: { typed: number; saved: number }, store = ''): string {
+  return `| ${label} | ${store} | ${counts.typed} | ${counts.saved} | ${percent(counts.saved, counts.typed)} |`;
+}
+
 function followUpRow(label: string, counts: FollowUpCounts, agreement: string): string {
   const perConversation = counts.conversations > 0 ? (counts.followUps / counts.conversations).toFixed(1) : '-';
   return `| ${[label, agreement, counts.conversations, counts.followUps, perConversation,
@@ -189,7 +202,7 @@ function followUpRow(label: string, counts: FollowUpCounts, agreement: string): 
 }
 
 export function formatEconomicsMarkdown(report: EconomicsReport): string {
-  const { transcripts, followUps } = report;
+  const { transcripts, followUps, capture } = report;
   const { compactions, costShare, carryShare, weightedTokens, calls } = transcripts;
   const sources = Object.entries(carryShare).sort(([, a], [, b]) => b - a);
   return [
@@ -205,8 +218,25 @@ export function formatEconomicsMarkdown(report: EconomicsReport): string {
     `| Project | Work agreement since | Conversations | Follow-ups | Per conversation | ${FOLLOW_UP_KINDS.join(' | ')} |`,
     `|---|---|${'---:|'.repeat(3 + FOLLOW_UP_KINDS.length)}`,
     followUpRow('all', followUps.total, ''),
+    followUpRow('all, from transcripts', report.transcriptFollowUps, ''),
     ...followUps.projects.map((project) => followUpRow(project.project, project, project.workAgreementSince ?? 'none')),
     ...(followUps.unreadableStores > 0 ? ['', `${followUps.unreadableStores} store(s) or store folder(s) could not be read and are left out.`] : []),
+    '',
+    '`all, from transcripts` counts Claude Code only, but also the turns the hooks did not store. Compare it with `all` before trusting a change.',
+    '',
+    '## Capture',
+    '',
+    'Requests typed in Claude Code (from its transcripts) whose turn the memory store kept: the prompt, a tool call or the answer.',
+    '',
+    '| Project | Store | Typed | Kept | Share |',
+    '|---|---|---:|---:|---:|',
+    captureRow('all', capture.total),
+    ...capture.projects.map((project) => captureRow(project.project, project, project.store ? 'yes' : 'none')),
+    ...(capture.lowDays.length > 0
+      ? ['', 'Days (UTC) that kept under 90%:', '', '| Day | Store | Typed | Kept | Share |', '|---|---|---:|---:|---:|',
+        ...capture.lowDays.map((day) => captureRow(day.day, day))]
+      : []),
+    ...(capture.unreadableStores > 0 ? ['', `${capture.unreadableStores} store(s) could not be read; their requests are left out.`] : []),
     '',
     '## Token flow (Claude Code transcripts)',
     '',

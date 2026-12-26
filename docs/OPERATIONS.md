@@ -118,6 +118,11 @@ cheaper. Run it with the same length of time before and after the change. It cov
   `approval` matches were right; over half of the approvals are missed, so read `approval` as a lower bound.
 - `workAgreementSince` is when a project first got the `user` core memory block (`mem-core-block-update`) that its sessions start
   with. Projects without one show what changed for other reasons.
+- **`all, from transcripts`** sorts the same way the requests typed in Claude Code transcripts: no Codex, but turns the hooks did
+  not store still count. Subagents and non-interactive runs (`claude -p`, SDK calls, this package's own summary calls) are left out.
+- **Capture** compares those requests with the stores: a request counts as kept when its project's store holds an event of the
+  conversation from that turn (the prompt, a tool call or the answer). It shows the share for the machine and per project, and lists
+  the UTC days under 90%. A store-based measure is only as good as this share for the same window.
 - **Token flow** comes from the transcripts in `~/.claude/projects`, so it has no Codex. Costs are tokens weighted by price
   (input 1, cache write 1.25 or 2, cache read 0.1, output 5). `carryShare` and the output read after a compaction are estimated
   from text length: compare them with each other, not with billed tokens.
