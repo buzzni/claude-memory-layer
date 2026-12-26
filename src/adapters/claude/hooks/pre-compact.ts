@@ -18,6 +18,7 @@ import { readStdin } from './hook-runtime.js';
 import { saveCompactionCheckpoint } from './compaction-checkpoint.js';
 import { sessionExperimentArm } from '../../../core/session-experiment.js';
 
+/** `CLAUDE_MEMORY_EXPERIMENT_PRECOMPACT_GUIDANCE=on` or `off` puts every session in one arm. */
 export const PRECOMPACT_GUIDANCE_EXPERIMENT = 'precompact-guidance';
 
 /** What work continuing after the compaction looks up again most (specs/work-continuity-2026-12-25, stage 2). */
