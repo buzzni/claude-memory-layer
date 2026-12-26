@@ -111,6 +111,8 @@ export interface MemoryServiceCapabilities {
   canonicalWrites: boolean;
   telemetryWrites: boolean;
   freshnessImports: boolean;
+  /** False when queries are embedded by a configured queryEmbedder instead of a model in this process. */
+  localEmbeddingModel: boolean;
 }
 
 export class MemoryService {
@@ -142,7 +144,8 @@ export class MemoryService {
     this.capabilities = {
       canonicalWrites: !this.readOnly,
       telemetryWrites: !this.readOnly,
-      freshnessImports: !this.readOnly
+      freshnessImports: !this.readOnly,
+      localEmbeddingModel: config.queryEmbedder === undefined
     };
 
     // Store project hash for shared store operations
@@ -938,7 +941,7 @@ const defaultRegistry = createMemoryServiceRegistry<MemoryService>({
 
 export const getDefaultMemoryService = defaultRegistry.getDefaultMemoryService;
 const emptyReadOnlyMemoryService = {
-  capabilities: { canonicalWrites: false, telemetryWrites: false, freshnessImports: false },
+  capabilities: { canonicalWrites: false, telemetryWrites: false, freshnessImports: false, localEmbeddingModel: false },
   initialize: async () => undefined,
   shutdown: async () => undefined,
   retrieveMemories: async () => ({
@@ -983,6 +986,8 @@ function resolveReadOnlyService(
 
 export const getMemoryServiceForProject = defaultRegistry.getMemoryServiceForProject;
 export const getMemoryServiceForSession = defaultRegistry.getMemoryServiceForSession;
+export const getQueryEmbeddingMemoryService = defaultRegistry.getQueryEmbeddingMemoryService;
+export const getQueryEmbeddingMemoryServiceForProject = defaultRegistry.getQueryEmbeddingMemoryServiceForProject;
 export const getLightweightMemoryService = defaultRegistry.getLightweightMemoryService;
 export const getLightweightMemoryServiceForProject = defaultRegistry.getLightweightMemoryServiceForProject;
 export const createMemoryService = defaultRegistry.createMemoryService;

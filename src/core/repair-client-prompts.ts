@@ -23,6 +23,31 @@ const PAUSE_BETWEEN_WRITES_MS = 200;
 
 const emptyResult = () => ({ examined: 0, eligible: 0, skipped: 0, clientOnly: 0, updated: 0, removedCharacters: 0 });
 
+/**
+ * Whether the full-text index holds an event as its new text: every word of
+ * the old and new text finds the event exactly when it is in the new text.
+ * The index may read its text from `events`, so reading it back proves nothing.
+ * Words are looked up unstemmed, as a search would, so both sides stem alike.
+ */
+function indexHoldsText(db: SQLiteDatabase, eventId: string, oldText: string, newText: string): boolean {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS temp.repair_words USING fts5(content, tokenize='unicode61');
+    CREATE VIRTUAL TABLE IF NOT EXISTS temp.repair_words_vocab USING fts5vocab(temp, repair_words, row);
+    CREATE VIRTUAL TABLE IF NOT EXISTS temp.repair_text USING fts5(content, tokenize='porter unicode61');
+    DELETE FROM temp.repair_words;
+    DELETE FROM temp.repair_text;
+  `);
+  db.prepare('INSERT INTO temp.repair_words(content) VALUES (?), (?)').run(oldText, newText);
+  db.prepare('INSERT INTO temp.repair_text(content) VALUES (?)').run(newText);
+  const inNewText = db.prepare('SELECT 1 FROM temp.repair_text WHERE repair_text MATCH ?');
+  const findsEvent = db.prepare('SELECT 1 FROM events_fts f JOIN events e ON e.rowid = f.rowid WHERE events_fts MATCH ? AND e.id = ?');
+  const words = db.prepare('SELECT term FROM temp.repair_words_vocab').pluck().all() as string[];
+  return words.every((word) => {
+    const phrase = `"${word.replaceAll('"', '""')}"`;
+    return (inNewText.get(phrase) !== undefined) === (findsEvent.get(phrase, eventId) !== undefined);
+  });
+}
+
 // Retain event IDs and historical dedupe aliases so citations and older importers still work.
 function scan(db: SQLiteDatabase, ids: readonly string[], result: ReturnType<typeof emptyResult>, originals?: SQLiteDatabase) {
   const read = db.prepare('SELECT id, session_id, content, canonical_key, dedupe_key, metadata FROM events WHERE id = ?');
@@ -67,7 +92,7 @@ function scan(db: SQLiteDatabase, ids: readonly string[], result: ReturnType<typ
     db.prepare('UPDATE events SET content=?,canonical_key=?,dedupe_key=?,metadata=? WHERE id=?')
       .run(storedText, makeCanonicalKey(storedText), owner ? key : null,
         JSON.stringify({ ...metadata, ...promptClassifierMetadata(normalized) }), row.id);
-    if (!db.prepare('SELECT 1 FROM events_fts f JOIN events e ON e.rowid=f.rowid WHERE e.id=? AND f.event_id=e.id AND f.content=?').get(row.id, storedText)) {
+    if (!indexHoldsText(db, row.id, row.content, storedText)) {
       throw new Error('Prompt search index verification failed');
     }
     const queued = db.prepare(`UPDATE embedding_outbox SET content=?,status='pending',retry_count=0,

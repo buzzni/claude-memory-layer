@@ -55,6 +55,9 @@ vi.mock('../../src/services/memory-service.js', () => ({
   getReadOnlyMemoryService: mocks.getReadOnlyMemoryService,
   getReadOnlyMemoryServiceForProject: mocks.getReadOnlyMemoryServiceForProject,
   getMemoryServiceForProject: mocks.getMemoryServiceForProject,
+  // The default runtime's daemon-embedding services resolve the same stores.
+  getQueryEmbeddingMemoryService: () => mocks.getDefaultMemoryService(),
+  getQueryEmbeddingMemoryServiceForProject: (projectPath: string) => mocks.getMemoryServiceForProject(projectPath),
   shutdownMemoryServices: vi.fn(async () => undefined)
 }));
 

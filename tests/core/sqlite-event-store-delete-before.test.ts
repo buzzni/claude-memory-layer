@@ -68,16 +68,16 @@ describe('SQLiteEventStore.deleteEventsBefore', () => {
   it('removes deleted events from the FTS index and keeps the rest searchable', async () => {
     const store = new SQLiteEventStore(tempDbPath());
     await store.initialize();
-    const ids = await seed(store);
+    await seed(store);
     const db = store.getDatabase();
-    const indexed = (eventId: string): number => (db
-      .prepare('SELECT COUNT(*) AS n FROM events_fts WHERE event_id = ?')
-      .get(eventId) as { n: number }).n;
+    const indexed = (phrase: string): number => (db
+      .prepare('SELECT COUNT(*) AS n FROM events_fts WHERE events_fts MATCH ?')
+      .get(`"${phrase}"`) as { n: number }).n;
 
     await store.deleteEventsBefore(new Date('2026-02-01T00:00:00.000Z'), 'tool_observation');
 
-    expect(indexed(ids.oldTool)).toBe(0);
-    expect(indexed(ids.newTool)).toBe(1);
+    expect(indexed('old tool output')).toBe(0);
+    expect(indexed('new tool output')).toBe(1);
     await store.close();
   });
 

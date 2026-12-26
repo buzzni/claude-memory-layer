@@ -167,7 +167,15 @@ export const MemoryOperationsConfigSchema = z.object({
   }).prefault({}),
   retention: z.object({
     enabled: z.boolean().default(false),
-    policyVersion: z.string().default('v1')
+    policyVersion: z.string().default('v1'),
+    /**
+     * Shorten old tool output to its head and tail (src/core/operations/tool-output-retention.ts).
+     * Independent of `retention.enabled`; only `retention trim-tool-output --apply` acts on it, never a hook.
+     */
+    toolOutput: z.object({
+      enabled: z.boolean().default(false),
+      olderThanDays: z.number().int().min(1).max(36500).default(90)
+    }).prefault({})
   }).prefault({}),
   graphExpansion: z.object({
     enabled: z.boolean().default(false),

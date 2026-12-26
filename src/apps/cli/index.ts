@@ -87,6 +87,7 @@ import { getDefaultMcpServerEntry, installMcpServer } from './mcp-install.js';
 import { readMcpClientConfigs } from './mcp-client-config.js';
 import {
   checkCapturePolicy,
+  checkToolOutputRetention,
   checkEmbeddingBackend,
   checkHooksInstalled,
   checkHostIngestion,
@@ -117,6 +118,14 @@ import {
 } from './doctor.js';
 import { repairEmbeddingBackend, runDoctor } from './doctor-fix.js';
 import { loadCapturePolicy } from '../../adapters/claude/hooks/capture-policy.js';
+import { loadMemoryOperationsConfig } from '../../services/operations-config-loader.js';
+import { DISABLED_MEMORY_OPERATIONS_CONFIG } from '../../services/memory-service-config.js';
+import {
+  formatToolOutputRetentionReport,
+  resolveToolOutputRetentionOptions,
+  runToolOutputRetention,
+  toolOutputRetentionExitCode
+} from './tool-output-retention-command.js';
 import { listPendingSessionEndJobs } from '../../adapters/claude/hooks/session-end-pending.js';
 import {
   inspectPluginHookTargets,
@@ -182,6 +191,7 @@ import { backfillVectorCoverage } from '../../core/operations/vector-coverage-ba
 import { formatBackfillVectorsResult, resolveBackfillVectorsOptions } from './backfill-vectors-command.js';
 import { dropSpareEventVectorTables } from '../../core/operations/spare-vector-tables.js';
 import { formatDropSpareVectorsResult, resolveDropSpareVectorsOptions } from './drop-spare-vectors-command.js';
+import { formatSearchIndexReport, resolveSearchIndexOptions, runSearchIndexCommand } from './search-index-command.js';
 import { formatPreviewableCommandFailure, openPreviewableStore } from './preview-store.js';
 import {
   formatSupersedeSessionSummariesFailure,
@@ -1312,6 +1322,7 @@ program
       checkSummaryProvider(gatherSummaryProviderFacts()),
       checkProviderBreaker(gatherProviderBreakerFacts()),
       checkCapturePolicy(loadCapturePolicy()),
+      checkToolOutputRetention(loadToolOutputRetentionPolicy()),
       checkPathConsistency('claude-memory-layer', process.env.PATH ?? ''),
       checkPathConsistency('claude-memory-layer-mcp', process.env.PATH ?? ''),
       ...readMcpClientConfigs({ cwd: process.cwd() })
@@ -2071,6 +2082,25 @@ repairCommand
     } catch (error) {
       console.error(formatPreviewableCommandFailure('Drop spare vectors failed', error));
       process.exit(1);
+    }
+  });
+
+repairCommand
+  .command('search-index')
+  .description('Make the full-text index read event text instead of keeping its own copy (dry-run by default)')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .option('--apply', 'Convert the index in short write transactions; other sessions keep writing meanwhile')
+  .option('--vacuum', 'With --apply: then drop the old copies and VACUUM to shrink the file (blocks writers until done; needs free disk about the size of the store)')
+  .action(async (options) => {
+    try {
+      const resolved = resolveSearchIndexOptions(options);
+      const report = await runSearchIndexCommand(getProjectStoragePath(resolved.projectPath), resolved, {
+        onProgress: (line) => console.error(line)
+      });
+      console.log(formatSearchIndexReport(report));
+    } catch (error) {
+      console.error(`Search index repair failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
     }
   });
 
@@ -2964,9 +2994,34 @@ retrievalCommand
     }
   });
 
+/** operations.json `retention.toolOutput`; off when the file is absent or invalid. */
+function loadToolOutputRetentionPolicy() {
+  return loadMemoryOperationsConfig()?.retention.toolOutput ?? DISABLED_MEMORY_OPERATIONS_CONFIG.retention.toolOutput;
+}
+
 const retentionCommand = program
   .command('retention')
-  .description('Audit retention/governance lifecycle state without mutating memory data');
+  .description('Audit retention/governance lifecycle state; trim-tool-output is the one subcommand that changes event content');
+
+retentionCommand
+  .command('trim-tool-output')
+  .description('Trim old tool_observation content to its head and tail (dry-run by default)')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .option('--all-projects', 'Every store under the memory root')
+  .option('--older-than-days <days>', 'Age in days (default: operations.json retention.toolOutput.olderThanDays, 90)')
+  .option('--apply', 'Trim (needs retention.toolOutput.enabled in operations.json); without it, only preview')
+  .option('--json', 'Print machine-readable JSON')
+  .action(async (options) => {
+    try {
+      const resolved = resolveToolOutputRetentionOptions(options, loadToolOutputRetentionPolicy());
+      const report = await runToolOutputRetention(resolved);
+      console.log(formatToolOutputRetentionReport(report, options.json === true));
+      process.exitCode = toolOutputRetentionExitCode(report);
+    } catch (error) {
+      console.error(formatPreviewableCommandFailure('Trim tool output failed', error));
+      process.exitCode = 1;
+    }
+  });
 
 retentionCommand
   .command('audit')

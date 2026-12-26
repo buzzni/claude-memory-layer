@@ -5,7 +5,7 @@ import { retrievalRollout } from './retrieval-rollout.js';
  * Primary store for hooks - WAL mode enables concurrent access
  */
 
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import {
   EventType,
   MemoryEvent,
@@ -27,6 +27,19 @@ import {
 import { makeCanonicalKey, makeDedupeKey } from './canonical-key.js';
 import { generateCitationId } from './citation-generator.js';
 import { buildFtsMatchQuery } from './fts-match-query.js';
+import {
+  CONVERSION_LEFTOVER_TABLES,
+  convertEventsFtsToExternalContent,
+  dropRetiredEventsFts,
+  ensureEventsFtsTables,
+  eventsFtsLayout,
+  EXTERNAL_EVENTS_FTS_DDL,
+  EXTERNAL_EVENTS_FTS_POPULATE,
+  FTS_TRIGGERS,
+  type EventsFtsLayout,
+  type FullTextConversionOptions,
+  type FullTextConversionResult
+} from './events-fts-layout.js';
 import * as nodePath from 'path';
 import { hashProjectPath, hashProjectPathIgnoringMarker } from './registry/project-path.js';
 import {
@@ -201,42 +214,6 @@ export { REFERENCE_ATTRIBUTION_WINDOW_MS } from './retrieval-navigation.js';
 // such migrations on the persisted PRAGMA user_version.
 const SQLITE_SCHEMA_VERSION = 1;
 
-/**
- * Full-text index of everything except tool output. Tool output is most of a
- * busy store (81% on the two largest measured), and FTS5 has to read every
- * match of every search term to rank any of them, so a search that would drop
- * the tool rows anyway is about five times cheaper here than in events_fts.
- *
- * A store from before this index gets it empty: the insert trigger covers new
- * rows and extendConversationIndex the ones already there. The update trigger
- * does nothing for a row that is not in yet.
- */
-const CONVERSATION_FTS_DDL = `
-      CREATE VIRTUAL TABLE IF NOT EXISTS events_conversation_fts USING fts5(
-        content,
-        event_id UNINDEXED,
-        tokenize='porter unicode61'
-      );
-
-      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_insert AFTER INSERT ON events
-      WHEN NEW.event_type != 'tool_observation' BEGIN
-        INSERT INTO events_conversation_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_delete AFTER DELETE ON events
-      WHEN OLD.event_type != 'tool_observation' BEGIN
-        DELETE FROM events_conversation_fts WHERE rowid = OLD.rowid;
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_update AFTER UPDATE OF content ON events
-      WHEN OLD.event_type != 'tool_observation' BEGIN
-        UPDATE events_conversation_fts SET content = NEW.content WHERE rowid = OLD.rowid;
-      END;
-`;
-const FTS_TRIGGERS = [
-  'events_fts_delete', 'events_fts_update', 'events_fts_insert',
-  'events_conversation_fts_delete', 'events_conversation_fts_update', 'events_conversation_fts_insert'
-];
 /** Older rows added to the conversation index per stored event: about 20 ms of CPU. */
 const CONVERSATION_INDEX_BATCH = 100;
 
@@ -1349,27 +1326,6 @@ export class SQLiteEventStore {
       CREATE INDEX IF NOT EXISTS idx_memory_governance_audit_project_operation ON memory_governance_audit(project_hash, operation, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_memory_governance_audit_target ON memory_governance_audit(target_type, target_id, created_at DESC);
 
-      -- FTS5 Full-Text Search for fast keyword search
-      CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
-        content,
-        event_id UNINDEXED,
-        tokenize='porter unicode61'
-      );
-
-      -- Triggers to keep FTS in sync with events table
-      CREATE TRIGGER IF NOT EXISTS events_fts_insert AFTER INSERT ON events BEGIN
-        INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS events_fts_delete AFTER DELETE ON events BEGIN
-        DELETE FROM events_fts WHERE rowid = OLD.rowid;
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS events_fts_update AFTER UPDATE ON events BEGIN
-        DELETE FROM events_fts WHERE rowid = OLD.rowid;
-        INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-      ${CONVERSATION_FTS_DDL}
       -- Reverse index for citation ids (a non-reversible hash of event id), so
       -- citation lookups are O(1) instead of scanning recent events and hashing
       -- each one. Populated lazily/self-healing by getEventByCitationId.
@@ -1379,6 +1335,7 @@ export class SQLiteEventStore {
       );
       CREATE INDEX IF NOT EXISTS idx_event_citations_citation ON event_citations(citation_id);
     `);
+    ensureEventsFtsTables(this.db);
 
     // Every hook starts here, so a start with nothing to change only reads: one
     // that writes waits for whichever process is writing before it can search.
@@ -4729,7 +4686,7 @@ export class SQLiteEventStore {
         this.db,
         `SELECT e.*, fts.rank
          FROM ${index} fts
-         JOIN events e ON e.id = fts.event_id
+         JOIN events e ON e.rowid = fts.rowid
          WHERE ${index} MATCH ?
            AND ${notActiveQuarantinedSql('e.metadata')}
            ${toolObservationSql}
@@ -4826,13 +4783,17 @@ export class SQLiteEventStore {
     return !includeToolObservations && this.hasCompleteConversationIndex() ? 'events_conversation_fts' : 'events_fts';
   }
 
-  /** Rows are added newest first, so the index is complete once the oldest one is in it. */
+  /**
+   * Rows are added newest first, so the index is complete once the oldest one is in it.
+   * What an index holds is read from its _docsize table: with external content a scan
+   * of the index itself would read the rows of `events`.
+   */
   private hasCompleteConversationIndex(): boolean {
     if (this.conversationIndexComplete) return true;
     try {
       const oldest = sqliteGet<{ rowid: number }>(this.db,
         `SELECT rowid FROM events WHERE event_type != 'tool_observation' ORDER BY rowid LIMIT 1`);
-      const indexed = sqliteGet<{ rowid: number }>(this.db, 'SELECT rowid FROM events_conversation_fts ORDER BY rowid LIMIT 1');
+      const indexed = sqliteGet<{ rowid: number }>(this.db, 'SELECT id AS rowid FROM events_conversation_fts_docsize ORDER BY id LIMIT 1');
       this.conversationIndexComplete = oldest?.rowid === indexed?.rowid;
     } catch {
       // A read-only connection to a store no writer has upgraded yet.
@@ -4852,7 +4813,7 @@ export class SQLiteEventStore {
         INSERT INTO events_conversation_fts(rowid, content, event_id)
         SELECT rowid, content, id FROM events
         WHERE event_type != 'tool_observation'
-          AND rowid < COALESCE((SELECT rowid FROM events_conversation_fts ORDER BY rowid LIMIT 1), 9223372036854775807)
+          AND rowid < COALESCE((SELECT id FROM events_conversation_fts_docsize ORDER BY id LIMIT 1), 9223372036854775807)
         ORDER BY rowid DESC LIMIT ?`, [CONVERSATION_INDEX_BATCH]));
     } catch {
       // The full index keeps answering; the next event tries again.
@@ -4873,38 +4834,61 @@ export class SQLiteEventStore {
    * DELETEs against it) sidesteps a quirk where older migrated FTS5 tables fail
    * with `no such column: T.event_id` on synthetic deletes. Safe to call inside
    * a transaction (pure DDL + INSERT...SELECT, no transaction control).
+   * The new tables read their text from `events`, so a store with the old
+   * content-copy tables is converted here, as is an unfinished conversion.
    */
   private recreateEventsFtsTable(): void {
     this.dropFtsTriggers();
     sqliteExec(this.db, `
       DROP TABLE IF EXISTS events_fts;
       DROP TABLE IF EXISTS events_conversation_fts;
-
-      CREATE VIRTUAL TABLE events_fts USING fts5(
-        content,
-        event_id UNINDEXED,
-        tokenize='porter unicode61'
-      );
-
-      INSERT INTO events_fts(rowid, content, event_id)
-      SELECT rowid, content, id FROM events;
-
-      CREATE TRIGGER events_fts_insert AFTER INSERT ON events BEGIN
-        INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-
-      CREATE TRIGGER events_fts_delete AFTER DELETE ON events BEGIN
-        DELETE FROM events_fts WHERE rowid = OLD.rowid;
-      END;
-
-      CREATE TRIGGER events_fts_update AFTER UPDATE ON events BEGIN
-        DELETE FROM events_fts WHERE rowid = OLD.rowid;
-        INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-      ${CONVERSATION_FTS_DDL}
-      INSERT INTO events_conversation_fts(rowid, content, event_id)
-      SELECT rowid, content, id FROM events WHERE event_type != 'tool_observation';
+      ${CONVERSION_LEFTOVER_TABLES.map((table) => `DROP TABLE IF EXISTS ${table};`).join('\n      ')}
+      ${EXTERNAL_EVENTS_FTS_DDL}
+      ${EXTERNAL_EVENTS_FTS_POPULATE}
     `);
+  }
+
+  /** Whether the full-text indexes read their text from `events` or keep their own copy. */
+  async fullTextIndexLayout(): Promise<EventsFtsLayout> {
+    await this.initialize();
+    return eventsFtsLayout(this.db);
+  }
+
+  /**
+   * Convert content-copy full-text indexes to external content in short write
+   * transactions, so hooks writing meanwhile wait at most one batch. Does nothing
+   * for a store that is already converted.
+   */
+  async convertFullTextIndexes(options?: FullTextConversionOptions): Promise<FullTextConversionResult> {
+    await this.initialize();
+    if (this.readOnly) throw new Error('Converting the full-text indexes needs a writable store');
+    return convertEventsFtsToExternalContent(this.db, options);
+  }
+
+  /**
+   * Drop the old full-text copies a conversion left, VACUUM, then hand the
+   * space back to the filesystem. It rewrites the whole
+   * file: it needs about as much free disk as the store and holds the write
+   * lock until it is done, so it only runs when someone asks for it. The
+   * full-text indexes find rows by rowid, which VACUUM may renumber in a table
+   * without an INTEGER PRIMARY KEY (SQLite keeps them in practice); if it ever
+   * does, the indexes are rebuilt.
+   */
+  async vacuum(): Promise<void> {
+    await this.initialize();
+    dropRetiredEventsFts(this.db);
+    const before = this.rowidDigest();
+    this.db.exec('VACUUM');
+    if (this.rowidDigest() !== before) this.db.transaction(() => this.recreateEventsFtsTable()).immediate();
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  }
+
+  private rowidDigest(): string {
+    const hash = createHash('sha256');
+    for (const row of this.db.prepare('SELECT rowid, id FROM events ORDER BY rowid').raw().iterate()) {
+      hash.update(`${(row as unknown[])[0]}\u0000${(row as unknown[])[1]}\u0001`);
+    }
+    return hash.digest('hex');
   }
 
   async rebuildFtsIndex(): Promise<number> {
