@@ -70,7 +70,7 @@ function createService() {
     keywordSearch: vi.fn().mockResolvedValue([{ score: 0.9, event: HOSTILE_EVENT }]),
     getEvent: vi.fn().mockResolvedValue(HOSTILE_EVENT),
     incrementMemoryAccess: vi.fn().mockResolvedValue(undefined),
-    storeUserPrompt: vi.fn().mockResolvedValue(undefined),
+    storeUserPrompt: vi.fn().mockResolvedValue({ success: true, eventId: 'prompt-event', isDuplicate: false }),
     getSessionHistory: vi.fn().mockResolvedValue([]),
     recordRetrieval: vi.fn().mockResolvedValue(undefined),
     recordQueryTrace: vi.fn().mockResolvedValue('trace-id'),

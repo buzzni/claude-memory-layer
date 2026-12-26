@@ -20,7 +20,7 @@ const service = {
   recordRetrieval: vi.fn().mockResolvedValue(undefined),
   recordQueryTrace: vi.fn().mockResolvedValue('trace-id'),
   recordDeliveryOutcome: vi.fn().mockResolvedValue(1),
-  storeUserPrompt: vi.fn().mockResolvedValue(undefined),
+  storeUserPrompt: vi.fn().mockResolvedValue({ success: true, eventId: 'prompt-event', isDuplicate: false }),
   getSessionHistory: vi.fn().mockResolvedValue([])
 };
 

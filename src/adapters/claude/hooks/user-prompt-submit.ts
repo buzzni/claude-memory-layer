@@ -20,9 +20,10 @@ import { getLightweightMemoryServiceForProject } from '../../../services/memory-
 import { writeTurnState, lastAssistantSnippet, oldestUsableAnswerTime, readLastAssistantSnippet, writePendingPrompt, clearPendingPrompt } from '../../../core/turn-state.js';
 import { readAdherenceState, writeAdherenceState, type AdherenceState } from './adherence-state.js';
 import { recoverPendingPrompt } from './pending-prompt-recovery.js';
+import { isStoreBusyError } from '../../../core/store-busy.js';
 import { retrieveSemanticMemories, scheduleSemanticGraduation, type SemanticMemory } from './semantic-daemon-client.js';
 import { readStdin, readNumberEnv } from './hook-runtime.js';
-import { HOST_SEARCH_START_LIMIT_MS, hostSemanticBudget, reportHostCheckpoint, reportRecallDiagnostic } from './recall-diagnostics.js';
+import { HOST_SEARCH_START_LIMIT_MS, hostSemanticBudget, reportHostCheckpoint, reportRecallDiagnostic, semanticWaitBudget } from './recall-diagnostics.js';
 import {
   formatClaudeContextHookOutput,
   isHookEvaluationMode,
@@ -89,8 +90,17 @@ const FALLBACK_MIN_SCORE = readNumberEnv('CLAUDE_MEMORY_FALLBACK_MIN_SCORE', 0.3
 const ENABLE_SEARCH = process.env.CLAUDE_MEMORY_SEARCH !== 'false';
 const RETRIEVAL_MODE = (process.env.CLAUDE_MEMORY_RETRIEVAL_MODE || 'hybrid') as 'keyword' | 'semantic' | 'hybrid';
 const SEMANTIC_TIMEOUT_MS = readNumberEnv('CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS', 2000, { integer: true, min: 0 });
-/** The prompt waits for its searches, so none starts later than this; the semantic lane's own wait comes on top. */
-const SEARCH_START_LIMIT_MS = SEMANTIC_TIMEOUT_MS + 3_000;
+/**
+ * The prompt waits for this hook, so the hook starts nothing later than this:
+ * no search, and none of the records it writes about what it injected. It then
+ * answers with what it has. The store's own searches take about a tenth of the
+ * second the default leaves after the longest semantic wait.
+ */
+const PROMPT_BUDGET_MS = readNumberEnv('CLAUDE_MEMORY_PROMPT_BUDGET_MS', SEMANTIC_TIMEOUT_MS + 1_000, { integer: true, min: 1 });
+/** The semantic wait ends this long before the limit, so the store's own searches still start. */
+const STORE_SEARCH_RESERVE_MS = 500;
+/** How long the hook waits for the daemon to acknowledge a graduation pass. */
+const GRADUATION_ACK_TIMEOUT_MS = 500;
 const ADHERENCE_INTERVAL_TURNS = readNumberEnv('CLAUDE_MEMORY_ADHERENCE_INTERVAL_TURNS', 3, { integer: true, min: 1 });
 
 function isExcludedEvaluationSession(sessionId: string | undefined): boolean {
@@ -245,6 +255,8 @@ export interface UserPromptSubmitMainOptions {
   maintenance?: boolean;
   /** Reuse an existing semantic daemon without starting one from a bounded worker. */
   allowDaemonStart?: boolean;
+  /** How long the process took to reach main(). The prompt waited for that too, so it counts against the time limit. */
+  startupMs?: number;
   /**
    * Client label recorded on this hook's telemetry. Codex and Claude share this
    * hook body, so without an explicit label every Codex request would be
@@ -924,6 +936,15 @@ export async function selectHookInjection(
 export async function main(options: UserPromptSubmitMainOptions = {}): Promise<string> {
   const startedAt = performance.now();
   const hostTimings: HostTimings | undefined = options.deliveryClient === 'codex-host' ? {} : undefined;
+  /** How long the prompt has waited for this hook. A host has its own clock and ends the hook itself. */
+  const waitedMs = (): number => performance.now() - startedAt + (options.startupMs ?? 0);
+  const outOfTime = (): boolean => !hostTimings && waitedMs() >= PROMPT_BUDGET_MS;
+  // A store another process is writing to refuses each write after a wait:
+  // 0.1 s for a record of what was injected, 5 s for the prompt. The first
+  // refusal ends this hook's writes, as the time limit does.
+  let storeRefused = false;
+  const noteRefusal = (error: unknown): void => { if (isStoreBusyError(error)) storeRefused = true; };
+  const mayWrite = (): boolean => !storeRefused && !outOfTime();
   let stage: 'input' | 'service' | 'retrieval' = 'input';
   try {
     // Read input from stdin (parse inside try so malformed JSON still emits a safe envelope)
@@ -995,12 +1016,6 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
     // it would be. Leave the prompt where the session's next hook finds it.
     if (persistPrompt) writePendingPrompt(input.session_id, storedPrompt, promptMetadata);
 
-    // On first turn of a new session, backfill helpfulness for sessions
-    // that ended without Stop hook (crash, force-close, etc.)
-    if (!isHookEvaluationMode() && options.maintenance !== false && currentTurn === 1) {
-      memoryService.evaluatePendingSessions(input.session_id).catch(() => {});
-    }
-
     // Search strategy: turn-1 always enforce adherence check,
     // then adaptively enforce on write-intent/continuation/decision/code/topic-shift/interval,
     // except for a short follow-up
@@ -1038,9 +1053,11 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
         {
           memoryService,
           retrieveSemantic: async (request) => {
-            const timeout = hostTimings ? hostSemanticBudget(SEMANTIC_TIMEOUT_MS, process.uptime() * 1000) : SEMANTIC_TIMEOUT_MS;
-            if (hostTimings && timeout === 0) {
-              reportHostCheckpoint(hostTimings, 'budget_exhausted');
+            const timeout = hostTimings
+              ? hostSemanticBudget(SEMANTIC_TIMEOUT_MS, process.uptime() * 1000)
+              : semanticWaitBudget(SEMANTIC_TIMEOUT_MS, waitedMs(), PROMPT_BUDGET_MS - STORE_SEARCH_RESERVE_MS);
+            if (timeout === 0) {
+              if (hostTimings) reportHostCheckpoint(hostTimings, 'budget_exhausted');
               throw Object.assign(new Error('no time left for semantic search'), { code: 'ETIMEDOUT' });
             }
             if (hostTimings) reportHostCheckpoint(hostTimings, 'semantic');
@@ -1048,7 +1065,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
               const hits = await retrieveSemanticMemories(
                 { sessionId: input.session_id, projectPath: input.cwd, ...request },
                 timeout,
-                { allowDaemonStart: options.allowDaemonStart }
+                { allowDaemonStart: options.allowDaemonStart, waitForDaemonStart: false }
               );
               if (hostTimings) reportHostCheckpoint(hostTimings, 'semantic_complete');
               return hits;
@@ -1058,9 +1075,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
             }
           },
           // The host's clock starts with the process.
-          outOfTime: () => hostTimings
-            ? process.uptime() * 1000 >= HOST_SEARCH_START_LIMIT_MS
-            : performance.now() - startedAt >= SEARCH_START_LIMIT_MS
+          outOfTime: () => hostTimings ? process.uptime() * 1000 >= HOST_SEARCH_START_LIMIT_MS : outOfTime()
         },
         {
           prompt,
@@ -1099,14 +1114,19 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
         const injectedRefs = injectableMemories
           .filter((m): m is HookMemoryCandidate & { id: string } => Boolean(m.id))
           .map((m) => ({ kind: hookMemoryRefKind(m), id: m.id }));
-        if (!isHookEvaluationMode() && injectedRefs.length > 0) {
+        // Each record below is a statement that can wait on a store another
+        // process has locked, and the prompt waits with it. Past the limit,
+        // or once the store has refused one, they are left: the memories are
+        // already formatted above.
+        if (!isHookEvaluationMode() && injectedRefs.length > 0 && mayWrite()) {
           try {
             await memoryService.incrementMemoryAccess(injectedRefs);
-          } catch { /* non-critical */ }
+          } catch (error) { noteRefusal(error); }
         }
 
         // Record each injected retrieval for helpfulness tracking.
         for (const [index, m] of isHookEvaluationMode() ? [] : injectableMemories.entries()) {
+          if (!mayWrite()) break;
           if (!m.id) continue;
           try {
             await memoryService.recordRetrieval(
@@ -1130,7 +1150,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
                 shownNumber: firstNumber + index
               }
             );
-          } catch { /* non-critical */ }
+          } catch (error) { noteRefusal(error); }
         }
       }
 
@@ -1162,7 +1182,7 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
         // Only consulted when nothing was selected, so the common path pays
         // nothing for distinguishing "empty project" from "nothing matched".
         let projectHasEvents: boolean | null = null;
-        if (injectableMemories.length === 0) {
+        if (injectableMemories.length === 0 && !outOfTime()) {
           try {
             projectHasEvents = (await memoryService.getRecentEvents(1)).length > 0;
           } catch {
@@ -1188,7 +1208,9 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
           ),
           projectHasEvents
         });
-        try {
+        // Written past the time limit too: it is the one record of a prompt
+        // that ran out of time.
+        if (!storeRefused) try {
           await memoryService.recordQueryTrace({
             traceId: retrievalTraceId,
             sessionId: input.session_id,
@@ -1207,10 +1229,12 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
             runtimeVersion: process.env.CLAUDE_MEMORY_LAYER_VERSION,
             outcomeDiagnostics: hostTimings ? { ...outcomeDiagnostics, hostElapsedMs: hostTimings } : outcomeDiagnostics
           });
-        } catch { /* non-critical */ }
+        } catch (error) { noteRefusal(error); }
 
         // Delivery is proven by the stdout write, not by selection (specs R3).
-        if (injectableMemories.length > 0) {
+        // Its record is written after that write and before the process ends,
+        // so past the limit it is left with the per-memory records it updates.
+        if (injectableMemories.length > 0 && mayWrite()) {
           registerHookDeliveryReporter(async (outcome) => {
             try {
               await memoryService.recordDeliveryOutcome({
@@ -1225,9 +1249,15 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
         // Raises the levels of the memories earlier answers used. The daemon
         // only acknowledges the schedule here; the bounded pass runs later and
         // never delays this hook with worker work.
-        if (options.maintenance !== false) {
+        // A daemon that did not answer the search (not running, or still
+        // loading its model) is not asked again by the hook that just waited
+        // for it. The session's next prompt schedules the pass.
+        if (options.maintenance !== false && !laneFailures.vector && !outOfTime()) {
+          const ackTimeout = hostTimings
+            ? GRADUATION_ACK_TIMEOUT_MS
+            : Math.min(GRADUATION_ACK_TIMEOUT_MS, Math.ceil(PROMPT_BUDGET_MS - waitedMs()));
           try {
-            await scheduleSemanticGraduation(input.session_id);
+            await scheduleSemanticGraduation(input.session_id, ackTimeout, { waitForDaemonStart: false });
           } catch { /* non-critical */ }
         }
       }
@@ -1237,10 +1267,21 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
     } }
 
     // Persist after retrieval so the current prompt cannot be retrieved as an
-    // exact keyword match and injected back into the same turn.
-    if (persistPrompt) {
-      await memoryService.storeUserPrompt(input.session_id, storedPrompt, promptMetadata);
-      clearPendingPrompt(input.session_id);
+    // exact keyword match and injected back into the same turn. Past the limit,
+    // or when the store has refused a record or does not take the prompt, the
+    // copy on disk stays for the session's next hook to store.
+    if (persistPrompt && mayWrite()) {
+      const stored = await memoryService.storeUserPrompt(input.session_id, storedPrompt, promptMetadata);
+      if (stored.success) clearPendingPrompt(input.session_id);
+      else storeRefused = true;
+    }
+
+    // On first turn of a new session, backfill helpfulness for sessions
+    // that ended without Stop hook (crash, force-close, etc.). Each of them
+    // waits up to 5 s for a store another process is writing to, so this
+    // starts after the search and only when the store has refused nothing.
+    if (!isHookEvaluationMode() && options.maintenance !== false && currentTurn === 1 && mayWrite()) {
+      memoryService.evaluatePendingSessions(input.session_id).catch(() => {});
     }
 
     if (!isHookEvaluationMode()) {

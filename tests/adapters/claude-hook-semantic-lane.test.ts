@@ -23,7 +23,7 @@ const service = {
   recordRetrieval: vi.fn().mockResolvedValue(undefined),
   recordQueryTrace: vi.fn().mockResolvedValue('trace-id'),
   recordDeliveryOutcome: vi.fn().mockResolvedValue(1),
-  storeUserPrompt: vi.fn().mockResolvedValue(undefined),
+  storeUserPrompt: vi.fn().mockResolvedValue({ success: true, eventId: 'prompt-event', isDuplicate: false }),
   getSessionHistory: vi.fn().mockResolvedValue([])
 };
 const daemon = vi.hoisted(() => ({ retrieve: vi.fn() }));
@@ -104,7 +104,8 @@ describe('UserPromptSubmit semantic lane', () => {
 /**
  * A prompt waits for its hook, and a host that ends the hook after 3 s drops
  * whatever it had found. A running search cannot be interrupted, so the limit
- * is on starting one.
+ * is on starting one. For Claude the limit is one second past the semantic
+ * wait (3 s): the other searches take about a tenth of that.
  */
 describe('UserPromptSubmit search time limit', () => {
   const host = { deliveryClient: 'codex-host', maintenance: false, allowDaemonStart: false } as const;
@@ -124,7 +125,7 @@ describe('UserPromptSubmit search time limit', () => {
     return runPromptHook(options);
   }
 
-  it.each([['Claude', 4_999, {}], ['the Codex host', 1_999, host]])('runs every search for %s while there is time', async (_client, elapsedMs, options) => {
+  it.each([['Claude', 2_999, {}], ['the Codex host', 1_999, host]])('runs every search for %s while there is time', async (_client, elapsedMs, options) => {
     await runWithSlowDaemon(elapsedMs, options);
 
     expect(service.searchGraduatedEvidence).toHaveBeenCalledTimes(1);
@@ -132,7 +133,7 @@ describe('UserPromptSubmit search time limit', () => {
     expect(diagnostics().laneFailures).toBeUndefined();
   });
 
-  it.each([['Claude', 5_000, {}], ['the Codex host', 2_000, host]])('answers %s with what it has once the time is up', async (_client, elapsedMs, options) => {
+  it.each([['Claude', 3_000, {}], ['the Codex host', 2_000, host]])('answers %s with what it has once the time is up', async (_client, elapsedMs, options) => {
     const output = await runWithSlowDaemon(elapsedMs, options);
 
     expect(output).toContain('needs two reviewers');
@@ -159,5 +160,44 @@ describe('UserPromptSubmit search time limit', () => {
 
     expect(service.searchGraduatedEvidence).toHaveBeenCalledTimes(1);
     expect(service.keywordSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers by the limit that was configured', async () => {
+    vi.stubEnv('CLAUDE_MEMORY_PROMPT_BUDGET_MS', '1500');
+
+    await runWithSlowDaemon(1_500, {});
+
+    expect(service.keywordSearch).not.toHaveBeenCalled();
+  });
+
+  it('counts the time the hook process took to start, which the prompt also waited for', async () => {
+    await runWithSlowDaemon(2_000, { startupMs: 1_000 });
+
+    expect(service.keywordSearch).not.toHaveBeenCalled();
+  });
+
+  it('gives the semantic search the time left before the other searches have to start', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+
+    await runPromptHook({ startupMs: 1_200 });
+
+    // 3 s limit, less the half second kept for the store's own searches.
+    expect(daemon.retrieve.mock.calls[0][1]).toBe(1_300);
+  });
+
+  it('skips a semantic search the limit leaves no time for and still searches the store', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(0);
+
+    await runPromptHook({ startupMs: 2_500 });
+
+    expect(daemon.retrieve).not.toHaveBeenCalled();
+    expect(service.keywordSearch).toHaveBeenCalledTimes(1);
+    expect(diagnostics().laneFailures).toEqual({ vector: 'timeout' });
+  });
+
+  it('does not wait for a daemon that is not running, which answers nothing in time anyway', async () => {
+    await runPromptHook();
+
+    expect(daemon.retrieve.mock.calls[0][2]).toMatchObject({ waitForDaemonStart: false });
   });
 });

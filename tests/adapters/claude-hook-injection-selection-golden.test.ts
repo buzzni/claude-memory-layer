@@ -68,7 +68,7 @@ function resetService(): void {
   service.recordRetrieval.mockReset().mockResolvedValue(undefined);
   service.recordQueryTrace.mockReset().mockResolvedValue('trace-id');
   service.recordDeliveryOutcome.mockReset().mockResolvedValue(1);
-  service.storeUserPrompt.mockReset().mockResolvedValue(undefined);
+  service.storeUserPrompt.mockReset().mockResolvedValue({ success: true, eventId: 'prompt-event', isDuplicate: false });
   service.getSessionHistory.mockReset().mockResolvedValue([]);
   daemon.retrieveSemanticMemories.mockReset().mockResolvedValue([]);
   daemon.scheduleSemanticGraduation.mockReset().mockResolvedValue(undefined);
