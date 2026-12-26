@@ -35,9 +35,16 @@ export const DEFAULT_TOOL_OUTPUT_RETENTION_DAYS = 90;
 /** A value is trimmed only when that removes more than this, so the marker never replaces less than itself. */
 const MIN_REMOVED_CHARS = 500;
 const TRIM_THRESHOLD = TOOL_OUTPUT_KEEP_HEAD_CHARS + TOOL_OUTPUT_KEEP_TAIL_CHARS + MIN_REMOVED_CHARS;
-/** Rows per write transaction; with the byte bound it keeps the write lock in the tens of milliseconds. */
-export const TOOL_OUTPUT_TRIM_BATCH_ROWS = 100;
-const BATCH_MAX_ORIGINAL_BYTES = 4 * 1024 * 1024;
+/**
+ * Rows per write transaction, and the content bytes after which a batch is
+ * committed early. Each update also rewrites the row's full-text entry, and
+ * on a 3 GB store 25 rows held the write lock 12 ms at the median and 170 ms
+ * at the 99th percentile (100 rows: 65 and 425 ms), within the 100 ms a
+ * skippable hook write waits for most batches.
+ */
+export const TOOL_OUTPUT_TRIM_BATCH_ROWS = 25;
+const MAX_BATCH_ROWS = 100;
+const BATCH_MAX_ORIGINAL_BYTES = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function markerFor(removed: number): string {
@@ -222,8 +229,8 @@ export async function trimOldToolOutput(
     throw new RangeError('olderThanDays must be a positive integer');
   }
   const batchRows = options.batchRows ?? TOOL_OUTPUT_TRIM_BATCH_ROWS;
-  if (!Number.isInteger(batchRows) || batchRows < 1 || batchRows > TOOL_OUTPUT_TRIM_BATCH_ROWS) {
-    throw new RangeError(`batchRows must be an integer from 1 to ${TOOL_OUTPUT_TRIM_BATCH_ROWS}`);
+  if (!Number.isInteger(batchRows) || batchRows < 1 || batchRows > MAX_BATCH_ROWS) {
+    throw new RangeError(`batchRows must be an integer from 1 to ${MAX_BATCH_ROWS}`);
   }
   const now = options.now ?? new Date();
   const cutoff = new Date(now.getTime() - options.olderThanDays * DAY_MS).toISOString();
