@@ -232,6 +232,37 @@ describe('createMemoryServiceRegistry', () => {
     });
   });
 
+  it('caches query-embedding services apart from the model-backed ones, for project and global stores', async () => {
+    const { registry, createdConfigs, disposedServices } = createRegistry();
+    const queryEmbedder = { marker: 'daemon-query-embedder' } as never;
+
+    const project = registry.getQueryEmbeddingMemoryServiceForProject('/repo/app', queryEmbedder);
+    const global = registry.getQueryEmbeddingMemoryService(queryEmbedder);
+
+    expect(registry.getQueryEmbeddingMemoryServiceForProject('/repo/app', queryEmbedder)).toBe(project);
+    expect(registry.getQueryEmbeddingMemoryService(queryEmbedder)).toBe(global);
+    expect(registry.getMemoryServiceForProject('/repo/app')).not.toBe(project);
+    expect(registry.getDefaultMemoryService()).not.toBe(global);
+    expect(project.config).toMatchObject({
+      storagePath: '/storage//repo/app',
+      projectHash: 'hash:/repo/app',
+      projectPath: '/repo/app',
+      analyticsEnabled: false,
+      sharedStoreConfig: disabledSharedStoreConfig,
+      queryEmbedder
+    });
+    expect(global.config).toMatchObject({
+      storagePath: '~/.claude-code/memory',
+      analyticsEnabled: false,
+      sharedStoreConfig: disabledSharedStoreConfig,
+      queryEmbedder
+    });
+    expect(createdConfigs).toHaveLength(4);
+
+    await registry.shutdownAll();
+    expect(disposedServices).toEqual(expect.arrayContaining([project, global]));
+  });
+
   it('creates uncached services through the explicit factory facade', () => {
     const { registry } = createRegistry();
 

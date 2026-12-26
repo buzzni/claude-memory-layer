@@ -43,6 +43,8 @@ export interface MemoryEngineServicesOptions {
   readOnly: boolean;
   snapshotReads?: boolean;
   embeddingModel?: string;
+  /** Used instead of a model-backed embedder; see MemoryServiceConfig.queryEmbedder. */
+  embedder?: Embedder;
   initialize: () => Promise<void>;
   getProjectHash: () => string | null;
   getProjectPath?: () => string | null;
@@ -114,9 +116,9 @@ export function createMemoryEngineServices(options: MemoryEngineServicesOptions)
     ? createVectorStore(vectorsPath, { readOnly: true, canonicalRoot: storagePath })
     : createVectorStore(vectorsPath);
   const embeddingModel = options.embeddingModel || process.env.CLAUDE_MEMORY_EMBEDDING_MODEL;
-  const embedder = embeddingModel
+  const embedder = options.embedder ?? (embeddingModel
     ? (factories.createEmbedder ?? defaultCreateEmbedder)(embeddingModel)
-    : (factories.getDefaultEmbedder ?? getDefaultEmbedder)();
+    : (factories.getDefaultEmbedder ?? getDefaultEmbedder)());
   const matcher = (factories.getDefaultMatcher ?? getDefaultMatcher)();
   const graduation = (factories.createGraduationPipeline ?? defaultCreateGraduationPipeline)(
     sqliteStore as unknown as EventStore
