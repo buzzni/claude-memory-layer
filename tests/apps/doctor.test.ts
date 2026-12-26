@@ -86,14 +86,24 @@ describe('checkSqliteBinding', () => {
   });
 
   it('fails with the reason when the native binding does not load, which importing alone cannot see', () => {
+    // Node's own message: the reason starts on the second line, after the path of the module.
     const result = checkSqliteBinding(() => {
-      throw new Error('The module was compiled against a different Node.js version using NODE_MODULE_VERSION 115.\nThis version requires 127.');
+      throw new Error("The module '/opt/pkg/node_modules/better-sqlite3/build/Release/better_sqlite3.node'\n"
+        + 'was compiled against a different Node.js version using\nNODE_MODULE_VERSION 127. This version of Node.js requires\n'
+        + 'NODE_MODULE_VERSION 147. Please try re-compiling or re-installing\nthe module (for instance, using `npm rebuild` or `npm install`).');
     });
     expect(result.status).toBe('fail');
     expect(result.detail).toContain('nothing is captured or recalled');
-    expect(result.detail).toContain('NODE_MODULE_VERSION 115');
-    expect(result.detail).not.toContain('requires 127');
+    expect(result.detail).toContain('was compiled against a different Node.js version using NODE_MODULE_VERSION 127. '
+      + 'This version of Node.js requires NODE_MODULE_VERSION 147.');
+    expect(result.detail).not.toContain('\n');
     expect(result.fix).toContain('npm install -g claude-memory-layer');
+  });
+
+  it('keeps a long reason to a few lines of a terminal', () => {
+    const result = checkSqliteBinding(() => { throw new Error('x'.repeat(2_000)); });
+
+    expect(result.detail.length).toBeLessThan(700);
   });
 });
 

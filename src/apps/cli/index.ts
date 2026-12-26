@@ -134,6 +134,7 @@ import {
   REQUIRED_CODEX_HOOK_FILES,
   type CodexHooksConfig
 } from './codex-hooks-config.js';
+import { resolveHookNodePath } from './hook-node-runtime.js';
 import {
   formatCodexValidationReport,
   writeCodexValidationReport,
@@ -316,6 +317,21 @@ function getPluginPath(): string {
 
   // Fallback to npm global installation path
   return path.join(os.homedir(), '.npm-global', 'lib', 'node_modules', 'claude-memory-layer', 'dist');
+}
+
+/**
+ * The Node the hooks are registered to run with, or null after saying why
+ * none is: a Node that cannot open the store would run every hook, store
+ * nothing and say nothing.
+ */
+function hookNodeOrExplain(pluginPath: string): string | null {
+  const binding = checkSqliteBinding();
+  if (binding.status === 'pass') return resolveHookNodePath(pluginPath);
+  console.error(`\n❌ ${binding.detail}`);
+  console.error(`   Hooks run with the Node that registers them (${process.execPath}), so none were registered.`);
+  console.error('   Run this command with the Node the package was installed with, or reinstall the package with this one:');
+  console.error('   npm install -g claude-memory-layer@latest');
+  return null;
 }
 
 /**
@@ -1039,11 +1055,14 @@ program
         process.exit(1);
       }
 
+      const nodePath = hookNodeOrExplain(pluginPath);
+      if (!nodePath) process.exit(1);
+
       // Load existing settings
       const settings = loadClaudeSettings();
 
       // Add hooks while preserving unrelated Claude Code hooks in the same categories.
-      const nextSettings = mergePluginHooksIntoSettings(settings, pluginPath);
+      const nextSettings = mergePluginHooksIntoSettings(settings, pluginPath, nodePath);
 
       // Save settings
       saveClaudeSettings(nextSettings);
@@ -1073,6 +1092,7 @@ program
       console.log('  - PreCompact: Checkpoint the session before compaction');
       console.log('  - PreToolUse: Recall notes about a file before it is edited (off until preEditCheck is enabled)\n');
       console.log('Plugin path:', pluginPath);
+      console.log('Node:', nodePath);
       if (maintenanceStatus) {
         console.log(`Maintenance: ${maintenanceStatus.active ? 'installed and active' : 'installed'}`);
       }
@@ -3601,8 +3621,14 @@ codexHooksCmd
         throw new Error(`Codex hook files not found at ${pluginPath}; missing: ${missingHooks.join(', ')}`);
       }
 
+      const nodePath = hookNodeOrExplain(pluginPath);
+      if (!nodePath) {
+        process.exitCode = 1;
+        return;
+      }
+
       const config = loadCodexHooksConfig(configPath);
-      saveCodexHooksConfig(mergeCodexMemoryHooks(config, pluginPath), configPath);
+      saveCodexHooksConfig(mergeCodexMemoryHooks(config, pluginPath, nodePath), configPath);
 
       console.log('\n✅ Codex automatic memory hooks installed!\n');
       console.log('  SessionStart: Load core memory and recent project memories');
@@ -3610,6 +3636,7 @@ codexHooksCmd
       console.log('  SessionEnd: Import the completed Codex transcript');
       console.log(`  Config: ${configPath}`);
       console.log(`  Plugin path: ${pluginPath}`);
+      console.log(`  Node: ${nodePath}`);
       console.log('\n⚠️  Restart Codex, open /hooks, and trust the new hook definitions.\n');
     } catch (error) {
       console.error('Codex hooks install failed:', error instanceof Error ? error.message : error);

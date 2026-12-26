@@ -99,11 +99,15 @@ function packageRootOf(filePath) {
   }
 }
 
-/** The script of `node <path>`, the only command shape `install` writes; null for anything else. */
+/**
+ * The script of `<node> <path>`, the only command shape `install` writes; null
+ * for anything else. The Node is `node` or a path to it, quoted when the path
+ * needs it.
+ */
 function literalNodeScript(command) {
-  const match = /^\s*(\S+)\s+(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"$`\\;&|<>()]+))\s*$/.exec(command);
-  if (!match || !/^node(?:\.exe)?$/.test(path.basename(match[1]))) return null;
-  return match[2] ?? match[3] ?? match[4];
+  const match = /^\s*(?:'([^']*)'|"([^"$`\\]*)"|(\S+))\s+(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"$`\\;&|<>()]+))\s*$/.exec(command);
+  if (!match || !/^node(?:\.exe)?$/.test(path.basename(match[1] ?? match[2] ?? match[3]))) return null;
+  return match[4] ?? match[5] ?? match[6];
 }
 
 /** Matchers that let a settings.json hook fire on every occurrence this plugin hook covers. */

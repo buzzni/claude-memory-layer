@@ -174,6 +174,19 @@ describe('plugin hook launcher', () => {
     expect(ranHook(runLauncher(env, otherHook))).toContain(`${otherHook}.js`);
   });
 
+  it.each([
+    ['a Node named by its path', (hook: string) => `/opt/homebrew/bin/node '${hook}'`],
+    ['a quoted Node whose path has a space', (hook: string) => `'/Users/me/My Tools/node' '${hook}'`],
+    ['a double-quoted Node', (hook: string) => `"/Users/me/My Tools/node" '${hook}'`]
+  ])('skips a hook that settings.json runs with %s, as `install` now registers it', (_label, command) => {
+    const { home, binDir, env } = makeEnv('dedupe-named-node');
+    const packageRoot = makeFakePackage(path.join(home, 'lib', 'node_modules', 'claude-memory-layer'));
+    installOnPath(binDir, packageRoot);
+    writeSettingsHook(home, 'Stop', { command: command(path.join(packageRoot, 'dist', 'hooks', 'stop.js')) });
+
+    expect(runLauncher(env, 'stop')).toMatchObject({ status: 0, stdout: '' });
+  });
+
   it('skips pre-tool-use when settings.json runs it with the same edit-tool matcher', () => {
     const { home, binDir, env } = makeEnv('dedupe-matcher');
     const packageRoot = makeFakePackage(path.join(home, 'lib', 'node_modules', 'claude-memory-layer'));

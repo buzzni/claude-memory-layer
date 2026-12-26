@@ -177,18 +177,27 @@ export function quoteShellWord(word: string): string {
   return /^[\w.@%+=:,/-]+$/.test(word) ? word : shellQuotePathForNode(word);
 }
 
-export function buildHookCommand(pluginPath: string, fileName: string): string {
-  return `node ${shellQuotePathForNode(path.join(pluginPath, 'hooks', fileName))}`;
+/**
+ * The command a hook is registered with: `<node> '<hook file>'`.
+ *
+ * `nodePath` is `node` unless the caller names one; `install` names the Node
+ * it runs under (hook-node-runtime.ts). The Node stays bare whenever its path
+ * allows: plugin launchers already installed read the first word of a
+ * settings.json command unquoted, and a command they cannot read makes them
+ * run the hook a second time.
+ */
+export function buildHookCommand(pluginPath: string, fileName: string, nodePath = 'node'): string {
+  return `${quoteShellWord(nodePath)} ${shellQuotePathForNode(path.join(pluginPath, 'hooks', fileName))}`;
 }
 
-export function getHooksConfig(pluginPath: string): ClaudeSettingsHooks {
+export function getHooksConfig(pluginPath: string, nodePath?: string): ClaudeSettingsHooks {
   const makeHook = (hookName: PluginHookName, fileName: string): ClaudeHookEntry[] => [
     {
       matcher: PLUGIN_HOOK_MATCHERS[hookName] ?? '',
       hooks: [
         {
           type: 'command',
-          command: buildHookCommand(pluginPath, fileName)
+          command: buildHookCommand(pluginPath, fileName, nodePath)
         }
       ]
     }
@@ -238,6 +247,14 @@ export function hasPluginHooksInSettings(settings: ClaudeSettingsWithHooks, plug
     .some((entry) => (entry.hooks ?? []).some((hook) => isPluginHookCommand(hook.command, pluginPath))));
 }
 
+/** Every command settings.json registers for one of this package's hooks. */
+export function pluginHookCommands(settings: ClaudeSettingsWithHooks, pluginPath?: string): string[] {
+  return (Object.keys(PLUGIN_HOOKS) as PluginHookName[]).flatMap((hookName) => (settings.hooks?.[hookName] ?? [])
+    .flatMap((entry) => entry.hooks ?? [])
+    .filter((hook) => hook.type === 'command' && isPluginHookCommand(hook.command, pluginPath))
+    .map((hook) => hook.command));
+}
+
 export function hasHook(
   settings: ClaudeSettingsWithHooks,
   hookName: PluginHookName,
@@ -279,10 +296,14 @@ export function removePluginHooksFromSettings<T extends ClaudeSettingsWithHooks>
   return next;
 }
 
-export function mergePluginHooksIntoSettings<T extends ClaudeSettingsWithHooks>(settings: T, pluginPath: string): T {
+export function mergePluginHooksIntoSettings<T extends ClaudeSettingsWithHooks>(
+  settings: T,
+  pluginPath: string,
+  nodePath?: string
+): T {
   const cleaned = removePluginHooksFromSettings(settings, pluginPath);
   const next = { ...cleaned, hooks: { ...(cleaned.hooks ?? {}) } };
-  const pluginHooks = getHooksConfig(pluginPath);
+  const pluginHooks = getHooksConfig(pluginPath, nodePath);
 
   for (const hookName of Object.keys(PLUGIN_HOOKS) as PluginHookName[]) {
     next.hooks[hookName] = [

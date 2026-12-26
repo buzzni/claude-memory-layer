@@ -202,6 +202,14 @@ function firstLine(error: unknown): string {
 }
 
 /**
+ * A message on one bounded line. Node spreads a native module's load error
+ * over five lines and the first is only the module's path, which can be long.
+ */
+export function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 500);
+}
+
+/**
  * better-sqlite3 loads its native binding at the first open, not on import,
  * so a binding built for another Node or never built passes every import
  * check. The hooks then fail open on every event: no error, no capture.
@@ -215,7 +223,7 @@ export function checkSqliteBinding(
     return {
       name: 'sqlite',
       status: 'fail',
-      detail: `better-sqlite3 cannot open a database with this Node, so nothing is captured or recalled: ${firstLine(error)}`,
+      detail: `better-sqlite3 cannot open a database with this Node, so nothing is captured or recalled: ${oneLine(error instanceof Error ? error.message : String(error))}`,
       fix: 'Reinstall with the Node the hooks run (needed after a Node major upgrade): npm install -g claude-memory-layer@latest'
     };
   }
