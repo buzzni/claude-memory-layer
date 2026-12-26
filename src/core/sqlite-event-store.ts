@@ -27,6 +27,7 @@ import {
 import { makeCanonicalKey, makeDedupeKey } from './canonical-key.js';
 import { generateCitationId } from './citation-generator.js';
 import { buildFtsMatchQuery } from './fts-match-query.js';
+import { FTS_TRIGGERS, LEGACY_EVENTS_FTS_DDL, LEGACY_EVENTS_FTS_POPULATE } from './events-fts-layout.js';
 import * as nodePath from 'path';
 import { hashProjectPath, hashProjectPathIgnoringMarker } from './registry/project-path.js';
 import {
@@ -201,42 +202,6 @@ export { REFERENCE_ATTRIBUTION_WINDOW_MS } from './retrieval-navigation.js';
 // such migrations on the persisted PRAGMA user_version.
 const SQLITE_SCHEMA_VERSION = 1;
 
-/**
- * Full-text index of everything except tool output. Tool output is most of a
- * busy store (81% on the two largest measured), and FTS5 has to read every
- * match of every search term to rank any of them, so a search that would drop
- * the tool rows anyway is about five times cheaper here than in events_fts.
- *
- * A store from before this index gets it empty: the insert trigger covers new
- * rows and extendConversationIndex the ones already there. The update trigger
- * does nothing for a row that is not in yet.
- */
-const CONVERSATION_FTS_DDL = `
-      CREATE VIRTUAL TABLE IF NOT EXISTS events_conversation_fts USING fts5(
-        content,
-        event_id UNINDEXED,
-        tokenize='porter unicode61'
-      );
-
-      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_insert AFTER INSERT ON events
-      WHEN NEW.event_type != 'tool_observation' BEGIN
-        INSERT INTO events_conversation_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_delete AFTER DELETE ON events
-      WHEN OLD.event_type != 'tool_observation' BEGIN
-        DELETE FROM events_conversation_fts WHERE rowid = OLD.rowid;
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS events_conversation_fts_update AFTER UPDATE OF content ON events
-      WHEN OLD.event_type != 'tool_observation' BEGIN
-        UPDATE events_conversation_fts SET content = NEW.content WHERE rowid = OLD.rowid;
-      END;
-`;
-const FTS_TRIGGERS = [
-  'events_fts_delete', 'events_fts_update', 'events_fts_insert',
-  'events_conversation_fts_delete', 'events_conversation_fts_update', 'events_conversation_fts_insert'
-];
 /** Older rows added to the conversation index per stored event: about 20 ms of CPU. */
 const CONVERSATION_INDEX_BATCH = 100;
 
@@ -1349,27 +1314,7 @@ export class SQLiteEventStore {
       CREATE INDEX IF NOT EXISTS idx_memory_governance_audit_project_operation ON memory_governance_audit(project_hash, operation, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_memory_governance_audit_target ON memory_governance_audit(target_type, target_id, created_at DESC);
 
-      -- FTS5 Full-Text Search for fast keyword search
-      CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
-        content,
-        event_id UNINDEXED,
-        tokenize='porter unicode61'
-      );
-
-      -- Triggers to keep FTS in sync with events table
-      CREATE TRIGGER IF NOT EXISTS events_fts_insert AFTER INSERT ON events BEGIN
-        INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS events_fts_delete AFTER DELETE ON events BEGIN
-        DELETE FROM events_fts WHERE rowid = OLD.rowid;
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS events_fts_update AFTER UPDATE ON events BEGIN
-        DELETE FROM events_fts WHERE rowid = OLD.rowid;
-        INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-      ${CONVERSATION_FTS_DDL}
+      ${LEGACY_EVENTS_FTS_DDL}
       -- Reverse index for citation ids (a non-reversible hash of event id), so
       -- citation lookups are O(1) instead of scanning recent events and hashing
       -- each one. Populated lazily/self-healing by getEventByCitationId.
@@ -4879,31 +4824,8 @@ export class SQLiteEventStore {
     sqliteExec(this.db, `
       DROP TABLE IF EXISTS events_fts;
       DROP TABLE IF EXISTS events_conversation_fts;
-
-      CREATE VIRTUAL TABLE events_fts USING fts5(
-        content,
-        event_id UNINDEXED,
-        tokenize='porter unicode61'
-      );
-
-      INSERT INTO events_fts(rowid, content, event_id)
-      SELECT rowid, content, id FROM events;
-
-      CREATE TRIGGER events_fts_insert AFTER INSERT ON events BEGIN
-        INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-
-      CREATE TRIGGER events_fts_delete AFTER DELETE ON events BEGIN
-        DELETE FROM events_fts WHERE rowid = OLD.rowid;
-      END;
-
-      CREATE TRIGGER events_fts_update AFTER UPDATE ON events BEGIN
-        DELETE FROM events_fts WHERE rowid = OLD.rowid;
-        INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
-      END;
-      ${CONVERSATION_FTS_DDL}
-      INSERT INTO events_conversation_fts(rowid, content, event_id)
-      SELECT rowid, content, id FROM events WHERE event_type != 'tool_observation';
+      ${LEGACY_EVENTS_FTS_DDL}
+      ${LEGACY_EVENTS_FTS_POPULATE}
     `);
   }
 
