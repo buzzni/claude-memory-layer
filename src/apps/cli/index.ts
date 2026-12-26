@@ -21,7 +21,7 @@ import { createReadOnlyDiagnosticsService } from '../../services/read-only-diagn
 import { CanonicalMemoryAccessService } from '../../core/operations/canonical-memory-access-service.js';
 import { resolveCanonicalMemoryActorId } from '../../core/operations/canonical-memory-injection-service.js';
 import { applyRunbookConsolidation, parseConsolidationDrafts, planRunbookConsolidation, planRunbookRevert, revertRunbookConsolidation } from '../../services/lesson-consolidation-service.js';
-import { getProjectStoragePath, resolveProjectStoragePath, hashProjectPath } from '../../core/registry/project-path.js';
+import { getProjectStoragePath, resolveProjectStoragePath, hashProjectPath, resolveProjectAnchorPath } from '../../core/registry/project-path.js';
 import { resolveCanonicalRepoIdentity } from '../../core/registry/repo-identity.js';
 import { resolveExistingStore } from '../../core/registry/existing-store.js';
 import { createSessionHistoryImporter, type ProgressEvent } from '../../services/session-history-importer.js';
@@ -122,11 +122,14 @@ import {
   inspectPluginHookTargets,
   mergePluginHooksIntoSettings,
   PLUGIN_HOOKS,
+  pluginHookCommands,
   removePluginHooksFromSettings,
   REQUIRED_HOOK_FILES,
+  shellQuotePathForNode,
   type ClaudeSettingsWithHooks
 } from './claude-settings-hooks.js';
 import {
+  codexMemoryHookCommands,
   hasCodexMemoryHook,
   mergeCodexMemoryHooks,
   parseCodexHooksConfig,
@@ -135,6 +138,7 @@ import {
   type CodexHooksConfig
 } from './codex-hooks-config.js';
 import { resolveHookNodePath } from './hook-node-runtime.js';
+import { checkHookNodes, checkRecentCapture, gatherCaptureFacts, type HookClient } from './doctor-capture.js';
 import {
   formatCodexValidationReport,
   writeCodexValidationReport,
@@ -332,6 +336,31 @@ function hookNodeOrExplain(pluginPath: string): string | null {
   console.error('   Run this command with the Node the package was installed with, or reinstall the package with this one:');
   console.error('   npm install -g claude-memory-layer@latest');
   return null;
+}
+
+/**
+ * Every place a client is told to run this package's hooks, for the doctor to
+ * start each the way the client does. The plugin runs its launcher with `node`
+ * from PATH and nothing can register another one, so it has no command to run
+ * again.
+ */
+function registeredHookClients(
+  settings: ClaudeSettingsWithHooks,
+  pluginPath: string,
+  enabledPlugin: ReturnType<typeof inspectEnabledPlugin>
+): HookClient[] {
+  let codexCommands: string[] = [];
+  try {
+    codexCommands = codexMemoryHookCommands(loadCodexHooksConfig(), pluginPath);
+  } catch {
+    // an unreadable Codex hooks file registers nothing this can start
+  }
+  const pluginTarget = enabledPlugin?.status === 'verified' ? enabledPlugin.target : null;
+  return [
+    { client: 'Claude Code', commands: pluginHookCommands(settings, pluginPath), reinstall: 'claude-memory-layer install' },
+    { client: 'Codex', commands: codexCommands, reinstall: 'claude-memory-layer codex hooks install' },
+    { client: 'Claude Code plugin', commands: pluginTarget ? [`node ${shellQuotePathForNode(pluginTarget)}`] : [] }
+  ];
 }
 
 /**
@@ -1235,6 +1264,7 @@ program
     const pluginPath = getPluginPath();
     const packageRoot = path.dirname(pluginPath);
     const settings = loadClaudeSettings();
+    const enabledPlugin = inspectEnabledPlugin(settings);
     const projectStorePath = getProjectStoragePath(process.cwd());
     let mcpServerEntry: { command: string; args: string[] } | null = null;
     try {
@@ -1252,7 +1282,8 @@ program
       checkPostToolUseHandlerLoads(pluginPath),
       checkSqliteBinding(),
       await checkVectorStoreModule(),
-      checkHooksInstalled(settings, pluginPath, {}, inspectEnabledPlugin(settings)),
+      checkHooksInstalled(settings, pluginPath, {}, enabledPlugin),
+      checkHookNodes(registeredHookClients(settings, pluginPath, enabledPlugin)),
       checkSessionEndPendingJobs(listPendingSessionEndJobs()),
       checkEmbeddingBackend(packageRoot, embeddingBackendScript?.isEmbeddingBackendAvailable ?? null),
       checkSummaryProvider(gatherSummaryProviderFacts()),
@@ -1262,7 +1293,11 @@ program
       checkPathConsistency('claude-memory-layer-mcp', process.env.PATH ?? ''),
       ...readMcpClientConfigs({ cwd: process.cwd() })
         .map((read) => checkMcpClientConfig(read, packageRoot, mcpServerEntry)),
-      checkProjectStoreAccess(projectStorePath)
+      checkProjectStoreAccess(projectStorePath),
+      checkRecentCapture(gatherCaptureFacts({
+        projectHash: hashProjectPath(process.cwd()),
+        projectPath: resolveProjectAnchorPath(process.cwd())
+      }))
     ];
 
     const memoryRoot = path.join(os.homedir(), '.claude-code', 'memory');
