@@ -120,6 +120,12 @@ import { repairEmbeddingBackend, runDoctor } from './doctor-fix.js';
 import { loadCapturePolicy } from '../../adapters/claude/hooks/capture-policy.js';
 import { loadMemoryOperationsConfig } from '../../services/operations-config-loader.js';
 import { DISABLED_MEMORY_OPERATIONS_CONFIG } from '../../services/memory-service-config.js';
+import {
+  formatToolOutputRetentionReport,
+  resolveToolOutputRetentionOptions,
+  runToolOutputRetention,
+  toolOutputRetentionExitCode
+} from './tool-output-retention-command.js';
 import { listPendingSessionEndJobs } from '../../adapters/claude/hooks/session-end-pending.js';
 import {
   inspectPluginHookTargets,
@@ -2975,7 +2981,27 @@ function loadToolOutputRetentionPolicy() {
 
 const retentionCommand = program
   .command('retention')
-  .description('Audit retention/governance lifecycle state without mutating memory data');
+  .description('Audit retention/governance lifecycle state; trim-tool-output is the one subcommand that changes event content');
+
+retentionCommand
+  .command('trim-tool-output')
+  .description('Trim old tool_observation content to its head and tail (dry-run by default)')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .option('--all-projects', 'Every store under the memory root')
+  .option('--older-than-days <days>', 'Age in days (default: operations.json retention.toolOutput.olderThanDays, 90)')
+  .option('--apply', 'Trim (needs retention.toolOutput.enabled in operations.json); without it, only preview')
+  .option('--json', 'Print machine-readable JSON')
+  .action(async (options) => {
+    try {
+      const resolved = resolveToolOutputRetentionOptions(options, loadToolOutputRetentionPolicy());
+      const report = await runToolOutputRetention(resolved);
+      console.log(formatToolOutputRetentionReport(report, options.json === true));
+      process.exitCode = toolOutputRetentionExitCode(report);
+    } catch (error) {
+      console.error(formatPreviewableCommandFailure('Trim tool output failed', error));
+      process.exitCode = 1;
+    }
+  });
 
 retentionCommand
   .command('audit')
