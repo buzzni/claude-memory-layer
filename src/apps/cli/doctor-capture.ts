@@ -197,10 +197,12 @@ interface TranscriptRow {
   message?: { content?: unknown };
 }
 
-/** A request a person typed, as a hook stores it: the text without what a host wraps around it. */
+/** A request a person typed: the text without what a host wraps around it. */
 export interface TypedRequest {
   at: number;
   requestText: string;
+  /** Long enough for the prompt hook to store it; "ok" or "merge it" is not. */
+  worthStoring: boolean;
   /** The folder the conversation stood in when it was typed. */
   cwd: string | null;
   /** How Claude Code was started: `cli`, an app, or `sdk-*` for a program's non-interactive run. */
@@ -208,9 +210,9 @@ export interface TypedRequest {
 }
 
 /**
- * Whether a transcript row is a request a hook stores: typed by a person in
- * this conversation, and still a request once the text a host wraps around it
- * is removed. The same two rules decide what the prompt hook and an import store.
+ * Whether a transcript row is a request typed by a person in this conversation,
+ * still a request once the text a host wraps around it is removed. The same
+ * rules, with `worthStoring`, decide what the prompt hook and an import store.
  */
 function typedRequestOf(row: TranscriptRow, sessionId: string): TypedRequest | null {
   if (row.type !== 'user' || row.isMeta || row.isSidechain || row.isCompactSummary) return null;
@@ -229,10 +231,11 @@ function typedRequestOf(row: TranscriptRow, sessionId: string): TypedRequest | n
   const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) : NaN;
   if (!Number.isFinite(at)) return null;
   const prompt = normalizeUserPrompt(text);
-  if (prompt.kind !== 'user' || !isWorthStoringPrompt(prompt.requestText)) return null;
+  if (prompt.kind !== 'user' || !prompt.requestText.trim()) return null;
   return {
     at,
     requestText: prompt.requestText,
+    worthStoring: isWorthStoringPrompt(prompt.requestText),
     cwd: typeof row.cwd === 'string' ? row.cwd : null,
     entrypoint: typeof row.entrypoint === 'string' ? row.entrypoint : null
   };
@@ -398,7 +401,7 @@ export function gatherCaptureFacts(input: {
   const sessionIds = projectSessionIds(homeDir, input.projectHash);
   const typed = new Map<string, number[]>();
   for (const { sessionId, file } of recentTranscripts(path.join(homeDir, '.claude', 'projects'), sessionIds, since)) {
-    const times = typedRequests(file, sessionId).map((request) => request.at);
+    const times = typedRequests(file, sessionId).filter((request) => request.worthStoring).map((request) => request.at);
     if (times.some((at) => at >= since)) typed.set(sessionId, times);
   }
 

@@ -100,7 +100,8 @@ export function readTypedRequests(
       hashes.set(cwd, hash);
     }
     const sessions = byStore.get(hash) ?? [];
-    sessions.push({ sessionId, times: requests.map((request) => request.at) });
+    // Only what the prompt hook would store can be missed; a turn still runs until the next request.
+    sessions.push({ sessionId, times: requests.filter((request) => request.worthStoring).map((request) => request.at) });
     byStore.set(hash, sessions);
   }
 

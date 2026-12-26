@@ -233,14 +233,17 @@ describe('economics report', () => {
       writeRequests('-repo', 'session-1', repo, [
         [9, 0, 'write the import pipeline for transcripts'],
         [11, 0, 'commit and push it, then open a pull request'],
-        [11, 5, 'why does the parser skip that row?']
+        [11, 5, 'why does the parser skip that row?'],
+        // Too short for the prompt hook to store, but a follow-up all the same.
+        [11, 9, '응 진행해']
       ]);
       writeRequests('-repo', 'session-2', repo, [[12, 0, 'start the economics report for this machine']]);
       writeRequests('-repo', 'session-3', repo, [[9, 0, 'summarize this session'], [12, 0, 'merge and deploy it now']], false, 'sdk-ts');
 
       const report = await buildEconomicsReport({ homeDir, since: SINCE, until: UNTIL });
 
-      expect(report.transcriptFollowUps).toMatchObject({ conversations: 2, followUps: 2, kinds: { routine: 1, question: 1 } });
+      expect(report.transcriptFollowUps).toMatchObject({ conversations: 2, followUps: 3, kinds: { routine: 1, question: 1, approval: 1 } });
+      expect(report.capture.total.typed).toBe(3);
       expect(formatEconomicsMarkdown(report)).toContain('| all, from transcripts |');
     });
   });
