@@ -65,6 +65,7 @@ export interface MemoryServiceCompositionConfig {
   projectPath?: string;
   sharedStoreConfig?: SharedStoreConfig;
   operations?: MemoryOperationsConfig;
+  queryEmbedder?: Embedder;
 }
 
 export interface MemoryServiceCompositionFactories {
@@ -142,6 +143,7 @@ export function createMemoryServiceComposition(
     readOnly,
     snapshotReads,
     embeddingModel: options.config.embeddingModel,
+    embedder: options.config.queryEmbedder,
     initialize: options.initialize,
     getProjectHash: options.getProjectHash,
     getProjectPath: options.getProjectPath,
@@ -183,7 +185,8 @@ export function createMemoryServiceComposition(
     sharedMemoryServices,
     readOnly,
     lightweightMode,
-    embeddingOnly
+    embeddingOnly,
+    backgroundEmbedding: options.config.queryEmbedder === undefined
   });
 
   const embeddingMaintenanceService = (

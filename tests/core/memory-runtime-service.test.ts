@@ -10,7 +10,7 @@ import type { GraduationPipeline } from '../../src/core/graduation.js';
 import type { VectorStore } from '../../src/core/vector-store.js';
 import type { Database } from '../../src/core/db-wrapper.js';
 
-function makeHarness(options?: { readOnly?: boolean; lightweightMode?: boolean; embeddingOnly?: boolean; enableV2?: boolean }) {
+function makeHarness(options?: { readOnly?: boolean; lightweightMode?: boolean; embeddingOnly?: boolean; enableV2?: boolean; backgroundEmbedding?: boolean }) {
   const calls: string[] = [];
   const eventStore = { marker: 'event-store' } as unknown as EventStore;
   const sqliteDb = { marker: 'sqlite-db' } as unknown as Database;
@@ -109,6 +109,7 @@ function makeHarness(options?: { readOnly?: boolean; lightweightMode?: boolean; 
     readOnly: options?.readOnly ?? false,
     lightweightMode: options?.lightweightMode ?? false,
     embeddingOnly: options?.embeddingOnly ?? false,
+    ...(options?.backgroundEmbedding !== undefined ? { backgroundEmbedding: options.backgroundEmbedding } : {}),
     factories
   });
 
@@ -147,6 +148,24 @@ describe('createMemoryRuntimeService', () => {
     expect(harness.service.getVectorWorker()).toBe(harness.vectorWorker);
     await expect(harness.service.processPendingEmbeddings()).resolves.toBe(3);
     await expect(harness.service.forceGraduation()).resolves.toEqual({ evaluated: 2, graduated: 1, byLevel: { L0: 1 } });
+  });
+
+  it('starts no vector workers when embedding is left to other processes', async () => {
+    const harness = makeHarness({ enableV2: true, backgroundEmbedding: false });
+
+    await harness.service.initialize();
+
+    expect(harness.calls).toEqual([
+      'sqlite.initialize',
+      'vector.initialize',
+      'embedder.initialize',
+      'createGraduationWorker',
+      'graduationWorker.start',
+      'endless.initializeFromSavedMode',
+      'shared.initialize'
+    ]);
+    expect(harness.service.getVectorWorker()).toBeNull();
+    await expect(harness.service.processPendingEmbeddings()).resolves.toBe(0);
   });
 
   it('starts and drains V2 vector outbox work alongside legacy embedding work when a SQLite database is available', async () => {

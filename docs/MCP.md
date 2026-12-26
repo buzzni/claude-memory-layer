@@ -59,7 +59,17 @@ hermes mcp add claude-memory-layer --command node --args /path/to/claude-memory-
 
 ### Lifecycle
 
-The server cleans up and exits when the client's stdio closes or its parent process disappears. While connected but idle, it releases the embedding model and native resources after 10 minutes by default and prepares them again on the next call. Set `CLAUDE_MEMORY_MCP_IDLE_RELEASE_MS` (60000–86400000 ms) to change that; a value outside the range falls back to the default. Restart the MCP process after installing a new version.
+The server cleans up and exits when the client's stdio closes or its parent process disappears. While connected but idle, it releases native resources (and the embedding model, if a call [loaded one](#semantic-search-and-the-embedding-model)) after 10 minutes by default and prepares them again on the next call. Set `CLAUDE_MEMORY_MCP_IDLE_RELEASE_MS` (60000–86400000 ms) to change that; a value outside the range falls back to the default. Restart the MCP process after installing a new version.
+
+### Semantic search and the embedding model
+
+The server does not load the embedding model, which took 1.4–2 GB in each server process that loaded it; a client runs one server per conversation. `mem-search` and `mem-context-pack` run the full keyword-plus-semantic search, and when it reaches its semantic step the server asks the semantic daemon the hooks run (which already holds the model) for the query's vector. With the daemon running, results are the same as with a model in the server. Otherwise:
+
+- **No daemon running**, or one that holds a different model: the search keeps its keyword result and adds `Warning: semantic/vector retrieval unavailable; used keyword fallback.` The server never starts a daemon; the next prompt's hook does. A query the keyword search answers well never needs the daemon.
+- **`sessionId` filter**: searched the same way, the vector search limited to that session (unlike the [read-only mode](#read-only-mode), where a filtered lookup stays lexical).
+- **New memories** are embedded by the hooks (Stop and SessionEnd) and `process`, not by the server.
+
+Only `mem-import-latest` with `processEmbeddings=true` and `mem-context-pack` with `refreshEmbeddings=true` load the model in the server, since they embed. On a machine without the hooks, set `CLAUDE_MEMORY_MCP_LOCAL_MODEL=true` in the `env` of the MCP server entry to load the model in the server for every call, as earlier versions did.
 
 ## Profiles
 

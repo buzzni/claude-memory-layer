@@ -25,7 +25,7 @@ import {
   releasePendingSummary,
   savePendingSummary
 } from '../../llm/summary-pending.js';
-import { disposeDefaultEmbedder } from '../../../core/embedder.js';
+import { disposeDefaultEmbedder, getDefaultEmbedder } from '../../../core/embedder.js';
 import { eventOrigin } from '../../../core/memory-origin.js';
 import {
   getRuntimeResourceTelemetry,
@@ -35,7 +35,7 @@ import {
 } from '../../../core/runtime-resource-telemetry.js';
 
 export interface SemanticDaemonRequest {
-  type?: 'retrieve' | 'graduate' | 'summarize';
+  type?: 'retrieve' | 'graduate' | 'summarize' | 'embed';
   sessionId?: string;
   /** Retrieve only: search outside this session (the prompt hook names its own). */
   excludeSessionId?: string;
@@ -58,6 +58,8 @@ export interface SemanticDaemonResponse {
   ok: boolean;
   projectHash?: string;
   memories?: SemanticMemory[];
+  /** Embed only: the prompt's vector and the model that made it. */
+  embedding?: { vector: number[]; model: string; dimensions: number };
   error?: string;
 }
 
@@ -153,6 +155,9 @@ export function isValidSemanticDaemonRequest(
   if (typeof input.sessionId !== 'string' || input.sessionId.length === 0) return false;
   if (input.type === 'graduate' || input.type === 'summarize') {
     return input.evaluation === undefined || typeof input.evaluation === 'boolean';
+  }
+  if (input.type === 'embed') {
+    return typeof input.prompt === 'string' && input.prompt.length > 0;
   }
   return input.type === 'retrieve'
     && typeof input.prompt === 'string'
@@ -419,6 +424,11 @@ export async function handleSemanticDaemonRequest(raw: string): Promise<Semantic
         void runSessionSummaryWithWriterLock(sessionId).catch(() => undefined);
       }
       return { ok: true, memories: [] };
+    }
+    if (input.type === 'embed') {
+      // A query vector for a process that keeps no model of its own (the MCP
+      // server). Same model the retrieve requests use; no store is opened.
+      return { ok: true, embedding: await getDefaultEmbedder().embed(input.prompt!) };
     }
     if (input.type === 'graduate') {
       autoGraduationScheduler.schedule(

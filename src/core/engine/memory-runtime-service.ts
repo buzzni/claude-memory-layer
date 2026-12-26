@@ -54,6 +54,8 @@ export interface MemoryRuntimeServicesDeps {
   readOnly: boolean;
   lightweightMode: boolean;
   embeddingOnly: boolean;
+  /** Run vector workers that drain the embedding outbox (default true). */
+  backgroundEmbedding?: boolean;
   factories?: MemoryRuntimeServicesFactories;
 }
 
@@ -101,21 +103,23 @@ export function createMemoryRuntimeService(deps: MemoryRuntimeServicesDeps): Mem
 
       // Skip write-related workers in read-only mode.
       if (!deps.readOnly) {
-        vectorWorker = createVectorWorker(
-          deps.eventStore,
-          deps.vectorStore,
-          deps.embedder
-        );
-        vectorWorker.start();
-
-        const sqliteDb = deps.sqliteStore.getDatabase?.();
-        if (sqliteDb) {
-          vectorWorkerV2 = createVectorWorkerV2(
-            sqliteDb,
+        if (deps.backgroundEmbedding !== false) {
+          vectorWorker = createVectorWorker(
+            deps.eventStore,
             deps.vectorStore,
             deps.embedder
           );
-          vectorWorkerV2.start();
+          vectorWorker.start();
+
+          const sqliteDb = deps.sqliteStore.getDatabase?.();
+          if (sqliteDb) {
+            vectorWorkerV2 = createVectorWorkerV2(
+              sqliteDb,
+              deps.vectorStore,
+              deps.embedder
+            );
+            vectorWorkerV2.start();
+          }
         }
 
         if (!deps.embeddingOnly) {
