@@ -30,6 +30,7 @@ claude-memory-layer mongo-sync --watch --interval 30000 --process-after-sync --p
 | `--batch-size <n>` | `500` | Batch size |
 | `--watch` / `--interval <ms>` | off / `30000` | Run continuously at this interval |
 | `--process-after-sync` / `--process-interval <ms>` | off / `120000` | Process pending embeddings after pull activity, at most once per interval |
+| `--lessons` | off | Also push approved lessons and queue lessons from other machines for review ([below](#approved-lessons-opt-in)) |
 
 A run waits up to 30 seconds for MongoDB to answer, then fails with the reason; the next run continues from where the last successful one stopped. To change the limit, add `serverSelectionTimeoutMS` to the connection URI.
 
@@ -46,6 +47,37 @@ The pull cursor is kept per pushing store (origin). Each store creates an origin
 A store keeps its origin id as long as the stored machine identifier matches the current machine. If a store folder is copied (or restored from backup) onto **another machine**, the identifiers differ, so that machine creates a new origin id and the two stores keep exchanging events. If a backup is restored on the **same machine**, the store keeps its old origin id. Because a pull skips its own origin, documents that this store pushed after the backup was taken are not pulled back into it.
 
 Documents pushed by older versions have no `originSeq`. They are read as before, with a project-wide seq cursor, re-reading documents that arrived from 30 minutes before the previous pull up to the cursor. On that path, clock skew between servers plus push delay must stay under 30 minutes, so upgrading every server is recommended. The first pull on the new version re-reads everything once per project key to fill in documents the old cursor missed (events you already have are skipped).
+
+## Approved lessons (opt-in)
+
+With `--lessons`, a lesson approved on one machine reaches the same project on the others, but only as a proposal. No lesson arrives approved: on the receiving machine it waits in the host lesson review queue until a person approves it there.
+
+```bash
+claude-memory-layer mongo-sync --lessons
+claude-memory-layer mongo-sync --watch --lessons
+```
+
+- **Push** (`--direction push` or `both`) writes this store's approved lessons to the `cml_lessons` collection: lessons whose source class is `curated` and that are switched on. Derived lessons and lessons imported from files (`lesson import`) are not pushed. Each document holds one lesson in the [lesson export format](LESSON_SHARING.md#file-format), with the same redaction and the same shared id (a hash of the name), plus this store's origin id. Only new or changed lessons are written. When a lesson is no longer approved here (switched off, absorbed into a runbook), its document is deleted, so a machine that joins later is not offered it. Machines that already received it keep what they have.
+- **Pull** (`--direction pull` or `both`) reads the documents of every other origin, checks each one as `lesson import` checks a file, and adds a candidate to the review queue (`lesson_review_candidates`) with status `reviewed`. `reviewed` is the background step the host review worker normally performs; a candidate becomes a lesson only through the host's approve action, which a person takes. A rejected candidate is not proposed again.
+- The candidate cites one local event (`tool_observation`, session `mongo-sync-lesson:<origin id>`) that names the lesson and the origin id it came from. Host approval requires a cited event in this project, and the event carries the `metadata.mongoSync` marker, so recall labels it as coming from another machine. When events are pushed too, this event travels like any other.
+
+What a pull does with each lesson, as printed after `lessons:`:
+
+| Outcome | Meaning |
+|---|---|
+| `proposed` | Added to the review queue |
+| `present` | A lesson with this shared id or name already exists here, whatever its text. It is never changed |
+| `already_proposed` | The same text was proposed before (whatever the person decided, or it expired after 30 days), or another version of this lesson is still waiting for review |
+| `ineligible` | The host review contract cannot hold it: it lacks a scope, a validation result or a reconsider-when, has more than 20 steps, failure modes or valid versions, a text over 240 characters, or text the candidate safety check refuses |
+| `queue_full` | The project already has 20 candidates waiting; the next sync offers it again |
+| `invalid` | The document is not a valid lesson (unknown field, id that does not match the name) |
+
+Limits:
+
+- **No updates.** A lesson that already exists here by name is `present` even when the other machine changed its text. Changes travel only to machines that do not have the lesson yet.
+- **Only lessons from the host contract travel.** Lessons added with `lesson add` or MCP `mem-lesson-save` usually lack scope, validation and reconsider-when, so they are `ineligible`.
+- **The review needs the host.** CML has no CLI to approve a candidate; approval is the host UI's action.
+- Pulled lessons are compared on every sync, without a cursor. The set is small (approved lessons only).
 
 ## Audit
 

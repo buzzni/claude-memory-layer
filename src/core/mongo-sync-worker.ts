@@ -9,20 +9,51 @@
  *
  * NOTE:
  * - We only sync immutable L0 events (events table). Derived tables can be rebuilt.
+ * - Opt-in (`lessons`): approved lessons, in the shared lesson format, through cml_lessons. A pulled lesson is
+ *   handed to `propose`, which queues it for review; sync never writes a lesson.
  */
 
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
 import type { Collection, Db, MongoClient } from 'mongodb';
 
-import type { MemoryEvent } from './types.js';
+import type { MemoryEvent, MemoryLesson } from './types.js';
+import { LessonRepository } from './operations/lesson-repository.js';
+import { parseSharedLesson, serializeSharedLesson, toSharedLesson, type SharedLesson } from './operations/lesson-share.js';
 import { SQLiteEventStore } from './sqlite-event-store.js';
 import { machineFingerprint } from './machine-id.js';
 import { describeMongoConnectionError, redactMongoUri } from './mongo-sync-config.js';
 import { WorkerLock } from './worker-lock.js';
 
 export type MongoSyncDirection = 'push' | 'pull' | 'both';
+
+/** A valid lesson another store pushed, with the origin that pushed it. */
+export interface PulledSharedLesson {
+  lesson: SharedLesson;
+  origin: { instanceId: string; hostname?: string };
+}
+
+/** What became of one pulled lesson: `invalid` is decided here, everything else by `propose`. */
+export type LessonPullOutcome = 'proposed' | 'present' | 'already_proposed' | 'ineligible' | 'queue_full' | 'invalid';
+
+export interface MongoLessonSyncOptions {
+  /** Project whose lessons are pushed (memory_lessons.project_hash). */
+  projectHash: string;
+  /**
+   * Called once per pull with every valid lesson other origins pushed. It decides what to queue for review and must
+   * never store a lesson as approved; returns the outcome of each lesson, in order.
+   */
+  propose(lessons: PulledSharedLesson[]): Promise<Array<Exclude<LessonPullOutcome, 'invalid'>>>;
+}
+
+export interface MongoLessonSyncResult {
+  /** This store's lesson documents written (new or changed). */
+  pushed: number;
+  /** This store's lesson documents deleted because the lesson is no longer approved here. */
+  removed: number;
+  pulled: Partial<Record<LessonPullOutcome, number>>;
+}
 
 export interface MongoSyncWorkerConfig {
   uri: string;
@@ -41,6 +72,8 @@ export interface MongoSyncWorkerConfig {
    * `metadata.mongoSync`. Left unset, pulled metadata is stored as received.
    */
   localProject?: { hash: string; path?: string };
+  /** Opt-in lesson sync; absent means lessons are neither pushed nor pulled. */
+  lessons?: MongoLessonSyncOptions;
 }
 
 export interface MongoSyncStats {
@@ -64,6 +97,18 @@ interface OriginDoc {
   maxOriginSeq: number;
   hostname?: string;
   updatedAt?: Date;
+}
+
+/** One approved lesson of one origin, keyed by the shared lesson id (a hash of the name, as in lesson export). */
+interface RemoteLessonDoc {
+  _id: string;
+  projectKey: string;
+  sharedId: string;
+  /** SHA-256 of the lesson as serialized; an unchanged lesson is not written again. */
+  contentHash: string;
+  lesson: SharedLesson;
+  updatedAt: Date;
+  source: { hostname?: string; instanceId: string };
 }
 
 interface RemoteEventDoc {
@@ -159,8 +204,8 @@ export function parseIntOrZero(value: string | null | undefined): number {
 }
 
 export class MongoSyncWorker {
-  private readonly config: Required<Omit<MongoSyncWorkerConfig, 'instanceId' | 'localProject' | 'pushLockPath'>>
-    & Pick<MongoSyncWorkerConfig, 'instanceId' | 'localProject' | 'pushLockPath'>;
+  private readonly config: Required<Omit<MongoSyncWorkerConfig, 'instanceId' | 'localProject' | 'pushLockPath' | 'lessons'>>
+    & Pick<MongoSyncWorkerConfig, 'instanceId' | 'localProject' | 'pushLockPath' | 'lessons'>;
   private originId: string | null = null;
   private intervalHandle: NodeJS.Timeout | null = null;
   private running = false;
@@ -170,6 +215,7 @@ export class MongoSyncWorker {
   private counters: Collection<CounterDoc> | null = null;
   private events: Collection<RemoteEventDoc> | null = null;
   private origins: Collection<OriginDoc> | null = null;
+  private lessons: Collection<RemoteLessonDoc> | null = null;
   private indexesEnsured = false;
   private shutdowns = 0;
 
@@ -194,7 +240,8 @@ export class MongoSyncWorker {
       batchSize: config.batchSize ?? 500,
       instanceId: config.instanceId,
       localProject: config.localProject,
-      pushLockPath: config.pushLockPath
+      pushLockPath: config.pushLockPath,
+      lessons: config.lessons
     };
   }
 
@@ -240,12 +287,13 @@ export class MongoSyncWorker {
     return this.running;
   }
 
-  async syncNow(): Promise<{ pushed: number; pulled: number }> {
+  async syncNow(): Promise<{ pushed: number; pulled: number; lessons?: MongoLessonSyncResult }> {
     if (this.stats.status === 'syncing') return { pushed: 0, pulled: 0 };
 
     this.stats.status = 'syncing';
     let pushed = 0;
     let pulled = 0;
+    const lessons: MongoLessonSyncResult | undefined = this.config.lessons ? { pushed: 0, removed: 0, pulled: {} } : undefined;
 
     try {
       await this.sqliteStore.initialize();
@@ -256,16 +304,18 @@ export class MongoSyncWorker {
       if (this.config.direction === 'push' || this.config.direction === 'both') {
         pushed = await this.pushEvents();
         this.stats.pushedEvents += pushed;
+        if (lessons) Object.assign(lessons, await this.pushLessons());
       }
 
       if (this.config.direction === 'pull' || this.config.direction === 'both') {
         pulled = await this.pullEvents();
         this.stats.pulledEvents += pulled;
+        if (lessons) lessons.pulled = await this.pullLessons();
       }
 
       this.stats.lastSyncAt = new Date();
       this.stats.status = 'idle';
-      return { pushed, pulled };
+      return lessons ? { pushed, pulled, lessons } : { pushed, pulled };
     } catch (error) {
       this.stats.errors++;
       this.stats.status = 'error';
@@ -290,7 +340,7 @@ export class MongoSyncWorker {
   }
 
   private async ensureConnected(): Promise<void> {
-    if (this.client && this.db && this.counters && this.events && this.origins) return;
+    if (this.client && this.db && this.counters && this.events && this.origins && this.lessons) return;
 
     // Loaded here, not with the module: everything that loads the core library would wait for the driver too.
     const shutdowns = this.shutdowns;
@@ -306,6 +356,7 @@ export class MongoSyncWorker {
       this.counters = this.db.collection<CounterDoc>('cml_counters');
       this.events = this.db.collection<RemoteEventDoc>('cml_events');
       this.origins = this.db.collection<OriginDoc>('cml_origins');
+      this.lessons = this.db.collection<RemoteLessonDoc>('cml_lessons');
     } catch (err) {
       // Avoid leaking credentials in logs; the driver's own message quotes the whole connection string.
       const safeUri = redactMongoUri(this.config.uri);
@@ -323,6 +374,7 @@ export class MongoSyncWorker {
       this.counters = null;
       this.events = null;
       this.origins = null;
+      this.lessons = null;
       this.indexesEnsured = false;
     }
   }
@@ -343,6 +395,7 @@ export class MongoSyncWorker {
         { unique: true, partialFilterExpression: { originSeq: { $exists: true } } }
       );
       await this.origins.createIndex({ projectKey: 1 });
+      if (this.config.lessons) await this.lessons?.createIndex({ projectKey: 1, 'source.instanceId': 1 });
     } catch (err) {
       console.warn('[MongoSyncWorker] Failed to ensure indexes (continuing):', err);
     }
@@ -648,6 +701,84 @@ export class MongoSyncWorker {
     // The next pull's re-read window starts from this pull, even when it found nothing new.
     await this.sqliteStore.updateSyncPosition(this.pullTargetName(), String(lastSeq), startedAt.toISOString());
     return pulled;
+  }
+
+  /**
+   * Publishes this store's approved lessons: curated and switched on (imported and derived ones are not approved
+   * here). Writes only new or changed documents, and deletes this origin's documents for lessons no longer approved,
+   * so a store that joins later is not offered them. Stores that already received a lesson keep what they have.
+   */
+  private async pushLessons(): Promise<Pick<MongoLessonSyncResult, 'pushed' | 'removed'>> {
+    if (!this.lessons || !this.config.lessons) throw new Error('Mongo not connected');
+    const origin = await this.resolveOriginId();
+    const projectKey = this.config.projectKey;
+    const approved = new Map<string, SharedLesson>();
+    for (const lesson of await this.listApprovedLessons(this.config.lessons.projectHash)) {
+      const shared = toSharedLesson(lesson);
+      // A lesson that is not valid once redacted, or that redacts to another lesson's name, is not published.
+      if ('lesson' in shared && !approved.has(shared.lesson.id)) approved.set(shared.lesson.id, shared.lesson);
+    }
+
+    const published = new Map((await this.lessons.find(
+      { projectKey, 'source.instanceId': origin },
+      { projection: { _id: 1, sharedId: 1, contentHash: 1 } }
+    ).toArray()).map((doc) => [doc.sharedId, doc]));
+
+    let pushed = 0;
+    const hostname = os.hostname();
+    for (const [sharedId, lesson] of approved) {
+      const contentHash = createHash('sha256').update(serializeSharedLesson(lesson)).digest('hex');
+      if (published.get(sharedId)?.contentHash === contentHash) continue;
+      const id = `${projectKey}:${origin}:${sharedId}`;
+      await this.lessons.updateOne(
+        { _id: id },
+        { $set: { projectKey, sharedId, contentHash, lesson, updatedAt: new Date(), source: { hostname, instanceId: origin } } },
+        { upsert: true }
+      );
+      pushed += 1;
+    }
+
+    const stale = [...published.values()].filter((doc) => !approved.has(doc.sharedId)).map((doc) => doc._id);
+    const removed = stale.length > 0 ? (await this.lessons.deleteMany({ _id: { $in: stale } })).deletedCount : 0;
+    return { pushed, removed };
+  }
+
+  private async listApprovedLessons(projectHash: string): Promise<MemoryLesson[]> {
+    const repository = new LessonRepository(this.sqliteStore.getDatabase());
+    const lessons: MemoryLesson[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const page = await repository.list({ projectHash, limit: 500, offset });
+      lessons.push(...page.filter((lesson) => lesson.sourceClass === 'curated' && lesson.recallEnabled));
+      if (page.length < 500) return lessons;
+    }
+  }
+
+  /**
+   * Reads every lesson document of the other origins. The set is small (approved lessons only) and `propose` skips
+   * what it already handled, so no cursor is kept: a lesson the review queue had no room for is offered again next
+   * time. Documents are untrusted: each is validated and redacted as a lesson import file is.
+   */
+  private async pullLessons(): Promise<MongoLessonSyncResult['pulled']> {
+    if (!this.lessons || !this.config.lessons) throw new Error('Mongo not connected');
+    const self = await this.resolveOriginId();
+    const docs = await this.lessons.find({ projectKey: this.config.projectKey, 'source.instanceId': { $nin: [self] } }).toArray();
+    docs.sort((left, right) => `${left.sharedId}:${left.source?.instanceId}`.localeCompare(`${right.sharedId}:${right.source?.instanceId}`));
+
+    const counts: MongoLessonSyncResult['pulled'] = {};
+    const count = (outcome: LessonPullOutcome) => { counts[outcome] = (counts[outcome] ?? 0) + 1; };
+    const valid: PulledSharedLesson[] = [];
+    for (const doc of docs) {
+      const parsed = parseSharedLesson(doc.lesson);
+      const instanceId = doc.source?.instanceId;
+      if (!('lesson' in parsed) || typeof instanceId !== 'string' || !instanceId) {
+        count('invalid');
+        continue;
+      }
+      const hostname = typeof doc.source.hostname === 'string' ? doc.source.hostname : undefined;
+      valid.push({ lesson: parsed.lesson, origin: { instanceId, ...(hostname ? { hostname } : {}) } });
+    }
+    if (valid.length > 0) for (const outcome of await this.config.lessons.propose(valid)) count(outcome);
+    return counts;
   }
 
   private async importPulled(docs: RemoteEventDoc[]): Promise<number> {

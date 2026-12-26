@@ -38,7 +38,7 @@ After a global install, run `claude-memory-layer`. From a local checkout use `np
 | `endless …` | Endless Mode |
 | `mcp install` | Register the MCP server in Claude Desktop ([MCP.md](MCP.md)) |
 | `dashboard` | Local web dashboard ([DASHBOARD.md](DASHBOARD.md)) |
-| `mongo-sync` | Optional MongoDB sync ([MONGO_SYNC.md](MONGO_SYNC.md)) |
+| `mongo-sync` | Optional MongoDB sync ([MONGO_SYNC.md](MONGO_SYNC.md)); `--lessons` also proposes approved lessons for review on the other machines (off by default) |
 | `market-context` | Read-only DART/FRED/Finnhub context ([EXTERNAL_MARKET_CONTEXT.md](EXTERNAL_MARKET_CONTEXT.md)) |
 
 ## Examples

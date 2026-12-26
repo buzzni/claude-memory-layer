@@ -7,6 +7,7 @@ import {
   type MongoSyncAuditReport
 } from '../../core/mongo-sync-audit.js';
 import { describeMongoConnectionError, redactMongoUri } from '../../core/mongo-sync-config.js';
+import type { MongoLessonSyncOptions, MongoLessonSyncResult } from '../../core/mongo-sync-worker.js';
 import { SQLiteEventStore } from '../../core/sqlite-event-store.js';
 import {
   getProjectStoragePath as defaultGetProjectStoragePath,
@@ -15,6 +16,7 @@ import {
 import { WorkerLock, type WorkerLockAcquireResult } from '../../core/worker-lock.js';
 import { createMemoryService as defaultCreateMemoryService } from '../../services/memory-service.js';
 import { DISABLED_SHARED_STORE_CONFIG } from '../../services/memory-service-config.js';
+import { createSyncedLessonProposer } from '../../services/lesson-sync-candidates.js';
 import type { MemoryServiceRegistryConfig } from '../../services/memory-service-registry.js';
 
 export interface RawMongoSyncProcessOptions {
@@ -130,6 +132,31 @@ export function resolveMongoSyncTarget(
     dbName: options.mongoDb || env.CLAUDE_MEMORY_MONGO_DB,
     projectKey: options.mongoProject || env.CLAUDE_MEMORY_MONGO_PROJECT || path.basename(projectPath)
   };
+}
+
+/**
+ * Lesson sync is opt-in (`--lessons`): approved lessons are pushed, and lessons from other machines are queued for
+ * host review, never stored as lessons.
+ */
+export function mongoLessonSyncOptions(
+  options: { lessons?: boolean },
+  store: SQLiteEventStore,
+  projectHash: string
+): MongoLessonSyncOptions | undefined {
+  if (options.lessons !== true) return undefined;
+  return { projectHash, propose: createSyncedLessonProposer(store, projectHash) };
+}
+
+export function formatMongoSyncRun(
+  timestamp: string,
+  projectKey: string,
+  result: MongoSyncResultSummary & { lessons?: MongoLessonSyncResult }
+): string {
+  const line = `[mongo-sync] ${timestamp} project=${projectKey} pushed=${result.pushed} pulled=${result.pulled}`;
+  if (!result.lessons) return line;
+  const { pushed, removed, pulled } = result.lessons;
+  const outcomes = Object.entries(pulled).map(([outcome, count]) => ` ${outcome}=${count}`).join('');
+  return `${line} lessons: pushed=${pushed} removed=${removed}${outcomes}`;
 }
 
 export function resolveMongoSyncProcessOptions(

@@ -1,5 +1,6 @@
 /**
- * In-memory stand-in for the Mongo collections the sync worker and audit use (cml_counters, cml_events, cml_origins).
+ * In-memory stand-in for the Mongo collections the sync worker and audit use (cml_counters, cml_events, cml_origins,
+ * cml_lessons).
  * It evaluates only the operators they send, so several workers on separate SQLite stores can sync through one
  * shared "database" and a test can hold one pusher between reserving its seqs and inserting them.
  */
@@ -124,6 +125,12 @@ class FakeCollection {
     }
   }
 
+  async deleteMany(filter: Filter): Promise<{ deletedCount: number }> {
+    const before = this.docs.length;
+    this.docs = this.docs.filter((doc) => !matchesFilter(doc, filter));
+    return { deletedCount: before - this.docs.length };
+  }
+
   async bulkWrite(ops: Array<{ updateOne: { filter: Filter; update: Doc; upsert?: boolean } }>): Promise<void> {
     for (const { updateOne } of ops) await this.updateOne(updateOne.filter, updateOne.update, updateOne);
   }
@@ -133,6 +140,7 @@ export class FakeMongo {
   readonly counters = new FakeCollection();
   readonly events = new FakeCollection();
   readonly origins = new FakeCollection();
+  readonly lessons = new FakeCollection();
 
   /** An event document as an older (pre per-origin) pusher writes it: a global seq and a per-run instanceId only. */
   insertLegacyDoc(projectKey: string, seq: number, insertedAt: Date, extra: Doc = {}): void {
@@ -183,7 +191,8 @@ export function connectFakeMongo(worker: unknown, mongo: FakeMongo, hooks: FakeM
     db: {},
     counters: mongo.counters,
     events,
-    origins: mongo.origins
+    origins: mongo.origins,
+    lessons: mongo.lessons
   });
 }
 
