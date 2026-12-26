@@ -232,7 +232,7 @@ snapshots mask absolute paths and credential-looking values, so a version restor
 | `lesson consolidate --apply` | Adds a runbook and switches the lessons it absorbs off | Yes: `lesson revert-consolidation --apply` | Yes |
 | `cleanup ephemeral --apply` | Stale runtime and adherence files | Not memory | No |
 | `cleanup stores` | Nothing; preview only | — | — |
-| `mongo-sync` (pull) | Only adds rows | — | — |
+| `mongo-sync` (pull) | Only adds rows. With `--lessons`, also adds review candidates and one receipt event per candidate; never a lesson | — | — |
 
 Without `--apply`, the `repair` commands above, `repair backfill-trace-items` and `retrieval reevaluate` only preview.
 The preview reads a temporary copy of the store, as the read-only diagnostics do, so the store and its `-wal`/`-shm`
