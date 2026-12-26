@@ -173,6 +173,8 @@ For each prompt except a short follow-up, the UserPromptSubmit hook runs a searc
 
 **Time limit.** The prompt waits for its hook, so no further search starts 3 s after the longest semantic wait (`CLAUDE_MEMORY_SEMANTIC_TIMEOUT_MS`, 2 s), or 2 s after the start for a host that ends the hook at 3 s. The hook then answers with what it has and records each search it skipped as `timeout` under `laneFailures` in the trace diagnostics. If it found nothing because the full-text searches were skipped, the outcome reason is `search_timeout`, not `no_keyword_candidates`.
 
+**MCP searches borrow the daemon's model.** `mem-search` and `mem-context-pack` run the same search in the MCP server, but the server loads no embedding model: when the search reaches its semantic step, the server asks the running semantic daemon for the query's vector and searches the store with it, so the results are the ones a local model would give. Without a daemon the server keeps the keyword result and says so; it never starts one. See [MCP.md](MCP.md#semantic-search-and-the-embedding-model).
+
 ### Match confidence
 
 The retriever also classifies its top match. It drives fallback and the context header; the hook does not use it to decide whether to inject.
