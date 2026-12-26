@@ -12,7 +12,7 @@ import * as path from 'node:path';
 /** Price relative to an input token: cache write (5 min, 1 h), cache read, output. */
 const PRICE = { input: 1, write5m: 1.25, write1h: 2, read: 0.1, output: 5 };
 /** Mixed Korean, English and code. */
-const CHARS_PER_TOKEN = 3.2;
+export const CHARS_PER_TOKEN = 3.2;
 /** An image costs about as much as this many characters. */
 const IMAGE_CHARS = 6000;
 /** Text enters the context through a cache write, at a price between the two. */
@@ -33,7 +33,7 @@ const START_ATTACHMENTS = new Set([
 const OTHER_ATTACHMENTS = new Set(['file', 'edited_text_file', 'queued_command', 'invoked_skills', 'task_status']);
 
 /** Written by Claude Code itself when a request fails or is interrupted; no model was called. */
-const SYNTHETIC_MODEL = '<synthetic>';
+export const SYNTHETIC_MODEL = '<synthetic>';
 
 const RUNS_CHECKS = /\b(?:vitest|jest|pytest|playwright|tsc|eslint|xcodebuild|gradlew|gh|glab)\b|\b(?:npm|pnpm|yarn)\b.*\b(?:test|build|lint|typecheck)\b/;
 const EXPLORES = /\b(?:git|rg|grep|find|fd|ls|cat|sed|head|tail|awk|nl)\b/;
@@ -70,13 +70,13 @@ interface Call { input: number; write5m: number; write1h: number; read: number; 
 interface ToolCall { name: string; command: string; files: string[] }
 interface CarriedText { source: CarrySource; tokens: number; entered: boolean; callsBefore: number }
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-function record(value: unknown): Json {
+export function record(value: unknown): Json {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
 }
 
-function blocks(content: unknown): Json[] {
+export function blocks(content: unknown): Json[] {
   return Array.isArray(content) ? content.map(record) : [];
 }
 
@@ -84,7 +84,7 @@ function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-function charsOf(content: unknown): number {
+export function charsOf(content: unknown): number {
   if (typeof content === 'string') return content.length;
   return blocks(content).reduce((sum, block) => sum + (
     typeof block.text === 'string' ? block.text.length : block.type === 'image' ? IMAGE_CHARS : JSON.stringify(block).length
@@ -95,7 +95,7 @@ function contextOf(call: Call): number {
   return call.input + call.write5m + call.write1h + call.read;
 }
 
-function percentiles(values: number[]): Percentiles | null {
+export function percentiles(values: number[]): Percentiles | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const at = (share: number) => Math.round(sorted[Math.floor(sorted.length * share)]);
