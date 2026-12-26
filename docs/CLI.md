@@ -19,7 +19,7 @@ After a global install, run `claude-memory-layer`. From a local checkout use `np
 | `stats` | Read-only store statistics |
 | `health` | Read-only aggregate health reports |
 | `audit` | Read-only per-project memory audit |
-| `audit economics` | Read-only totals for this machine: what people type back after a conversation's first request, per project, and where Claude Code's tokens go ([OPERATIONS.md](OPERATIONS.md#development-economics)) |
+| `audit economics` | Read-only totals for this machine: what people type back after a conversation's first request, per project, how much of what was typed the stores kept, and where Claude Code's tokens go ([OPERATIONS.md](OPERATIONS.md#development-economics)) |
 | `forget <eventId>`, `forget --session <id>`, `forget --before <YYYY-MM-DD>` | Delete one event, every event of a session, or events older than a date (optionally only one `--type`); dry-run unless `--confirm` (see [below](#forget)) |
 | `list` / `import` | List / import Claude Code sessions ([IMPORT_AND_MIGRATION.md](IMPORT_AND_MIGRATION.md)) |
 | `organize-import [sourceDir]` | Import legacy Markdown memory or bootstrap knowledge docs from code and git |

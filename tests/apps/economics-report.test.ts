@@ -8,6 +8,7 @@ import { buildEconomicsReport, formatEconomicsMarkdown } from '../../src/apps/cl
 import { CoreMemoryBlockRepository } from '../../src/core/operations/core-memory-block-repository.js';
 import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
 import { sessionExperimentArm } from '../../src/core/session-experiment.js';
+import { hashProjectPath } from '../../src/core/registry/project-path.js';
 import { tsxArgs, tsxCommand } from '../helpers/tsx-process.js';
 
 const SINCE = new Date('2026-12-10T00:00:00.000Z');
@@ -159,6 +160,89 @@ describe('economics report', () => {
     const markdown = formatEconomicsMarkdown(report);
     expect(markdown).toContain('precompact-guidance');
     expect(markdown).not.toContain(onSession);
+  });
+
+  describe('capture and follow-ups from transcripts', () => {
+    const at = (day: number, minute: number) => new Date(Date.UTC(2026, 11, day, 3, minute));
+
+    function writeRequests(
+      folder: string, sessionId: string, cwd: string, requests: Array<[day: number, minute: number, text: string]>,
+      subagent = false, entrypoint = 'cli'
+    ): void {
+      const target = subagent
+        ? join(homeDir, '.claude', 'projects', folder, sessionId, 'subagents', 'agent-1.jsonl')
+        : join(homeDir, '.claude', 'projects', folder, `${sessionId}.jsonl`);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, requests.map(([day, minute, text], index) => JSON.stringify({
+        type: 'user', uuid: `${sessionId}-${index}`, sessionId, cwd, entrypoint, timestamp: at(day, minute).toISOString(),
+        message: { role: 'user', content: text }
+      })).join('\n') + '\n');
+    }
+
+    async function storeEvents(cwd: string, sessionId: string, times: Date[]): Promise<void> {
+      const dir = join(homeDir, '.claude-code', 'memory', 'projects', hashProjectPath(cwd));
+      mkdirSync(dir, { recursive: true });
+      const store = new SQLiteEventStore(join(dir, 'events.sqlite'));
+      await store.initialize();
+      for (const timestamp of times) {
+        await store.append({ eventType: 'agent_response', sessionId, content: `stored answer ${timestamp.toISOString()}`, metadata: {}, timestamp });
+      }
+      await store.close();
+    }
+
+    it('says how many typed requests the stores kept, per project and on days that kept too few', async () => {
+      const repoA = join(homeDir, 'repo-a');
+      const repoB = join(homeDir, 'repo-b');
+      mkdirSync(repoA);
+      mkdirSync(repoB);
+      writeRequests('-repo-a', 'session-a', repoA, [
+        [9, 0, 'private request typed before the window opened'],
+        [11, 0, 'private first request in the window please'],
+        [11, 10, 'private second request about the parser'],
+        [13, 0, 'private third request about the tests']
+      ]);
+      writeRequests('-repo-b', 'session-b', repoB, [[13, 30, 'private request in a project without a store']]);
+      writeRequests('-repo-a', 'session-a', repoA, [[11, 20, 'private text a subagent was given']], true);
+      // A non-interactive run (`claude -p`, an SDK call) was typed by a program, not a person.
+      writeRequests('-repo-a', 'session-p', repoA, [[11, 30, 'private prompt a script sent']], false, 'sdk-cli');
+      // The turn of 11 03:00 and of 13 03:00 were kept, the one of 11 03:10 was not.
+      await storeEvents(repoA, 'session-a', [at(9, 1), at(11, 1), at(13, 1)]);
+
+      const report = await buildEconomicsReport({ homeDir, since: SINCE, until: UNTIL });
+
+      expect(report.capture.total).toEqual({ typed: 4, saved: 2 });
+      expect(report.capture.projects).toEqual([
+        { project: hashProjectPath(repoA), typed: 3, saved: 2, store: true },
+        { project: hashProjectPath(repoB), typed: 1, saved: 0, store: false }
+      ]);
+      expect(report.capture.lowDays).toEqual([
+        { day: '2026-12-11', typed: 2, saved: 1 },
+        { day: '2026-12-13', typed: 2, saved: 1 }
+      ]);
+      const markdown = formatEconomicsMarkdown(report);
+      expect(markdown).toContain('## Capture');
+      expect(markdown).toContain('2026-12-11');
+      for (const output of [JSON.stringify(report), markdown]) {
+        expect(output).not.toMatch(/private|repo-a|repo-b|session-a/);
+      }
+    });
+
+    it('sorts follow-ups from what people typed, so turns the stores missed still count', async () => {
+      const repo = join(homeDir, 'repo');
+      mkdirSync(repo);
+      writeRequests('-repo', 'session-1', repo, [
+        [9, 0, 'write the import pipeline for transcripts'],
+        [11, 0, 'commit and push it, then open a pull request'],
+        [11, 5, 'why does the parser skip that row?']
+      ]);
+      writeRequests('-repo', 'session-2', repo, [[12, 0, 'start the economics report for this machine']]);
+      writeRequests('-repo', 'session-3', repo, [[9, 0, 'summarize this session'], [12, 0, 'merge and deploy it now']], false, 'sdk-ts');
+
+      const report = await buildEconomicsReport({ homeDir, since: SINCE, until: UNTIL });
+
+      expect(report.transcriptFollowUps).toMatchObject({ conversations: 2, followUps: 2, kinds: { routine: 1, question: 1 } });
+      expect(formatEconomicsMarkdown(report)).toContain('| all, from transcripts |');
+    });
   });
 
   it('runs as `audit economics` with its own window, leaving `audit` as it was', () => {

@@ -190,6 +190,7 @@ interface TranscriptRow {
   timestamp?: unknown;
   sessionId?: unknown;
   cwd?: unknown;
+  entrypoint?: unknown;
   isMeta?: unknown;
   isSidechain?: unknown;
   isCompactSummary?: unknown;
@@ -202,6 +203,8 @@ export interface TypedRequest {
   requestText: string;
   /** The folder the conversation stood in when it was typed. */
   cwd: string | null;
+  /** How Claude Code was started: `cli`, an app, or `sdk-*` for a program's non-interactive run. */
+  entrypoint: string | null;
 }
 
 /**
@@ -227,7 +230,12 @@ function typedRequestOf(row: TranscriptRow, sessionId: string): TypedRequest | n
   if (!Number.isFinite(at)) return null;
   const prompt = normalizeUserPrompt(text);
   if (prompt.kind !== 'user' || !isWorthStoringPrompt(prompt.requestText)) return null;
-  return { at, requestText: prompt.requestText, cwd: typeof row.cwd === 'string' ? row.cwd : null };
+  return {
+    at,
+    requestText: prompt.requestText,
+    cwd: typeof row.cwd === 'string' ? row.cwd : null,
+    entrypoint: typeof row.entrypoint === 'string' ? row.entrypoint : null
+  };
 }
 
 /**
