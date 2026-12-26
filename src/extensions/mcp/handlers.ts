@@ -15,6 +15,8 @@ import {
   getReadOnlyMemoryService,
   getReadOnlyMemoryServiceForProject,
   getMemoryServiceForProject,
+  getQueryEmbeddingMemoryService,
+  getQueryEmbeddingMemoryServiceForProject,
   shutdownMemoryServices,
   type MemoryService
 } from '../../services/memory-service.js';
@@ -123,6 +125,7 @@ import type { LessonExtractionStats } from '../../core/operations/lesson-candida
 import { rankCuratedLessonsHybrid } from './hybrid-lesson-ranking.js';
 import { rankCuratedLessons } from './lesson-ranking.js';
 import { isReadOnlyMcpRuntime, READ_ONLY_MCP_TOOL_NAMES } from './read-only-runtime.js';
+import { DaemonQueryEmbedder, isQueryEmbeddingUnavailableError } from './daemon-query-embedder.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 type ToolResult = CallToolResult;
@@ -193,12 +196,38 @@ export function withAutoProjectPath(args: Record<string, unknown>): Record<strin
   return { ...args, projectPath: autoPath };
 }
 
-function resolveMemoryService(args: MemoryToolArgs): MemoryService {
+function resolveMemoryService(name: string, args: MemoryToolArgs): MemoryService {
   const projectPath = typeof args.projectPath === 'string' ? args.projectPath.trim() : '';
-  if (projectPath.length > 0) {
-    return getMemoryServiceForProject(projectPath);
+  if (usesLocalEmbeddingModel(name, args)) {
+    return projectPath.length > 0 ? getMemoryServiceForProject(projectPath) : getDefaultMemoryService();
   }
-  return getDefaultMemoryService();
+  const queryEmbedder = getDaemonQueryEmbedder();
+  return projectPath.length > 0
+    ? getQueryEmbeddingMemoryServiceForProject(projectPath, queryEmbedder)
+    : getQueryEmbeddingMemoryService(queryEmbedder);
+}
+
+const MCP_LOCAL_MODEL_ENV = 'CLAUDE_MEMORY_MCP_LOCAL_MODEL';
+
+/**
+ * The MCP server keeps no embedding model of its own: one did cost 1.4 GB per
+ * conversation, and the semantic daemon already holds one. Search queries are
+ * embedded by the daemon, and the embedding outbox is left to the hooks.
+ * Only a call that asks to process embeddings now loads the model here, as
+ * does every call when CLAUDE_MEMORY_MCP_LOCAL_MODEL=true (for a machine
+ * without the hooks that run the daemon).
+ */
+function usesLocalEmbeddingModel(name: string, args: MemoryToolArgs): boolean {
+  if (process.env[MCP_LOCAL_MODEL_ENV] === 'true') return true;
+  return (name === 'mem-import-latest' && args.processEmbeddings === true)
+    || (name === 'mem-context-pack' && args.refreshEmbeddings === true);
+}
+
+let daemonQueryEmbedder: DaemonQueryEmbedder | null = null;
+
+function getDaemonQueryEmbedder(): DaemonQueryEmbedder {
+  daemonQueryEmbedder ??= new DaemonQueryEmbedder();
+  return daemonQueryEmbedder;
 }
 
 function resolveReadOnlyMemoryService(args: MemoryToolArgs): MemoryService {
@@ -322,7 +351,7 @@ async function dispatchToolCall(
     const ownsReadOnlyService = constrainedReads || (name === 'mem-context-pack' && args.refreshLatest === false);
     const memoryService = ownsReadOnlyService
       ? resolveReadOnlyMemoryService(args)
-      : resolveMemoryService(args);
+      : resolveMemoryService(name, args);
     try {
       if (!ownsReadOnlyService && !LIGHTWEIGHT_READ_TOOL_NAMES.has(name)) {
         await memoryService.initialize();
@@ -2270,6 +2299,7 @@ interface McpMemoryRetrievalResult {
 
 const SEMANTIC_VECTOR_FALLBACK_WARNING = 'Warning: semantic/vector retrieval unavailable; used keyword fallback.';
 const SEMANTIC_VECTOR_FALLBACK_FAILED_WARNING = 'Warning: semantic/vector retrieval unavailable; keyword fallback failed.';
+const SESSION_FILTER_KEYWORD_ONLY_WARNING = 'Note: session-filtered search used keyword retrieval; semantic retrieval runs for searches without sessionId.';
 
 async function retrieveMcpMemories(
   memoryService: MemoryService,
@@ -2292,18 +2322,23 @@ async function retrieveMcpMemories(
     };
   }
 
+  // A service whose queries the daemon embeds keeps session-filtered searches
+  // on the keyword lane, as the read-only runtime does.
+  const sessionKeywordOnly = memoryService.capabilities?.localEmbeddingModel === false && options.sessionId !== undefined;
+
   try {
     const retrieveOptions = {
       topK: fetchTopK,
       sessionId: options.sessionId,
       recordTrace: false,
-      ...(memoryService.capabilities?.canonicalWrites === false ? { strategy: 'fast' as const } : {}),
+      ...(memoryService.capabilities?.canonicalWrites === false || sessionKeywordOnly ? { strategy: 'fast' as const } : {}),
       ...(options.retrievalMode ? { retrievalMode: options.retrievalMode } : {})
     };
     const result = await memoryService.retrieveMemories(query, retrieveOptions);
     if (memoryService.capabilities?.canonicalWrites !== false) {
       return {
         memories: selectMcpMemoryResults(result.memories, options.topK, options.eventType),
+        ...(sessionKeywordOnly ? { warning: SESSION_FILTER_KEYWORD_ONLY_WARNING } : {}),
         diagnostics: result.outcomeDiagnostics
       };
     }
@@ -2318,9 +2353,12 @@ async function retrieveMcpMemories(
       diagnostics: result.outcomeDiagnostics
     };
   } catch (error) {
-    if (!isVectorSchemaMismatchError(error)) {
+    // No daemon answered for the query vector: the same keyword fallback as a stale vector index.
+    const embeddingUnavailable = isQueryEmbeddingUnavailableError(error);
+    if (!embeddingUnavailable && !isVectorSchemaMismatchError(error)) {
       throw error;
     }
+    const fallbackReason: RetrievalOutcomeReason = embeddingUnavailable ? 'no_vector_candidates' : 'stale_vector_schema';
 
     try {
       const candidates = options.sessionId
@@ -2334,13 +2372,13 @@ async function retrieveMcpMemories(
       return {
         memories,
         warning: SEMANTIC_VECTOR_FALLBACK_WARNING,
-        diagnostics: basicMcpRetrievalDiagnostics('stale_vector_schema', memories, 0)
+        diagnostics: basicMcpRetrievalDiagnostics(fallbackReason, memories, 0)
       };
     } catch {
       return {
         memories: [],
         warning: SEMANTIC_VECTOR_FALLBACK_FAILED_WARNING,
-        diagnostics: basicMcpRetrievalDiagnostics('stale_vector_schema', [], 0)
+        diagnostics: basicMcpRetrievalDiagnostics(fallbackReason, [], 0)
       };
     }
   }

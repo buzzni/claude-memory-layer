@@ -21,11 +21,14 @@ vi.mock('../../src/services/memory-service.js', async (importOriginal) => {
   return {
     ...actual,
     getMemoryServiceForProject: () => fixture.service,
-    getDefaultMemoryService: () => fixture.service
+    getDefaultMemoryService: () => fixture.service,
+    getQueryEmbeddingMemoryServiceForProject: () => fixture.service,
+    getQueryEmbeddingMemoryService: () => fixture.service
   };
 });
 vi.mock('../../src/adapters/claude/hooks/semantic-daemon-client.js', () => ({
-  scheduleSessionSummary: vi.fn().mockResolvedValue(undefined)
+  scheduleSessionSummary: vi.fn().mockResolvedValue(undefined),
+  embedQueryWithDaemon: vi.fn().mockRejectedValue(Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' }))
 }));
 vi.mock('../../src/adapters/llm/session-summary-llm.js', () => ({ isLlmSummaryEnabled: () => false }));
 

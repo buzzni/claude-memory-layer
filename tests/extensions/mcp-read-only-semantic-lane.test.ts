@@ -27,6 +27,8 @@ vi.mock('../../src/services/memory-service.js', () => ({
   getReadOnlyMemoryService: vi.fn(() => mocks.service),
   getReadOnlyMemoryServiceForProject: mocks.getReadOnlyMemoryServiceForProject,
   getMemoryServiceForProject: mocks.getMemoryServiceForProject,
+  getQueryEmbeddingMemoryService: vi.fn(() => mocks.service),
+  getQueryEmbeddingMemoryServiceForProject: mocks.getMemoryServiceForProject,
   shutdownMemoryServices: vi.fn(async () => undefined)
 }));
 vi.mock('../../src/adapters/claude/hooks/semantic-daemon-client.js', () => ({
