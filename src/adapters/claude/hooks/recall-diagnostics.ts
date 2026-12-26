@@ -3,10 +3,19 @@ import type { ClaudeContextHookEvent } from './hook-output.js';
 
 type RecallStage = 'input' | 'registry' | 'service' | 'retrieval' | 'complete' | 'runtime';
 type RecallOutcome = 'selected' | 'empty' | 'skipped' | 'delegated' | 'error';
+// ERR_DLOPEN_FAILED: this Node cannot load the store's native module, so
+// every hook of the session fails the same way.
 const ERROR_CODES = new Set([
   'EPERM', 'EACCES', 'SQLITE_CANTOPEN', 'SQLITE_READONLY', 'SQLITE_BUSY',
-  'SQLITE_LOCKED', 'SQLITE_CORRUPT', 'SQLITE_NOTADB', 'invalid_input', 'timeout'
+  'SQLITE_LOCKED', 'SQLITE_CORRUPT', 'SQLITE_NOTADB', 'ERR_DLOPEN_FAILED', 'invalid_input', 'timeout'
 ]);
+
+/** The error's code when it is one of the known ones, else `other`: all of an error that is safe to show. */
+export function safeErrorCode(error: unknown): string {
+  const code = error && typeof error === 'object' && 'code' in error
+    ? (error as { code: unknown }).code : undefined;
+  return typeof code === 'string' && ERROR_CODES.has(code) ? code : 'other';
+}
 
 /** Never serialize exceptions: their messages/stacks often contain store paths. */
 export function reportRecallDiagnostic(input: {
@@ -18,9 +27,6 @@ export function reportRecallDiagnostic(input: {
 }): void {
   const owner = process.env.CLAUDE_MEMORY_RECALL_OWNER;
   const mode = owner === 'host' || owner === 'host-worker' ? owner : 'native';
-  const code = input.error && typeof input.error === 'object' && 'code' in input.error
-    ? (input.error as { code: unknown }).code : undefined;
-  const errorCode = typeof code === 'string' && ERROR_CODES.has(code) ? code : 'other';
   const record = {
     version: 1,
     event: input.event,
@@ -28,7 +34,7 @@ export function reportRecallDiagnostic(input: {
     outcome: input.outcome,
     mode,
     ...(input.contextChars !== undefined ? { contextChars: input.contextChars } : {}),
-    ...(input.error !== undefined ? { errorCode } : {})
+    ...(input.error !== undefined ? { errorCode: safeErrorCode(input.error) } : {})
   };
   try {
     console.error(`[cml-recall] ${JSON.stringify(record)}`);

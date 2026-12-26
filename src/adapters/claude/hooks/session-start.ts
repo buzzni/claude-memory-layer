@@ -25,6 +25,7 @@ import { readStdin } from './hook-runtime.js';
 import { reportRecallDiagnostic } from './recall-diagnostics.js';
 import {
   formatClaudeContextHookOutput,
+  formatMemoryUnavailableHookOutput,
   isHookEvaluationMode,
   registerHookDeliveryReporter
 } from './hook-output.js';
@@ -744,7 +745,12 @@ export async function main(options: SessionStartMainOptions = {}): Promise<strin
     return JSON.stringify(output);
   } catch (error) {
     reportRecallDiagnostic({ event: 'SessionStart', stage, outcome: 'error', error });
-    return formatClaudeContextHookOutput('SessionStart', '');
+    // A host that runs this hook as its worker reads the diagnostic above and
+    // decides what its session is told. Nobody reads it for a native hook, so
+    // the hook says it.
+    return process.env.CLAUDE_MEMORY_RECALL_OWNER === 'host-worker'
+      ? formatClaudeContextHookOutput('SessionStart', '')
+      : formatMemoryUnavailableHookOutput('SessionStart', { error, stage });
   } finally {
     try {
       await memoryService?.close();

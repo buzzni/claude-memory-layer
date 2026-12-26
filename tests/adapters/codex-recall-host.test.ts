@@ -143,7 +143,7 @@ describe('privacy-safe recall diagnostics', () => {
     vi.spyOn(console, 'error').mockImplementation((...args) => { lines.push(args.map(String).join(' ')); });
     vi.spyOn(process.stderr, 'write').mockImplementation((value) => { lines.push(String(value).trimEnd()); return true; });
     const { reportRecallDiagnostic } = await import('../../src/adapters/claude/hooks/recall-diagnostics.js');
-    const codes = ['EPERM', 'EACCES', 'SQLITE_CANTOPEN', 'SQLITE_READONLY', 'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CORRUPT', 'SQLITE_NOTADB', 'invalid_input', 'timeout', 'untrusted-secret-code'];
+    const codes = ['EPERM', 'EACCES', 'SQLITE_CANTOPEN', 'SQLITE_READONLY', 'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CORRUPT', 'SQLITE_NOTADB', 'ERR_DLOPEN_FAILED', 'invalid_input', 'timeout', 'untrusted-secret-code'];
     for (const code of codes) {
       reportRecallDiagnostic({
         event: 'UserPromptSubmit', stage: 'service', outcome: 'error',
