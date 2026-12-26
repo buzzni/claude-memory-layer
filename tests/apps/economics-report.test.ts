@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { buildEconomicsReport, formatEconomicsMarkdown } from '../../src/apps/cli/economics-report.js';
 import { CoreMemoryBlockRepository } from '../../src/core/operations/core-memory-block-repository.js';
 import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
+import { sessionExperimentArm } from '../../src/core/session-experiment.js';
 import { tsxArgs, tsxCommand } from '../helpers/tsx-process.js';
 
 const SINCE = new Date('2026-12-10T00:00:00.000Z');
@@ -126,6 +127,38 @@ describe('economics report', () => {
       expect(output).not.toMatch(/private|\/project/);
       expect(output).not.toContain(homeDir);
     }
+  });
+
+  it('compares what conversations read again after a compaction, by arm of the PreCompact instructions', async () => {
+    const sessions = Array.from({ length: 40 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
+    const onSession = sessions.find((id) => sessionExperimentArm('precompact-guidance', id, {}) === 'on')!;
+    const offSession = sessions.find((id) => sessionExperimentArm('precompact-guidance', id, {}) === 'off')!;
+    const write = (sessionId: string, readChars: number) => {
+      const target = join(homeDir, '.claude', 'projects', '-project', `${sessionId}.jsonl`);
+      mkdirSync(dirname(target), { recursive: true });
+      const at = (minute: number) => new Date(Date.UTC(2026, 11, 11, 3, minute)).toISOString();
+      const lines = [
+        { type: 'assistant', uuid: `${sessionId}-1`, timestamp: at(1), message: { id: `${sessionId}-m1`, usage: { input_tokens: 1000 }, content: [] } },
+        { type: 'system', subtype: 'compact_boundary', uuid: `${sessionId}-2`, timestamp: at(2) },
+        { type: 'assistant', uuid: `${sessionId}-3`, timestamp: at(3), message: { id: `${sessionId}-m2`, usage: { input_tokens: 500 },
+          content: [{ type: 'tool_use', id: `${sessionId}-t1`, name: 'Read', input: { file_path: '/private/project/a.ts' } }] } },
+        { type: 'user', uuid: `${sessionId}-4`, timestamp: at(4), message: { content: [{ type: 'tool_result', tool_use_id: `${sessionId}-t1`, content: 'x'.repeat(readChars) }] } }
+      ];
+      writeFileSync(target, `${lines.map((entry) => JSON.stringify({ cwd: '/private/project', ...entry })).join('\n')}\n`);
+    };
+    // The report estimates 3.2 characters per token.
+    write(onSession, 4000);
+    write(offSession, 40000);
+
+    const report = await buildEconomicsReport({ homeDir, since: SINCE, until: UNTIL });
+
+    expect(report.experiments['precompact-guidance']).toMatchObject({
+      on: { conversations: 1, compactions: 1, explorationAfter: { p50: 1250 } },
+      off: { conversations: 1, compactions: 1, explorationAfter: { p50: 12500 } }
+    });
+    const markdown = formatEconomicsMarkdown(report);
+    expect(markdown).toContain('precompact-guidance');
+    expect(markdown).not.toContain(onSession);
   });
 
   it('runs as `audit economics` with its own window, leaving `audit` as it was', () => {

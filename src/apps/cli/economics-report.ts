@@ -12,8 +12,10 @@ import * as readline from 'node:readline';
 
 import { classifyFollowUp, FOLLOW_UP_KINDS, type FollowUpKind } from '../../core/follow-up-requests.js';
 import { normalizeUserPrompt } from '../../core/prompt-normalizer.js';
+import { sessionExperimentArm, type ExperimentArm } from '../../core/session-experiment.js';
 import { createSQLiteDatabase, sqliteAll, sqliteClose, sqliteGet, type SQLiteDatabase } from '../../core/sqlite-wrapper.js';
-import { TranscriptEconomics, type Percentiles, type TranscriptEconomicsReport } from '../../core/transcript-economics.js';
+import { TranscriptEconomics, type GroupCompactions, type Percentiles, type TranscriptEconomicsReport } from '../../core/transcript-economics.js';
+import { PRECOMPACT_GUIDANCE_EXPERIMENT } from '../../adapters/claude/hooks/pre-compact.js';
 import { discoverMemoryStores } from './memory-audit-report.js';
 
 export const ECONOMICS_SCHEMA_VERSION = 'economics-v1';
@@ -27,10 +29,15 @@ interface FollowUpCounts {
   kinds: Record<FollowUpKind, number>;
 }
 
+/** On/off experiments whose effect shows in transcripts, judged by the arm each conversation's session id falls in. */
+const TRANSCRIPT_EXPERIMENTS = [PRECOMPACT_GUIDANCE_EXPERIMENT] as const;
+
 export interface EconomicsReport {
   schemaVersion: typeof ECONOMICS_SCHEMA_VERSION;
   window: { since: string; until: string };
-  transcripts: TranscriptEconomicsReport & { files: number; unreadableFiles: number };
+  transcripts: Omit<TranscriptEconomicsReport, 'groups'> & { files: number; unreadableFiles: number };
+  /** Compaction measures per arm. A window that starts before an experiment shipped mixes in its unchanged sessions. */
+  experiments: Record<string, Record<ExperimentArm, GroupCompactions>>;
   followUps: {
     /** Stores, or the folder that holds them. */
     unreadableStores: number;
@@ -58,18 +65,36 @@ function transcriptFiles(homeDir: string, since: Date): string[] {
     .filter((file) => writtenSince(file, since));
 }
 
-async function readTranscripts(files: string[], since: Date, until: Date): Promise<EconomicsReport['transcripts']> {
+/** The conversation a transcript belongs to: its file name, or for a subagent the folder of its conversation. */
+function conversationIdOf(file: string): { sessionId: string; subagent: boolean } {
+  const parts = file.split(path.sep);
+  const subagentsAt = parts.lastIndexOf('subagents');
+  return subagentsAt > 0
+    ? { sessionId: parts[subagentsAt - 1]!, subagent: true }
+    : { sessionId: path.basename(file, '.jsonl'), subagent: false };
+}
+
+async function readTranscripts(files: string[], since: Date, until: Date): Promise<Pick<EconomicsReport, 'transcripts' | 'experiments'>> {
   const economics = new TranscriptEconomics({ since: since.getTime(), until: until.getTime() });
   let unreadableFiles = 0;
   for (const file of files) {
+    const { sessionId, subagent } = conversationIdOf(file);
+    // One experiment is judged at a time (specs/work-continuity-2026-12-25), so the group is its arm.
+    const group = `${TRANSCRIPT_EXPERIMENTS[0]}:${sessionExperimentArm(TRANSCRIPT_EXPERIMENTS[0], sessionId, {})}`;
     try {
       const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
-      await economics.readTranscript(lines, { subagent: file.split(path.sep).includes('subagents') });
+      await economics.readTranscript(lines, { subagent, group });
     } catch {
       unreadableFiles += 1;
     }
   }
-  return { files: files.length, unreadableFiles, ...economics.report() };
+  const { groups, ...report } = economics.report();
+  const none: GroupCompactions = { conversations: 0, compactions: 0, explorationAfter: null, reviewedFileShare: null };
+  const experiments = Object.fromEntries(TRANSCRIPT_EXPERIMENTS.map((experiment) => [experiment, {
+    on: groups[`${experiment}:on`] ?? none,
+    off: groups[`${experiment}:off`] ?? none
+  }]));
+  return { transcripts: { files: files.length, unreadableFiles, ...report }, experiments };
 }
 
 function readFollowUps(db: SQLiteDatabase, since: Date, until: Date): FollowUpCounts {
@@ -144,7 +169,7 @@ export async function buildEconomicsReport(options: { homeDir?: string; since?: 
   return {
     schemaVersion: ECONOMICS_SCHEMA_VERSION,
     window: { since: since.toISOString(), until: until.toISOString() },
-    transcripts: await readTranscripts(transcriptFiles(homeDir, since), since, until),
+    ...await readTranscripts(transcriptFiles(homeDir, since), since, until),
     followUps: { unreadableStores, total, projects }
   };
 }
@@ -204,6 +229,16 @@ export function formatEconomicsMarkdown(report: EconomicsReport): string {
     '',
     '| What the context carries | Share of its cost (estimated) |',
     '|---|---:|',
-    ...sources.map(([source, share]) => `| ${source} | ${percent(share)} |`)
+    ...sources.map(([source, share]) => `| ${source} | ${percent(share)} |`),
+    '',
+    '## Experiments',
+    '',
+    'Each conversation is in one arm, chosen from its session id. Compare windows that start after the experiment shipped.',
+    '',
+    '| Experiment | Arm | Conversations | Compactions | Read and Bash output in the first 20 results after one (p50 / p90) | File-view tokens on files seen before a compaction |',
+    '|---|---|---:|---:|---:|---:|',
+    ...Object.entries(report.experiments).flatMap(([experiment, arms]) => (['on', 'off'] as const).map((arm) =>
+      `| ${experiment} | ${arm} | ${arms[arm].conversations} | ${arms[arm].compactions} | ${tokens(arms[arm].explorationAfter)} | `
+      + `${arms[arm].reviewedFileShare === null ? '-' : percent(arms[arm].reviewedFileShare)} |`))
   ].join('\n');
 }
