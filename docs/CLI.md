@@ -12,13 +12,15 @@ After a global install, run `claude-memory-layer`. From a local checkout use `np
 | `status` | Check the hook and plugin installation |
 | `doctor [--fix]` | Diagnose Node version, embedding backend, `PATH` conflicts, hooks and the Node they run with, session-end work, MCP client configs, store access, and whether recent conversations reached the store ([OPERATIONS.md](OPERATIONS.md#when-the-hooks-cannot-reach-the-store)) |
 | `doctor --host` | Run isolated lesson approval and Codex ingestion checks, then show the current project's last recorded lesson store open and Codex import |
+| `doctor --context` | Read-only: what this project's recent Claude Code conversations carry at their first call, by source, and the skills and MCP servers they were offered and never used (`--days`, `--json`; see [below](#context-diagnostics)) |
 | `search <query>` | Search memories (`--top-k`, `--min-score`, `--strategy auto\|fast\|deep`, `--disclosure`, `--include-shared`) |
 | `expand <resultId>` / `source <resultId>` | Expand a `search --disclosure` result with surrounding context / show its source |
 | `history` | View stored events (`--limit`, `--session`, `--type`) |
 | `stats` | Read-only store statistics |
 | `health` | Read-only aggregate health reports |
 | `audit` | Read-only per-project memory audit |
-| `audit economics` | Read-only totals for this machine: what people type back after a conversation's first request, per project, and where Claude Code's tokens go ([OPERATIONS.md](OPERATIONS.md#development-economics)) |
+| `audit economics` | Read-only totals for this machine: what people type back after a conversation's first request, per project, how much of what was typed the stores kept, and where Claude Code's tokens go ([OPERATIONS.md](OPERATIONS.md#development-economics)) |
+| `audit repeats` | Read-only list of short step instructions (review, commit, push, merge, approvals) typed in 3 or more Claude Code conversations, with lines a work agreement could hold; prints the instructions' text, writes nothing ([OPERATIONS.md](OPERATIONS.md#repeated-instructions)) |
 | `forget <eventId>`, `forget --session <id>`, `forget --before <YYYY-MM-DD>` | Delete one event, every event of a session, or events older than a date (optionally only one `--type`); dry-run unless `--confirm` (see [below](#forget)) |
 | `list` / `import` | List / import Claude Code sessions ([IMPORT_AND_MIGRATION.md](IMPORT_AND_MIGRATION.md)) |
 | `organize-import [sourceDir]` | Import legacy Markdown memory or bootstrap knowledge docs from code and git |
@@ -37,7 +39,7 @@ After a global install, run `claude-memory-layer`. From a local checkout use `np
 | `endless …` | Endless Mode |
 | `mcp install` | Register the MCP server in Claude Desktop ([MCP.md](MCP.md)) |
 | `dashboard` | Local web dashboard ([DASHBOARD.md](DASHBOARD.md)) |
-| `mongo-sync` | Optional MongoDB sync ([MONGO_SYNC.md](MONGO_SYNC.md)) |
+| `mongo-sync` | Optional MongoDB sync ([MONGO_SYNC.md](MONGO_SYNC.md)); `--lessons` also proposes approved lessons for review on the other machines (off by default) |
 | `market-context` | Read-only DART/FRED/Finnhub context ([EXTERNAL_MARKET_CONTEXT.md](EXTERNAL_MARKET_CONTEXT.md)) |
 
 ## Examples
@@ -165,3 +167,30 @@ an older host has never written one. Check the timestamps because a host
 that cannot write diagnostics may leave a previous result. A failed check
 exits with code 1. If a fresh check passes after an update but an existing
 session still fails, compare a new session before changing the installation.
+
+## Context diagnostics
+
+Run `claude-memory-layer doctor --context` from the project. It reads the
+transcripts Claude Code keeps under `~/.claude/projects` for this project's
+conversations that started in the last 14 days (`--days <n>` to change it):
+those started in the checkout, a folder inside it or a worktree git still
+lists, and those SessionStart registered for the project. It writes nothing
+and prints sizes and names only, never the text of a prompt or file.
+`--json` prints the same report as JSON.
+
+| Check | What it reports |
+|---|---|
+| `start-context` | Median tokens at a conversation's first model call, split into the skill listing, instruction files (`CLAUDE.md`, the memory index), deferred tool names, MCP server instructions, the agent listing, hook text, the request, and the rest |
+| `unused-skills` | Skills listed in these conversations that were never loaded: not by the Skill tool, and not among the skills Claude Code records as invoked |
+| `unused-mcp` | MCP servers offered in them none of whose `mcp__<server>__*` tools was called, subagents included |
+| `cml-mcp-tools` | How many of the tools this package's MCP server offered were called, and which |
+
+Each part is measured from the attachment Claude Code records for it, as text
+length divided by 3.2, so compare the parts with each other. The rest is the
+first call's context less those parts: the system prompt, the definitions of
+the tools loaded at start, the environment and git status, and any text the
+transcript does not record separately. Claude Code records none of these on
+its own, so they cannot be told apart. A resumed conversation, whose first
+call carries another one's history, is left out of the medians. A server whose
+tools are loaded in full rather than listed by name, with no instructions of
+its own, does not show up as offered. Warnings never change the exit code.

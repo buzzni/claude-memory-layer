@@ -402,14 +402,26 @@ function readSharedLessonFile(dir: string, file: string): { lesson: SharedLesson
   } catch {
     return { reason: 'not valid JSON' };
   }
+  const parsed = parseSharedLesson(raw);
+  if ('lesson' in parsed && file !== sharedLessonFileName(parsed.lesson.id)) {
+    return { reason: 'id does not match the lesson name or the file name' };
+  }
+  return parsed;
+}
+
+/**
+ * A lesson in the shared format from untrusted input (a committed file, a
+ * synced document): the strict schema, an id that matches the name, then the
+ * same redaction as an export, for hand-edited text.
+ */
+export function parseSharedLesson(raw: unknown): ShareSafeResult | { reason: string } {
   const parsed = SharedLessonSchema.safeParse(raw);
   if (!parsed.success) {
     return { reason: `not a ${LESSON_SHARE_FORMAT} file: ${parsed.error.issues.map((issue) => issue.path.join('.') || issue.message).join(', ')}` };
   }
-  if (parsed.data.id !== sharedLessonId(parsed.data.name) || file !== sharedLessonFileName(parsed.data.id)) {
+  if (parsed.data.id !== sharedLessonId(parsed.data.name)) {
     return { reason: 'id does not match the lesson name or the file name' };
   }
-  // A hand-edited file goes through the same redaction as an export.
   return toSharedLesson(parsed.data);
 }
 

@@ -12,7 +12,7 @@ import * as path from 'node:path';
 /** Price relative to an input token: cache write (5 min, 1 h), cache read, output. */
 const PRICE = { input: 1, write5m: 1.25, write1h: 2, read: 0.1, output: 5 };
 /** Mixed Korean, English and code. */
-const CHARS_PER_TOKEN = 3.2;
+export const CHARS_PER_TOKEN = 3.2;
 /** An image costs about as much as this many characters. */
 const IMAGE_CHARS = 6000;
 /** Text enters the context through a cache write, at a price between the two. */
@@ -33,7 +33,7 @@ const START_ATTACHMENTS = new Set([
 const OTHER_ATTACHMENTS = new Set(['file', 'edited_text_file', 'queued_command', 'invoked_skills', 'task_status']);
 
 /** Written by Claude Code itself when a request fails or is interrupted; no model was called. */
-const SYNTHETIC_MODEL = '<synthetic>';
+export const SYNTHETIC_MODEL = '<synthetic>';
 
 const RUNS_CHECKS = /\b(?:vitest|jest|pytest|playwright|tsc|eslint|xcodebuild|gradlew|gh|glab)\b|\b(?:npm|pnpm|yarn)\b.*\b(?:test|build|lint|typecheck)\b/;
 const EXPLORES = /\b(?:git|rg|grep|find|fd|ls|cat|sed|head|tail|awk|nl)\b/;
@@ -64,19 +64,30 @@ export interface TranscriptEconomicsReport {
   };
   /** Share of the cost of entering the context and being read again by each later call of the window. */
   carryShare: Record<CarrySource, number>;
+  /** The compaction measures again, for the transcripts read with each `group`. */
+  groups: Record<string, GroupCompactions>;
 }
+
+export interface GroupCompactions {
+  conversations: number;
+  compactions: number;
+  explorationAfter: Percentiles | null;
+  reviewedFileShare: number | null;
+}
+
+interface GroupTotals { conversations: number; compactions: number; explorationAfter: number[]; viewedTokens: number; reviewedTokens: number }
 
 interface Call { input: number; write5m: number; write1h: number; read: number; output: number; subagent: boolean }
 interface ToolCall { name: string; command: string; files: string[] }
 interface CarriedText { source: CarrySource; tokens: number; entered: boolean; callsBefore: number }
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-function record(value: unknown): Json {
+export function record(value: unknown): Json {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
 }
 
-function blocks(content: unknown): Json[] {
+export function blocks(content: unknown): Json[] {
   return Array.isArray(content) ? content.map(record) : [];
 }
 
@@ -84,7 +95,7 @@ function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-function charsOf(content: unknown): number {
+export function charsOf(content: unknown): number {
   if (typeof content === 'string') return content.length;
   return blocks(content).reduce((sum, block) => sum + (
     typeof block.text === 'string' ? block.text.length : block.type === 'image' ? IMAGE_CHARS : JSON.stringify(block).length
@@ -95,7 +106,7 @@ function contextOf(call: Call): number {
   return call.input + call.write5m + call.write1h + call.read;
 }
 
-function percentiles(values: number[]): Percentiles | null {
+export function percentiles(values: number[]): Percentiles | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const at = (share: number) => Math.round(sorted[Math.floor(sorted.length * share)]);
@@ -137,10 +148,12 @@ export class TranscriptEconomics {
   private conversations = 0;
   private viewedTokens = 0;
   private reviewedTokens = 0;
+  private readonly groups = new Map<string, GroupTotals>();
 
   constructor(private readonly window: { since: number; until: number }) {}
 
-  async readTranscript(lines: AsyncIterable<string> | Iterable<string>, options: { subagent: boolean }): Promise<void> {
+  async readTranscript(lines: AsyncIterable<string> | Iterable<string>, options: { subagent: boolean; group?: string }): Promise<void> {
+    const group = options.group === undefined ? undefined : this.groupTotals(options.group);
     const ownCalls = new Set<string>();
     const tools = new Map<string, ToolCall>();
     const lastSeenIn = new Map<string, number>();
@@ -162,7 +175,10 @@ export class TranscriptEconomics {
         this.carry[text.source] += text.tokens * ((text.entered ? ENTRY_PRICE : 0) + PRICE.read * (newCalls - text.callsBefore));
       }
       carried = [];
-      if (afterCompaction) this.explorationAfter.push(afterCompaction.tokens);
+      if (afterCompaction) {
+        this.explorationAfter.push(afterCompaction.tokens);
+        group?.explorationAfter.push(afterCompaction.tokens);
+      }
       afterCompaction = null;
     };
 
@@ -236,6 +252,10 @@ export class TranscriptEconomics {
           if (counted || !inWindow(at)) continue;
           this.viewedTokens += tokens;
           if (reviewed) this.reviewedTokens += tokens;
+          if (group) {
+            group.viewedTokens += tokens;
+            if (reviewed) group.reviewedTokens += tokens;
+          }
         }
       } else if (entry.type === 'attachment') {
         const attachment = record(entry.attachment);
@@ -253,13 +273,26 @@ export class TranscriptEconomics {
         segment += 1;
         if (repeated || !inWindow(at) || options.subagent) continue;
         this.compactions += 1;
+        if (group) group.compactions += 1;
         afterCompaction = { results: 0, tokens: 0 };
         awaitingFirstCall = true;
         if (lastContext !== null) this.contextsBefore.push(lastContext);
       }
     }
     closeSegment();
-    if (active && !options.subagent) this.conversations += 1;
+    if (active && !options.subagent) {
+      this.conversations += 1;
+      if (group) group.conversations += 1;
+    }
+  }
+
+  private groupTotals(name: string): GroupTotals {
+    let totals = this.groups.get(name);
+    if (!totals) {
+      totals = { conversations: 0, compactions: 0, explorationAfter: [], viewedTokens: 0, reviewedTokens: 0 };
+      this.groups.set(name, totals);
+    }
+    return totals;
   }
 
   report(): TranscriptEconomicsReport {
@@ -289,7 +322,13 @@ export class TranscriptEconomics {
         explorationAfter: percentiles(this.explorationAfter),
         reviewedFileShare: this.viewedTokens > 0 ? this.reviewedTokens / this.viewedTokens : null
       },
-      carryShare: shares(this.carry)
+      carryShare: shares(this.carry),
+      groups: Object.fromEntries([...this.groups].map(([name, totals]) => [name, {
+        conversations: totals.conversations,
+        compactions: totals.compactions,
+        explorationAfter: percentiles(totals.explorationAfter),
+        reviewedFileShare: totals.viewedTokens > 0 ? totals.reviewedTokens / totals.viewedTokens : null
+      }]))
     };
   }
 }

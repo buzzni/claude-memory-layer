@@ -8,11 +8,23 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- fix(hooks): answer a prompt within 3 s and store tool calls in the background ([#355](https://github.com/buzzni/claude-memory-layer/pull/355))
+
 ## [2.5.30] - 2026-12-26
+
+### Added
+
+- feat(hooks): ask the compaction summary to keep remaining work first, as an on/off experiment ([#357](https://github.com/buzzni/claude-memory-layer/pull/357))
+- feat(doctor): show what a conversation carries before any work starts (doctor --context) ([#358](https://github.com/buzzni/claude-memory-layer/pull/358))
+- feat(sync): sync approved lessons as host review candidates (opt-in --lessons) ([#359](https://github.com/buzzni/claude-memory-layer/pull/359))
+- feat(audit): say how much of what was typed the stores kept, and sort follow-ups from transcripts ([#360](https://github.com/buzzni/claude-memory-layer/pull/360))
+- feat(audit): list the step instructions people keep typing, with lines an agreement could hold ([#361](https://github.com/buzzni/claude-memory-layer/pull/361))
 
 ### Fixed
 
-- fix(hooks): answer a prompt within 3 s and store tool calls in the background (2.5.30) ([#355](https://github.com/buzzni/claude-memory-layer/pull/355))
+- fix(import): store no prompt for the text Claude Code adds to a transcript ([#356](https://github.com/buzzni/claude-memory-layer/pull/356))
 
 ## [2.5.29] - 2026-12-26
 

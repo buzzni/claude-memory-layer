@@ -118,9 +118,32 @@ cheaper. Run it with the same length of time before and after the change. It cov
   `approval` matches were right; over half of the approvals are missed, so read `approval` as a lower bound.
 - `workAgreementSince` is when a project first got the `user` core memory block (`mem-core-block-update`) that its sessions start
   with. Projects without one show what changed for other reasons.
+- **`all, from transcripts`** sorts the same way the requests typed in Claude Code transcripts: no Codex, but turns the hooks did
+  not store still count. Subagents and non-interactive runs (`claude -p`, SDK calls, this package's own summary calls) are left out.
+- **Capture** compares those requests with the stores: a request counts as kept when its project's store holds an event of the
+  conversation from that turn (the prompt, a tool call or the answer). It shows the share for the machine and per project, and lists
+  the UTC days under 90%. A store-based measure is only as good as this share for the same window.
 - **Token flow** comes from the transcripts in `~/.claude/projects`, so it has no Codex. Costs are tokens weighted by price
   (input 1, cache write 1.25 or 2, cache read 0.1, output 5). `carryShare` and the output read after a compaction are estimated
   from text length: compare them with each other, not with billed tokens.
+- **Experiments** split conversations into an `on` and an `off` arm by session id, so both arms cover the same days. For
+  `precompact-guidance` (the summary instructions the PreCompact hook prints, see
+  [HOW_IT_WORKS.md](HOW_IT_WORKS.md#compaction-checkpoint)) the table compares the output read in the first 20 tool results
+  after a compaction and the file-view tokens spent on files seen before it. Start the window after the version with the
+  experiment was installed; sessions from before it fall in both arms and narrow the difference.
+
+## Repeated instructions
+
+`claude-memory-layer audit repeats [--since <iso>] [--until <iso>] [--min-conversations <n>] [--format json]` lists the follow-ups
+of 80 characters or fewer that `audit economics` sorts as `routine`, `needs_permission` or `approval`, typed in at least 3
+(default) Claude Code conversations of the window (default the last 14 days). The same wording with other spacing, punctuation or
+case counts once. A conversation's first request is the work itself and is not counted; subagents and non-interactive runs are
+left out.
+
+For each kind that repeats it prints one line a work agreement could hold. It writes nothing: the agreement lives in the agent
+instructions you or the host keep, and only a person decides what goes in. After adding a line, compare `audit economics` over the
+same length of time before and after. Unlike the other audits it prints the text of those instructions, so read it before you
+share it.
 
 ## LLM provider circuit breaker
 
@@ -232,7 +255,7 @@ snapshots mask absolute paths and credential-looking values, so a version restor
 | `lesson consolidate --apply` | Adds a runbook and switches the lessons it absorbs off | Yes: `lesson revert-consolidation --apply` | Yes |
 | `cleanup ephemeral --apply` | Stale runtime and adherence files | Not memory | No |
 | `cleanup stores` | Nothing; preview only | — | — |
-| `mongo-sync` (pull) | Only adds rows | — | — |
+| `mongo-sync` (pull) | Only adds rows. With `--lessons`, also adds review candidates and one receipt event per candidate; never a lesson | — | — |
 
 Without `--apply`, the `repair` commands above, `repair backfill-trace-items` and `retrieval reevaluate` only preview.
 The preview reads a temporary copy of the store, as the read-only diagnostics do, so the store and its `-wal`/`-shm`

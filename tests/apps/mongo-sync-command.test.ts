@@ -6,6 +6,8 @@ import * as path from 'node:path';
 import {
   createMongoSyncPostProcessor,
   formatMongoSyncAuditOutcome,
+  formatMongoSyncRun,
+  mongoLessonSyncOptions,
   mongoSyncAuditExitCode,
   processProjectEmbeddingsOnce,
   resolveMongoSyncProcessOptions,
@@ -255,5 +257,23 @@ describe('mongo-sync audit runner', () => {
     } finally {
       fs.rmSync(storagePath, { recursive: true, force: true });
     }
+  });
+});
+
+describe('mongo-sync --lessons', () => {
+  it('leaves lesson sync off unless the flag is given', () => {
+    const store = {} as SQLiteEventStore;
+
+    expect(mongoLessonSyncOptions({}, store, 'hash')).toBeUndefined();
+    expect(mongoLessonSyncOptions({ lessons: false }, store, 'hash')).toBeUndefined();
+    expect(mongoLessonSyncOptions({ lessons: true }, store, 'hash')).toMatchObject({ projectHash: 'hash', propose: expect.any(Function) });
+  });
+
+  it('prints lesson counts only when lesson sync ran', () => {
+    const ts = '2026-12-26T00:00:00.000Z';
+
+    expect(formatMongoSyncRun(ts, 'app', { pushed: 1, pulled: 2 })).toBe('[mongo-sync] 2026-12-26T00:00:00.000Z project=app pushed=1 pulled=2');
+    expect(formatMongoSyncRun(ts, 'app', { pushed: 0, pulled: 0, lessons: { pushed: 1, removed: 0, pulled: { proposed: 2, present: 1 } } }))
+      .toBe('[mongo-sync] 2026-12-26T00:00:00.000Z project=app pushed=0 pulled=0 lessons: pushed=1 removed=0 proposed=2 present=1');
   });
 });

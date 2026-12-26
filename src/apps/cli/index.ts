@@ -139,6 +139,7 @@ import {
 } from './codex-hooks-config.js';
 import { resolveHookNodePath } from './hook-node-runtime.js';
 import { checkHookNodes, checkRecentCapture, gatherCaptureFacts, type HookClient } from './doctor-capture.js';
+import { buildContextReport, contextChecks, DEFAULT_CONTEXT_DAYS, formatContextReport } from './doctor-context.js';
 import {
   formatCodexValidationReport,
   writeCodexValidationReport,
@@ -168,6 +169,7 @@ import {
 } from './backfill-trace-items-command.js';
 import { summarizeTypedSelections } from '../../core/retrieval-trace-ledger.js';
 import { buildEconomicsReport, formatEconomicsMarkdown } from './economics-report.js';
+import { buildRepeatedInstructionsReport, formatRepeatedInstructionsMarkdown } from './repeated-instructions.js';
 import {
   buildMemoryAuditReport,
   formatMemoryAuditMarkdown,
@@ -268,6 +270,8 @@ import {
 import {
   createMongoSyncPostProcessor,
   formatMongoSyncAuditOutcome,
+  formatMongoSyncRun,
+  mongoLessonSyncOptions,
   mongoSyncAuditExitCode,
   resolveMongoSyncProcessOptions,
   resolveMongoSyncTarget,
@@ -1249,7 +1253,26 @@ program
   .description('Diagnose the environment: Node version, native modules, embedding backend, PATH conflicts, hooks, session-end work, MCP client configs, store access')
   .option('--fix', 'Repair the managed embedding backend when its check fails and repairing is safe; other checks stay report-only')
   .option('--host', 'Test lesson approval and Codex ingestion in temporary storage and report the last project import')
-  .action(async (options: { fix?: boolean; host?: boolean }) => {
+  .option('--context', "Show what this project's recent Claude Code conversations carry at their first call, and the skills and MCP servers they never used")
+  .option('--days <days>', `With --context: how many days back to look (default ${DEFAULT_CONTEXT_DAYS})`)
+  .option('--json', 'With --context: print the report as JSON')
+  .action(async (options: { fix?: boolean; host?: boolean; context?: boolean; days?: string; json?: boolean }) => {
+    if (options.context) {
+      try {
+        const report = await buildContextReport({ projectPath: process.cwd(), days: parsePositiveIntegerOption(options.days, 'days') });
+        console.log(options.json ? JSON.stringify(report, null, 2) : formatContextReport(report));
+        process.exitCode = doctorExitCode(contextChecks(report));
+      } catch (error) {
+        console.error(`doctor --context failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+    if (options.days !== undefined || options.json) {
+      console.error('--days and --json go with --context');
+      process.exitCode = 1;
+      return;
+    }
     if (options.host) {
       const entry = path.join(__dirname, '..', 'services', 'host-check.js');
       const checks = [checkHostVersions(program.version()), ...checkHostRuntimes(entry)];
@@ -2809,6 +2832,33 @@ auditCommand
     }
   });
 
+auditCommand
+  .command('repeats')
+  .description('Read-only list of step instructions typed in several Claude Code conversations, with lines a work agreement could hold')
+  .option('--since <iso>', 'Window start (inclusive, ISO timestamp)')
+  .option('--until <iso>', 'Window end (exclusive, ISO timestamp)')
+  .option('--min-conversations <n>', 'Conversations an instruction must appear in (default 3)')
+  .option('--format <format>', 'json | markdown (default markdown)')
+  .action(async function (this: Command) {
+    try {
+      const options = this.optsWithGlobals<MemoryAuditCommandOptions & { minConversations?: string }>();
+      if (options.project !== undefined || options.allProjects || options.classify) {
+        throw new Error('audit repeats covers the whole machine; it takes no --project, --all-projects or --classify');
+      }
+      const minConversations = options.minConversations === undefined ? undefined : Number(options.minConversations);
+      if (minConversations !== undefined && (!Number.isInteger(minConversations) || minConversations < 2)) {
+        throw new Error('--min-conversations must be a whole number of at least 2');
+      }
+      const { since, until, format } = resolveMemoryAuditOptions(options);
+      const report = await buildRepeatedInstructionsReport({ since, until, minConversations });
+      console.log(format === 'json' ? JSON.stringify(report, null, 2) : formatRepeatedInstructionsMarkdown(report));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Repeats audit failed: ${message}`);
+      process.exit(1);
+    }
+  });
+
 const retrievalCommand = program
   .command('retrieval')
   .description('Read-only retrieval ledger reports (no migration, no writes)');
@@ -3087,6 +3137,7 @@ const mongoSyncCommand = program
   .option('--process-after-sync', 'Process pending embeddings after pull activity')
   .option('--process-interval <ms>', 'Minimum ms between process runs when --process-after-sync is enabled', '120000')
   .option('--process-lock-path <path>', 'Override process-after-sync lock path (advanced)')
+  .option('--lessons', 'Also push approved lessons and queue lessons from other machines for host review (off by default)')
   .action(async (options) => {
     const { projectPath, uri: mongoUri, dbName: mongoDb, projectKey } = resolveMongoSyncTarget(options);
     const direction = String(options.direction || 'both').toLowerCase() as MongoSyncDirection;
@@ -3139,14 +3190,14 @@ const mongoSyncCommand = program
       batchSize,
       intervalMs,
       localProject: { hash: hashProjectPath(projectPath), path: projectPath },
-      pushLockPath: path.join(storagePath, 'mongo-sync-push.lock')
+      pushLockPath: path.join(storagePath, 'mongo-sync-push.lock'),
+      lessons: mongoLessonSyncOptions(options, sqliteStore, hashProjectPath(projectPath))
     });
 
     const runOnce = async () => {
-      const { pushed, pulled } = await worker.syncNow();
-      const ts = new Date().toISOString();
-      process.stdout.write(`[mongo-sync] ${ts} project=${projectKey} pushed=${pushed} pulled=${pulled}\n`);
-      await postProcessor.afterSync({ pushed, pulled });
+      const result = await worker.syncNow();
+      process.stdout.write(`${formatMongoSyncRun(new Date().toISOString(), projectKey, result)}\n`);
+      await postProcessor.afterSync({ pushed: result.pushed, pulled: result.pulled });
     };
 
     try {

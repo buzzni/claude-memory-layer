@@ -10,6 +10,11 @@ grammar") should reach everyone working on the repository. To move whole
 histories between servers, use [Mongo sync](MONGO_SYNC.md). It is a different
 tool for a different job.
 
+To carry approved lessons between your own machines without committing them,
+`mongo-sync --lessons` uses the same format and shared id. A lesson arrives
+there only as a review candidate that a person approves. See
+[Approved lessons](MONGO_SYNC.md#approved-lessons-opt-in).
+
 ## Commands
 
 Both commands are dry runs until `--apply`. The preview lists every file with
@@ -244,7 +249,9 @@ Two lanes leave imported lessons out:
   that could mark an imported block, and SessionStart injects them
   unconditionally without an origin label. Sharing them would need a schema
   change.
-- **Explicit commands only.** There is no automatic sync, hook, or MCP tool.
+- **Explicit commands only.** There is no automatic file sync, hook, or MCP
+  tool. (`mongo-sync --lessons` is a separate opt-in path that proposes
+  lessons for review, see above.)
 - **Older versions.** A build from before this feature reads an `imported`
   lesson as `derived`, so the label is lost. If that build saves an imported
   lesson again, the store's trigger rejects the save instead of letting it

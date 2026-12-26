@@ -95,6 +95,10 @@ export interface ClaudeMessage {
   };
   sessionId?: string;
   timestamp?: string;
+  /** Set by Claude Code on text it adds itself: skill bodies, notices, task notifications. */
+  isMeta?: boolean;
+  /** Set by Claude Code on the summary that starts a compacted conversation. */
+  isCompactSummary?: boolean;
 }
 
 /**
@@ -152,6 +156,10 @@ function classifyEntry(entry: ClaudeMessage): 'user_prompt' | 'tool_result' | 'a
   if (!content) return 'skip';
 
   if (entry.type === 'user') {
+    // The summary that starts a compacted conversation never reaches
+    // UserPromptSubmit, so it neither stores a prompt nor opens a turn.
+    if (entry.isCompactSummary === true) return 'skip';
+
     // String content = real user input
     if (typeof content === 'string') return 'user_prompt';
 
@@ -510,6 +518,10 @@ export class SessionHistoryImporter {
           // Same policy as the native hook: host scaffolding is removed, then
           // the privacy filter runs on what is stored.
           const plan = planPromptStorage(content);
+
+          // Other text Claude Code adds itself (a skill body, a notice) is no
+          // request either and belongs to the turn it was added to.
+          if (entry.isMeta === true && plan.normalized.kind === 'user') continue;
 
           // An automated notification still opens a turn so its reply is not
           // merged into the previous request's answer, but it is not a prompt.

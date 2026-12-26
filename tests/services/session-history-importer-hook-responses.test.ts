@@ -340,3 +340,35 @@ describe('Claude session import of a session the hooks never saw', () => {
     expect(await contents()).toEqual([truncateAgentResponse(redactPromptForStorage(mergeAgentResponseBlocks(blocks)))]);
   });
 });
+
+describe('Claude session import of the messages Claude Code adds to a transcript', () => {
+  it('stores no prompt for a compaction summary, a skill body or a classifier notice, and keeps their turn', async () => {
+    // Claude Code writes these as user messages flagged isCompactSummary or
+    // isMeta. UserPromptSubmit never sees them, so they are not prompts.
+    prompt('please review the import pipeline');
+    answer(longText('first answer'));
+    append({
+      type: 'user', timestamp: tick(), isCompactSummary: true, isVisibleInTranscriptOnly: true,
+      message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' }
+    });
+    append({
+      type: 'user', timestamp: tick(), isMeta: true,
+      message: { role: 'user', content: [{ type: 'text', text: '# Update Config Skill\n\nModify Claude Code configuration by updating settings.json files.' }] }
+    });
+    append({
+      type: 'user', timestamp: tick(), isMeta: true,
+      message: { role: 'user', content: [{ type: 'text', text: 'Your response above was stopped by a safety classifier, please continue the task.' }] }
+    });
+    answer(longText('answer after the summary'));
+
+    const result = await importSession();
+    expect(result).toMatchObject({ importedPrompts: 1, errors: [] });
+    const events = await (await service()).getSessionHistory(SESSION);
+    expect(events.filter((event) => event.eventType === 'user_prompt').map((event) => event.content))
+      .toEqual(['please review the import pipeline']);
+    const turnId = await importedPromptTurn('please review the import pipeline');
+    const answers = events.filter((event) => event.eventType === 'agent_response');
+    expect(answers.some((event) => event.content.includes('answer after the summary'))).toBe(true);
+    expect(answers.every((event) => event.metadata?.turnId === turnId && event.metadata?.turnTrigger === undefined)).toBe(true);
+  });
+});
