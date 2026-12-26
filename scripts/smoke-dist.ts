@@ -1,5 +1,6 @@
-// Starts the built bundles in dist/ the way users and hosts do. Run after
-// `npm run build`: tsx scripts/smoke-dist.ts [package-root]
+// Starts the built bundles in dist/ the way users and hosts do: the CLI, the
+// MCP server, and the hooks through the commands the installs register. Run
+// after `npm run build`: tsx scripts/smoke-dist.ts [package-root]
 //
 // typecheck, lint and vitest all run against src/, so a bundle that dies at
 // startup passes every one of them (#198). The known case: a source file that
@@ -12,8 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { checkHostRuntimes } from '../src/apps/cli/doctor.js';
-import { PLUGIN_HOOKS } from '../src/apps/cli/claude-settings-hooks.js';
-import { getCodexMemoryHooks } from '../src/apps/cli/codex-hooks-config.js';
+import { pluginHookCommands, PLUGIN_HOOKS, type ClaudeSettingsWithHooks } from '../src/apps/cli/claude-settings-hooks.js';
+import { codexMemoryHookCommands, getCodexMemoryHooks, parseCodexHooksConfig } from '../src/apps/cli/codex-hooks-config.js';
 
 interface RunResult {
   status: number | null;
@@ -37,11 +38,15 @@ const TIMEOUT_MS = Number(process.env.SMOKE_DIST_TIMEOUT_MS) || 30_000;
  */
 function registeredHookFiles(): string[] {
   const codexFiles = Object.values(getCodexMemoryHooks(dist)).flat().flatMap((entry) => entry.hooks).map(({ command }) => {
-    const file = /[\\/]hooks[\\/]([\w-]+\.js)\W*$/.exec(command ?? '')?.[1];
+    const file = hookFileOf(command ?? '');
     if (!file) throw new Error(`cannot find the hook file in the Codex hook command: ${command}`);
     return file;
   });
   return [...new Set([...Object.values(PLUGIN_HOOKS), ...codexFiles])];
+}
+
+function hookFileOf(command: string): string | undefined {
+  return /[\\/]hooks[\\/]([\w-]+\.js)\W*$/.exec(command)?.[1];
 }
 
 // An empty stdout is these hooks' answer: PreCompact's stdout becomes
@@ -82,6 +87,38 @@ function parseJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The program that starts a hook can have another Node first on its PATH than
+ * the one this package was installed with: the system's beside a version
+ * manager's. That Node cannot load this install's native modules, and a hook
+ * it runs exits 0 with nothing stored. The installs therefore name their Node
+ * in each command, and each command is run here the way a client runs it:
+ * through a shell, where the first `node` on PATH is one that only fails.
+ */
+const otherNodeDir = path.join(home, 'other-node');
+
+function runRegistered(command: string): RunResult {
+  const result = spawnSync(command, {
+    shell: true, cwd: home, input: '', encoding: 'utf8', timeout: TIMEOUT_MS,
+    env: { ...env, PATH: [otherNodeDir, env.PATH].join(path.delimiter) }
+  });
+  return { status: result.status, signal: result.signal, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+}
+
+/** The command the installs registered for each hook file, read from the files they wrote. */
+function registeredCommands(): Map<string, string> {
+  // An install that failed wrote no file; that is reported where it ran.
+  const read = (...file: string[]) => {
+    const written = path.join(home, ...file);
+    return (fs.existsSync(written) ? parseJson(fs.readFileSync(written, 'utf8')) : undefined) ?? {};
+  };
+  const commands = [
+    ...pluginHookCommands(read('.claude', 'settings.json') as ClaudeSettingsWithHooks, dist),
+    ...codexMemoryHookCommands(parseCodexHooksConfig(read('.codex', 'hooks.json')), dist)
+  ];
+  return new Map(commands.map((command) => [hookFileOf(command) ?? command, command]));
 }
 
 /** Sends `initialize` and closes stdin once the reply line arrives. */
@@ -133,13 +170,31 @@ try {
     describeRun(mcp)
   );
 
+  for (const install of [['install'], ['codex', 'hooks', 'install']]) {
+    const installed = run('cli/index.js', install);
+    report(`dist/cli/index.js ${install.join(' ')} exits 0`, installed.status === 0, describeRun(installed));
+  }
+  fs.mkdirSync(otherNodeDir);
+  fs.writeFileSync(
+    path.join(otherNodeDir, 'node'),
+    "#!/bin/sh\necho 'started by the node first on PATH, not the one named when the hooks were installed' >&2\nexit 97\n",
+    { mode: 0o755 }
+  );
+
+  const commands = registeredCommands();
   for (const file of registeredHookFiles()) {
-    const result = run(`hooks/${file}`, []);
+    const command = commands.get(file);
+    if (!command) {
+      report(`dist/hooks/${file} is registered by an install`, false, 'no command for it in ~/.claude/settings.json or ~/.codex/hooks.json');
+      continue;
+    }
+    const result = runRegistered(command);
     const output = parseJson(result.stdout);
     const answered = typeof output === 'object' && output !== null && !Array.isArray(output);
     const silent = SILENT_HOOK_FILES.has(file) && result.stdout === '';
     report(
-      `dist/hooks/${file} exits 0 and prints ${SILENT_HOOK_FILES.has(file) ? 'nothing or ' : ''}a JSON envelope on empty stdin`,
+      `dist/hooks/${file} exits 0 and prints ${SILENT_HOOK_FILES.has(file) ? 'nothing or ' : ''}a JSON envelope on empty stdin, `
+        + 'run as registered where another node is first on PATH',
       result.status === 0 && (answered || silent),
       describeRun(result)
     );

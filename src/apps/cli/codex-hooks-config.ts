@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 
-import { shellQuotePathForNode } from './claude-settings-hooks.js';
+import { quoteShellWord, shellQuotePathForNode } from './claude-settings-hooks.js';
 
 export interface CodexHookCommand {
   type: string;
@@ -39,17 +39,22 @@ const CODEX_HOOK_FILES = {
 
 export type CodexMemoryHookName = keyof typeof CODEX_HOOK_FILES;
 
-export function buildCodexHookCommand(pluginPath: string, fileName: string): string {
+/** `nodePath` as in buildHookCommand: `node` unless the caller names the Node the hook runs with. */
+export function buildCodexHookCommand(pluginPath: string, fileName: string, nodePath = 'node'): string {
   const absolutePluginPath = path.resolve(pluginPath);
-  return `node ${shellQuotePathForNode(path.join(absolutePluginPath, 'hooks', fileName))}`;
+  return `${quoteShellWord(nodePath)} ${shellQuotePathForNode(path.join(absolutePluginPath, 'hooks', fileName))}`;
 }
 
+/** Windows keeps `node` from PATH (hook-node-runtime.ts). */
 export function buildCodexHookWindowsCommand(pluginPath: string, fileName: string): string {
   const absolutePluginPath = path.resolve(pluginPath);
   return `node "${path.join(absolutePluginPath, 'hooks', fileName).replace(/"/g, '""')}"`;
 }
 
-export function getCodexMemoryHooks(pluginPath: string): Record<CodexMemoryHookName, CodexHookEntry[]> {
+export function getCodexMemoryHooks(
+  pluginPath: string,
+  nodePath?: string
+): Record<CodexMemoryHookName, CodexHookEntry[]> {
   return {
     SessionStart: [
       {
@@ -57,7 +62,7 @@ export function getCodexMemoryHooks(pluginPath: string): Record<CodexMemoryHookN
         hooks: [
           {
             type: 'command',
-            command: buildCodexHookCommand(pluginPath, CODEX_HOOK_FILES.SessionStart),
+            command: buildCodexHookCommand(pluginPath, CODEX_HOOK_FILES.SessionStart, nodePath),
             commandWindows: buildCodexHookWindowsCommand(pluginPath, CODEX_HOOK_FILES.SessionStart),
             statusMessage: 'Loading project memory',
             additionalContextLimit: 5000
@@ -70,7 +75,7 @@ export function getCodexMemoryHooks(pluginPath: string): Record<CodexMemoryHookN
         hooks: [
           {
             type: 'command',
-            command: buildCodexHookCommand(pluginPath, CODEX_HOOK_FILES.UserPromptSubmit),
+            command: buildCodexHookCommand(pluginPath, CODEX_HOOK_FILES.UserPromptSubmit, nodePath),
             commandWindows: buildCodexHookWindowsCommand(pluginPath, CODEX_HOOK_FILES.UserPromptSubmit),
             statusMessage: 'Searching memory index',
             // About five memories of 1,000 characters. Codex cuts the middle out of anything longer.
@@ -85,7 +90,7 @@ export function getCodexMemoryHooks(pluginPath: string): Record<CodexMemoryHookN
         hooks: [
           {
             type: 'command',
-            command: buildCodexHookCommand(pluginPath, CODEX_HOOK_FILES.SessionEnd),
+            command: buildCodexHookCommand(pluginPath, CODEX_HOOK_FILES.SessionEnd, nodePath),
             commandWindows: buildCodexHookWindowsCommand(pluginPath, CODEX_HOOK_FILES.SessionEnd),
             statusMessage: 'Saving session memory',
             timeout: 3
@@ -176,10 +181,10 @@ export function removeCodexMemoryHooks<T extends CodexHooksConfig>(config: T, pl
   return next;
 }
 
-export function mergeCodexMemoryHooks<T extends CodexHooksConfig>(config: T, pluginPath: string): T {
+export function mergeCodexMemoryHooks<T extends CodexHooksConfig>(config: T, pluginPath: string, nodePath?: string): T {
   const cleaned = removeCodexMemoryHooks(config, pluginPath);
   const next = { ...cleaned, hooks: { ...(cleaned.hooks ?? {}) } };
-  const pluginHooks = getCodexMemoryHooks(pluginPath);
+  const pluginHooks = getCodexMemoryHooks(pluginPath, nodePath);
 
   for (const hookName of Object.keys(CODEX_HOOK_FILES) as CodexMemoryHookName[]) {
     next.hooks[hookName] = [
@@ -188,6 +193,20 @@ export function mergeCodexMemoryHooks<T extends CodexHooksConfig>(config: T, plu
     ];
   }
   return next;
+}
+
+/** Every command the config registers for one of this package's hooks, as `platform` runs it. */
+export function codexMemoryHookCommands(
+  config: CodexHooksConfig,
+  pluginPath?: string,
+  platform: NodeJS.Platform = process.platform
+): string[] {
+  return (Object.keys(CODEX_HOOK_FILES) as CodexMemoryHookName[]).flatMap((hookName) => (config.hooks?.[hookName] ?? [])
+    .flatMap((entry) => entry.hooks ?? [])
+    .filter((hook) => isCodexMemoryHookCommand(hook.command, pluginPath)
+      || isCodexMemoryHookCommand(hook.commandWindows, pluginPath))
+    .map((hook) => (platform === 'win32' ? hook.commandWindows ?? hook.command : hook.command))
+    .filter((command): command is string => typeof command === 'string'));
 }
 
 export function hasCodexMemoryHook(

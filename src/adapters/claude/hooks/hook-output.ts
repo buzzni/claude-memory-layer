@@ -1,4 +1,5 @@
 import { RECALLED_MEMORY_TAG, sanitizeRecallText } from '../../../core/recall-sanitizer.js';
+import { safeErrorCode } from './recall-diagnostics.js';
 
 export type ClaudeContextHookEvent = 'SessionStart' | 'UserPromptSubmit' | 'PreToolUse';
 
@@ -26,6 +27,30 @@ export function formatClaudeContextHookOutput(
     }
   };
   return JSON.stringify(output);
+}
+
+/**
+ * What SessionStart prints when it could not reach the store. The session
+ * goes on, and one line says that memory is off: to the person
+ * (`systemMessage`) and to the model (`additionalContext`), the only reader
+ * in a host that shows no hook messages. A hook that cannot reach the store
+ * fails the same way on every later event, and none of those says anything.
+ *
+ * Built from the error's code alone: its text names store paths.
+ */
+export function formatMemoryUnavailableHookOutput(
+  hookEventName: ClaudeContextHookEvent,
+  failure: { error: unknown; stage: 'service' | 'retrieval' },
+  nodeVersion: string = process.version
+): string {
+  const code = safeErrorCode(failure.error);
+  const notice = code === 'ERR_DLOPEN_FAILED'
+    ? `claude-memory-layer: memory is off. The Node running its hooks (${nodeVersion}) cannot load its SQLite module, `
+      + 'so nothing is recalled or saved until that is fixed. Run: claude-memory-layer doctor'
+    : `claude-memory-layer: memory did not load for this session because its store could not be ${failure.stage === 'service' ? 'opened' : 'read'}`
+      + `${code === 'other' ? '' : ` (${code})`}. Nothing was recalled, and this session is probably not being saved. `
+      + 'Run: claude-memory-layer doctor';
+  return JSON.stringify({ systemMessage: notice, hookSpecificOutput: { hookEventName, additionalContext: notice } });
 }
 
 /**

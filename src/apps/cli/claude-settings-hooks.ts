@@ -115,12 +115,17 @@ function literalShellWords(command: string): string[] | null {
   return words;
 }
 
-function literalNodeTarget(command: string): string | null {
+/** The Node and the hook file of a plain `<node> <file>` command; null for anything else. */
+export function parseNodeHookCommand(command: string): { runtime: string; target: string } | null {
   const words = literalShellWords(command);
   if (!words || words.length !== 2 || !/^node(?:\.exe)?$/.test(path.basename(words[0]))) return null;
   // Relative targets depend on the invoking client's cwd, which this check
   // does not know. Wrappers, substitutions and Node flags remain unverified.
-  return path.isAbsolute(words[1]) ? words[1] : null;
+  return path.isAbsolute(words[1]) ? { runtime: words[0], target: words[1] } : null;
+}
+
+function literalNodeTarget(command: string): string | null {
+  return parseNodeHookCommand(command)?.target ?? null;
 }
 
 /** Compare registered CML targets to this CLI's installation, without writes. */
@@ -167,18 +172,32 @@ export function shellQuotePathForNode(filePath: string): string {
   return `'${filePath.replace(/'/g, `'\\''`)}'`;
 }
 
-export function buildHookCommand(pluginPath: string, fileName: string): string {
-  return `node ${shellQuotePathForNode(path.join(pluginPath, 'hooks', fileName))}`;
+/** `word` as one shell word: bare when nothing in it needs quoting, single-quoted otherwise. */
+export function quoteShellWord(word: string): string {
+  return /^[\w.@%+=:,/-]+$/.test(word) ? word : shellQuotePathForNode(word);
 }
 
-export function getHooksConfig(pluginPath: string): ClaudeSettingsHooks {
+/**
+ * The command a hook is registered with: `<node> '<hook file>'`.
+ *
+ * `nodePath` is `node` unless the caller names one; `install` names the Node
+ * it runs under (hook-node-runtime.ts). The Node stays bare whenever its path
+ * allows: plugin launchers already installed read the first word of a
+ * settings.json command unquoted, and a command they cannot read makes them
+ * run the hook a second time.
+ */
+export function buildHookCommand(pluginPath: string, fileName: string, nodePath = 'node'): string {
+  return `${quoteShellWord(nodePath)} ${shellQuotePathForNode(path.join(pluginPath, 'hooks', fileName))}`;
+}
+
+export function getHooksConfig(pluginPath: string, nodePath?: string): ClaudeSettingsHooks {
   const makeHook = (hookName: PluginHookName, fileName: string): ClaudeHookEntry[] => [
     {
       matcher: PLUGIN_HOOK_MATCHERS[hookName] ?? '',
       hooks: [
         {
           type: 'command',
-          command: buildHookCommand(pluginPath, fileName)
+          command: buildHookCommand(pluginPath, fileName, nodePath)
         }
       ]
     }
@@ -228,6 +247,14 @@ export function hasPluginHooksInSettings(settings: ClaudeSettingsWithHooks, plug
     .some((entry) => (entry.hooks ?? []).some((hook) => isPluginHookCommand(hook.command, pluginPath))));
 }
 
+/** Every command settings.json registers for one of this package's hooks. */
+export function pluginHookCommands(settings: ClaudeSettingsWithHooks, pluginPath?: string): string[] {
+  return (Object.keys(PLUGIN_HOOKS) as PluginHookName[]).flatMap((hookName) => (settings.hooks?.[hookName] ?? [])
+    .flatMap((entry) => entry.hooks ?? [])
+    .filter((hook) => hook.type === 'command' && isPluginHookCommand(hook.command, pluginPath))
+    .map((hook) => hook.command));
+}
+
 export function hasHook(
   settings: ClaudeSettingsWithHooks,
   hookName: PluginHookName,
@@ -269,10 +296,14 @@ export function removePluginHooksFromSettings<T extends ClaudeSettingsWithHooks>
   return next;
 }
 
-export function mergePluginHooksIntoSettings<T extends ClaudeSettingsWithHooks>(settings: T, pluginPath: string): T {
+export function mergePluginHooksIntoSettings<T extends ClaudeSettingsWithHooks>(
+  settings: T,
+  pluginPath: string,
+  nodePath?: string
+): T {
   const cleaned = removePluginHooksFromSettings(settings, pluginPath);
   const next = { ...cleaned, hooks: { ...(cleaned.hooks ?? {}) } };
-  const pluginHooks = getHooksConfig(pluginPath);
+  const pluginHooks = getHooksConfig(pluginPath, nodePath);
 
   for (const hookName of Object.keys(PLUGIN_HOOKS) as PluginHookName[]) {
     next.hooks[hookName] = [

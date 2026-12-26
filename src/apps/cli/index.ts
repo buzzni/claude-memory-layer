@@ -21,7 +21,7 @@ import { createReadOnlyDiagnosticsService } from '../../services/read-only-diagn
 import { CanonicalMemoryAccessService } from '../../core/operations/canonical-memory-access-service.js';
 import { resolveCanonicalMemoryActorId } from '../../core/operations/canonical-memory-injection-service.js';
 import { applyRunbookConsolidation, parseConsolidationDrafts, planRunbookConsolidation, planRunbookRevert, revertRunbookConsolidation } from '../../services/lesson-consolidation-service.js';
-import { getProjectStoragePath, resolveProjectStoragePath, hashProjectPath } from '../../core/registry/project-path.js';
+import { getProjectStoragePath, resolveProjectStoragePath, hashProjectPath, resolveProjectAnchorPath } from '../../core/registry/project-path.js';
 import { resolveCanonicalRepoIdentity } from '../../core/registry/repo-identity.js';
 import { resolveExistingStore } from '../../core/registry/existing-store.js';
 import { createSessionHistoryImporter, type ProgressEvent } from '../../services/session-history-importer.js';
@@ -122,11 +122,14 @@ import {
   inspectPluginHookTargets,
   mergePluginHooksIntoSettings,
   PLUGIN_HOOKS,
+  pluginHookCommands,
   removePluginHooksFromSettings,
   REQUIRED_HOOK_FILES,
+  shellQuotePathForNode,
   type ClaudeSettingsWithHooks
 } from './claude-settings-hooks.js';
 import {
+  codexMemoryHookCommands,
   hasCodexMemoryHook,
   mergeCodexMemoryHooks,
   parseCodexHooksConfig,
@@ -134,6 +137,8 @@ import {
   REQUIRED_CODEX_HOOK_FILES,
   type CodexHooksConfig
 } from './codex-hooks-config.js';
+import { resolveHookNodePath } from './hook-node-runtime.js';
+import { checkHookNodes, checkRecentCapture, gatherCaptureFacts, type HookClient } from './doctor-capture.js';
 import {
   formatCodexValidationReport,
   writeCodexValidationReport,
@@ -316,6 +321,46 @@ function getPluginPath(): string {
 
   // Fallback to npm global installation path
   return path.join(os.homedir(), '.npm-global', 'lib', 'node_modules', 'claude-memory-layer', 'dist');
+}
+
+/**
+ * The Node the hooks are registered to run with, or null after saying why
+ * none is: a Node that cannot open the store would run every hook, store
+ * nothing and say nothing.
+ */
+function hookNodeOrExplain(pluginPath: string): string | null {
+  const binding = checkSqliteBinding();
+  if (binding.status === 'pass') return resolveHookNodePath(pluginPath);
+  console.error(`\n❌ ${binding.detail}`);
+  console.error(`   Hooks run with the Node that registers them (${process.execPath}), so none were registered.`);
+  console.error('   Run this command with the Node the package was installed with, or reinstall the package with this one:');
+  console.error('   npm install -g claude-memory-layer@latest');
+  return null;
+}
+
+/**
+ * Every place a client is told to run this package's hooks, for the doctor to
+ * start each the way the client does. The plugin runs its launcher with `node`
+ * from PATH and nothing can register another one, so it has no command to run
+ * again.
+ */
+function registeredHookClients(
+  settings: ClaudeSettingsWithHooks,
+  pluginPath: string,
+  enabledPlugin: ReturnType<typeof inspectEnabledPlugin>
+): HookClient[] {
+  let codexCommands: string[] = [];
+  try {
+    codexCommands = codexMemoryHookCommands(loadCodexHooksConfig(), pluginPath);
+  } catch {
+    // an unreadable Codex hooks file registers nothing this can start
+  }
+  const pluginTarget = enabledPlugin?.status === 'verified' ? enabledPlugin.target : null;
+  return [
+    { client: 'Claude Code', commands: pluginHookCommands(settings, pluginPath), reinstall: 'claude-memory-layer install' },
+    { client: 'Codex', commands: codexCommands, reinstall: 'claude-memory-layer codex hooks install' },
+    { client: 'Claude Code plugin', commands: pluginTarget ? [`node ${shellQuotePathForNode(pluginTarget)}`] : [] }
+  ];
 }
 
 /**
@@ -1039,11 +1084,14 @@ program
         process.exit(1);
       }
 
+      const nodePath = hookNodeOrExplain(pluginPath);
+      if (!nodePath) process.exit(1);
+
       // Load existing settings
       const settings = loadClaudeSettings();
 
       // Add hooks while preserving unrelated Claude Code hooks in the same categories.
-      const nextSettings = mergePluginHooksIntoSettings(settings, pluginPath);
+      const nextSettings = mergePluginHooksIntoSettings(settings, pluginPath, nodePath);
 
       // Save settings
       saveClaudeSettings(nextSettings);
@@ -1073,6 +1121,7 @@ program
       console.log('  - PreCompact: Checkpoint the session before compaction');
       console.log('  - PreToolUse: Recall notes about a file before it is edited (off until preEditCheck is enabled)\n');
       console.log('Plugin path:', pluginPath);
+      console.log('Node:', nodePath);
       if (maintenanceStatus) {
         console.log(`Maintenance: ${maintenanceStatus.active ? 'installed and active' : 'installed'}`);
       }
@@ -1215,6 +1264,7 @@ program
     const pluginPath = getPluginPath();
     const packageRoot = path.dirname(pluginPath);
     const settings = loadClaudeSettings();
+    const enabledPlugin = inspectEnabledPlugin(settings);
     const projectStorePath = getProjectStoragePath(process.cwd());
     let mcpServerEntry: { command: string; args: string[] } | null = null;
     try {
@@ -1232,7 +1282,8 @@ program
       checkPostToolUseHandlerLoads(pluginPath),
       checkSqliteBinding(),
       await checkVectorStoreModule(),
-      checkHooksInstalled(settings, pluginPath, {}, inspectEnabledPlugin(settings)),
+      checkHooksInstalled(settings, pluginPath, {}, enabledPlugin),
+      checkHookNodes(registeredHookClients(settings, pluginPath, enabledPlugin)),
       checkSessionEndPendingJobs(listPendingSessionEndJobs()),
       checkEmbeddingBackend(packageRoot, embeddingBackendScript?.isEmbeddingBackendAvailable ?? null),
       checkSummaryProvider(gatherSummaryProviderFacts()),
@@ -1242,7 +1293,11 @@ program
       checkPathConsistency('claude-memory-layer-mcp', process.env.PATH ?? ''),
       ...readMcpClientConfigs({ cwd: process.cwd() })
         .map((read) => checkMcpClientConfig(read, packageRoot, mcpServerEntry)),
-      checkProjectStoreAccess(projectStorePath)
+      checkProjectStoreAccess(projectStorePath),
+      checkRecentCapture(gatherCaptureFacts({
+        projectHash: hashProjectPath(process.cwd()),
+        projectPath: resolveProjectAnchorPath(process.cwd())
+      }))
     ];
 
     const memoryRoot = path.join(os.homedir(), '.claude-code', 'memory');
@@ -3601,8 +3656,14 @@ codexHooksCmd
         throw new Error(`Codex hook files not found at ${pluginPath}; missing: ${missingHooks.join(', ')}`);
       }
 
+      const nodePath = hookNodeOrExplain(pluginPath);
+      if (!nodePath) {
+        process.exitCode = 1;
+        return;
+      }
+
       const config = loadCodexHooksConfig(configPath);
-      saveCodexHooksConfig(mergeCodexMemoryHooks(config, pluginPath), configPath);
+      saveCodexHooksConfig(mergeCodexMemoryHooks(config, pluginPath, nodePath), configPath);
 
       console.log('\n✅ Codex automatic memory hooks installed!\n');
       console.log('  SessionStart: Load core memory and recent project memories');
@@ -3610,6 +3671,7 @@ codexHooksCmd
       console.log('  SessionEnd: Import the completed Codex transcript');
       console.log(`  Config: ${configPath}`);
       console.log(`  Plugin path: ${pluginPath}`);
+      console.log(`  Node: ${nodePath}`);
       console.log('\n⚠️  Restart Codex, open /hooks, and trust the new hook definitions.\n');
     } catch (error) {
       console.error('Codex hooks install failed:', error instanceof Error ? error.message : error);

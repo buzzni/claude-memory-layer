@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCodexHookCommand,
   buildCodexHookWindowsCommand,
+  codexMemoryHookCommands,
   getCodexMemoryHooks,
   hasCodexMemoryHook,
   mergeCodexMemoryHooks,
@@ -42,6 +43,49 @@ describe('Codex memory hook config', () => {
         timeout: 3
       }]
     });
+  });
+
+  it('names the given Node in the POSIX command and keeps `node` in the Windows one', () => {
+    const hooks = getCodexMemoryHooks('/tmp/cml dist', '/opt/homebrew/bin/node');
+
+    for (const [hookName, fileName] of [
+      ['SessionStart', 'codex-session-start.js'],
+      ['UserPromptSubmit', 'codex-user-prompt-submit.js'],
+      ['SessionEnd', 'codex-session-end.js']
+    ] as const) {
+      expect(hooks[hookName][0].hooks[0]).toMatchObject({
+        command: `/opt/homebrew/bin/node '/tmp/cml dist/hooks/${fileName}'`,
+        commandWindows: `node "/tmp/cml dist/hooks/${fileName}"`
+      });
+    }
+    expect(buildCodexHookCommand('/tmp/cml dist', 'codex-session-end.js', '/Users/me/My Tools/node'))
+      .toBe("'/Users/me/My Tools/node' '/tmp/cml dist/hooks/codex-session-end.js'");
+  });
+
+  it('replaces hooks registered with another Node instead of adding a second set', () => {
+    const before = mergeCodexMemoryHooks({}, '/opt/claude-memory-layer/dist');
+    const after = mergeCodexMemoryHooks(before, '/opt/claude-memory-layer/dist', '/opt/homebrew/bin/node');
+
+    expect(after.hooks).toEqual(getCodexMemoryHooks('/opt/claude-memory-layer/dist', '/opt/homebrew/bin/node'));
+  });
+
+  it('lists the commands registered for this package on the platform that runs them', () => {
+    const config = mergeCodexMemoryHooks(
+      { hooks: { SessionEnd: [{ hooks: [{ type: 'command', command: 'node /other/end.js' }] }] } },
+      '/opt/claude-memory-layer/dist',
+      '/opt/homebrew/bin/node'
+    );
+
+    expect(codexMemoryHookCommands(config, '/opt/claude-memory-layer/dist', 'linux')).toEqual([
+      "/opt/homebrew/bin/node '/opt/claude-memory-layer/dist/hooks/codex-session-start.js'",
+      "/opt/homebrew/bin/node '/opt/claude-memory-layer/dist/hooks/codex-user-prompt-submit.js'",
+      "/opt/homebrew/bin/node '/opt/claude-memory-layer/dist/hooks/codex-session-end.js'"
+    ]);
+    expect(codexMemoryHookCommands(config, '/opt/claude-memory-layer/dist', 'win32')).toEqual([
+      'node "/opt/claude-memory-layer/dist/hooks/codex-session-start.js"',
+      'node "/opt/claude-memory-layer/dist/hooks/codex-user-prompt-submit.js"',
+      'node "/opt/claude-memory-layer/dist/hooks/codex-session-end.js"'
+    ]);
   });
 
   it('resolves relative plugin paths because Codex runs hooks from the session cwd', () => {

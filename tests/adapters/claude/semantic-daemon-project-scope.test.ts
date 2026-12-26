@@ -84,3 +84,24 @@ describe('semantic daemon authoritative project scope', () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 });
+
+describe('semantic daemon under a Node that cannot load the store module', () => {
+  it('answers with an error and then retires, so the next hook starts a daemon with its own Node', async () => {
+    mocks.create.mockImplementation(() => {
+      throw Object.assign(new Error('was compiled against a different Node.js version'), { code: 'ERR_DLOPEN_FAILED' });
+    });
+    const { daemonMustRetire, handleSemanticDaemonRequest } = await import('../../../src/adapters/claude/hooks/semantic-daemon.js');
+
+    expect(daemonMustRetire()).toBe(false);
+    expect(await handleSemanticDaemonRequest(request({ projectPath: '/repo/a' }))).toMatchObject({ ok: false });
+    expect(daemonMustRetire()).toBe(true);
+  });
+
+  it('stays for an error that another request may not hit', async () => {
+    mocks.create.mockReturnValue({ retrieveMemories: vi.fn().mockRejectedValue(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })) });
+    const { daemonMustRetire, handleSemanticDaemonRequest } = await import('../../../src/adapters/claude/hooks/semantic-daemon.js');
+
+    expect(await handleSemanticDaemonRequest(request({ projectPath: '/repo/a' }))).toMatchObject({ ok: false });
+    expect(daemonMustRetire()).toBe(false);
+  });
+});

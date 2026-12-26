@@ -113,7 +113,10 @@ const hooks = [
   { event: 'UserPromptSubmit', module: '../../src/adapters/claude/hooks/user-prompt-submit.js' }
 ] as const;
 
-async function invoke(module: string, input: unknown): Promise<{ hookSpecificOutput: { hookEventName: string; additionalContext?: string } }> {
+async function invoke(module: string, input: unknown): Promise<{
+  systemMessage?: string;
+  hookSpecificOutput: { hookEventName: string; additionalContext?: string };
+}> {
   fixture.input = typeof input === 'string' ? input : JSON.stringify(input);
   const { main } = await import(module);
   return JSON.parse(await main({ persistPrompt: false }));
@@ -156,19 +159,55 @@ describe('cwd-authoritative automatic recall', () => {
       });
     }
 
-    it(`${hook.event} converts constructor permission errors to an empty envelope with safe diagnostics`, async () => {
+    it(`${hook.event} converts constructor permission errors to a safe envelope with safe diagnostics`, async () => {
       fixture.forProject.mockImplementation(() => {
         throw Object.assign(new Error('secret-token /private/memory/store'), { code: 'SQLITE_CANTOPEN' });
       });
       const output = await invoke(hook.module, input());
 
-      expect(output).toEqual({ hookSpecificOutput: { hookEventName: hook.event } });
+      if (hook.event === 'SessionStart') {
+        // Once per session start, the person and the model are told that memory is off.
+        expect(output).toEqual({
+          systemMessage: expect.stringContaining('its store could not be opened (SQLITE_CANTOPEN)'),
+          hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: output.systemMessage }
+        });
+      } else {
+        expect(output).toEqual({ hookSpecificOutput: { hookEventName: hook.event } });
+      }
+      expect(JSON.stringify(output)).not.toMatch(/secret-token|\/private\/memory\/store/);
       expect(diagnostics.join('\n')).not.toMatch(/secret-token|\/private\/memory\/store/);
       expect(diagnostics.filter((line) => line.startsWith('[cml-recall] ')).map((line) => JSON.parse(line.slice('[cml-recall] '.length)))).toContainEqual(expect.objectContaining({
         event: hook.event, stage: 'service', outcome: 'error', errorCode: 'SQLITE_CANTOPEN'
       }));
     });
   }
+
+  it('SessionStart says the same when the store opens and then cannot be read', async () => {
+    const service = createService('/repo/a');
+    service.getRecentEvents.mockRejectedValue(Object.assign(new Error('private row text'), { code: 'SQLITE_CORRUPT' }));
+    fixture.forProject.mockReturnValue(service);
+
+    const output = await invoke(hooks[0].module, input());
+
+    expect(output.systemMessage).toContain('its store could not be read (SQLITE_CORRUPT)');
+    expect(output.hookSpecificOutput.additionalContext).toBe(output.systemMessage);
+    expect(JSON.stringify(output)).not.toContain('private row text');
+    expect(service.close).toHaveBeenCalled();
+  });
+
+  it('SessionStart leaves a host that runs it as a worker its empty envelope: the host reads the diagnostic', async () => {
+    vi.stubEnv('CLAUDE_MEMORY_RECALL_OWNER', 'host-worker');
+    fixture.forProject.mockImplementation(() => {
+      throw Object.assign(new Error('private store path'), { code: 'ERR_DLOPEN_FAILED' });
+    });
+    fixture.input = JSON.stringify(input());
+    const { main } = await import('../../src/adapters/claude/hooks/session-start.js');
+
+    expect(JSON.parse(await main({ deliveryClient: 'codex-host', maintenance: false })))
+      .toEqual({ hookSpecificOutput: { hookEventName: 'SessionStart' } });
+    expect(diagnostics.filter((line) => line.startsWith('[cml-recall] ')).map((line) => JSON.parse(line.slice('[cml-recall] '.length))))
+      .toContainEqual({ version: 1, event: 'SessionStart', stage: 'service', outcome: 'error', mode: 'host-worker', errorCode: 'ERR_DLOPEN_FAILED' });
+  });
 
   it('SessionStart registry permission failure does not suppress authoritative project retrieval', async () => {
     fixture.registerSession.mockImplementation(() => { throw Object.assign(new Error('private registry path'), { code: 'EPERM' }); });

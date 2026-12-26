@@ -5,6 +5,9 @@ import {
   getHooksConfig,
   inspectPluginHookTargets,
   mergePluginHooksIntoSettings,
+  parseNodeHookCommand,
+  PLUGIN_HOOKS,
+  pluginHookCommands,
   removePluginHooksFromSettings,
   type ClaudeSettingsWithHooks
 } from '../../src/apps/cli/claude-settings-hooks.js';
@@ -21,6 +24,53 @@ describe('Claude Code hook settings helpers', () => {
 
     expect(getHooksConfig('/tmp/project with spaces/dist').UserPromptSubmit?.[0].hooks[0].command)
       .toBe("node '/tmp/project with spaces/dist/hooks/user-prompt-submit.js'");
+  });
+
+  it('names the given Node in every hook command, bare when its path needs no quoting', () => {
+    expect(buildHookCommand('/plugin/dist', 'stop.js', '/opt/homebrew/bin/node'))
+      .toBe("/opt/homebrew/bin/node '/plugin/dist/hooks/stop.js'");
+    expect(buildHookCommand('/plugin/dist', 'stop.js', '/Users/me/Application Support/node/bin/node'))
+      .toBe("'/Users/me/Application Support/node/bin/node' '/plugin/dist/hooks/stop.js'");
+
+    const merged = mergePluginHooksIntoSettings({}, '/plugin/dist', '/opt/homebrew/bin/node');
+    for (const [hookName, fileName] of Object.entries(PLUGIN_HOOKS)) {
+      expect(merged.hooks?.[hookName]?.[0].hooks[0].command)
+        .toBe(`/opt/homebrew/bin/node '/plugin/dist/hooks/${fileName}'`);
+    }
+  });
+
+  it('reads the Node and the hook file back out of a registered command', () => {
+    const target = '/plugin/dist/hooks/stop.js';
+
+    expect(parseNodeHookCommand(`node '${target}'`)).toEqual({ runtime: 'node', target });
+    expect(parseNodeHookCommand(`/opt/homebrew/bin/node '${target}'`)).toEqual({ runtime: '/opt/homebrew/bin/node', target });
+    expect(parseNodeHookCommand(`'/Users/me/Application Support/node' '${target}'`))
+      .toEqual({ runtime: '/Users/me/Application Support/node', target });
+    expect(parseNodeHookCommand(`env FOO=1 node '${target}'`)).toBeNull();
+    expect(parseNodeHookCommand(`node --inspect '${target}'`)).toBeNull();
+    expect(parseNodeHookCommand('node relative/stop.js')).toBeNull();
+    expect(parseNodeHookCommand(`bash '${target}'`)).toBeNull();
+  });
+
+  it('treats hooks registered with a named Node like any other: current, replaced on install, removed on uninstall', () => {
+    const settings = { hooks: getHooksConfig('/opt/claude-memory-layer/dist', '/opt/homebrew/bin/node') };
+
+    expect(inspectPluginHookTargets(settings, '/opt/claude-memory-layer/dist', {
+      existsImpl: () => true,
+      realpathImpl: (target) => target
+    }).every((check) => check.status === 'current')).toBe(true);
+    expect(mergePluginHooksIntoSettings(settings, '/opt/claude-memory-layer/dist', '/usr/local/bin/node').hooks)
+      .toEqual(getHooksConfig('/opt/claude-memory-layer/dist', '/usr/local/bin/node'));
+    expect(removePluginHooksFromSettings(settings, '/opt/claude-memory-layer/dist').hooks).toBeUndefined();
+  });
+
+  it('lists the commands registered for this package, and no one else\'s', () => {
+    const settings = { hooks: getHooksConfig('/opt/claude-memory-layer/dist', '/opt/homebrew/bin/node') };
+    settings.hooks.Stop!.push({ matcher: '', hooks: [{ type: 'command', command: 'node /other/plugin/hooks/stop.js' }] });
+
+    expect(pluginHookCommands(settings, '/opt/claude-memory-layer/dist')).toEqual(
+      Object.values(PLUGIN_HOOKS).map((fileName) => `/opt/homebrew/bin/node '/opt/claude-memory-layer/dist/hooks/${fileName}'`)
+    );
   });
 
   it('merges plugin hooks without replacing unrelated hooks in the same categories', () => {

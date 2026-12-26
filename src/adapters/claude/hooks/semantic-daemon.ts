@@ -113,6 +113,18 @@ export function isDaemonBuildStale(
   return current !== startup;
 }
 
+/**
+ * Set once a request fails because this Node cannot load the store's native
+ * module. Such a daemon can answer nothing, and like a stale build it is kept
+ * alive by the very requests it fails. It retires after answering, so the
+ * next hook starts a daemon with the Node that hook runs with.
+ */
+let unusableRuntime = false;
+
+export function daemonMustRetire(): boolean {
+  return unusableRuntime;
+}
+
 function scheduleIdleShutdown(): void {
   if (idleTimer) {
     clearTimeout(idleTimer);
@@ -450,6 +462,7 @@ export async function handleSemanticDaemonRequest(raw: string): Promise<Semantic
       ...(input.projectPath !== undefined ? { projectHash: hashProjectPath(input.projectPath) } : {})
     };
   } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ERR_DLOPEN_FAILED') unusableRuntime = true;
     return makeSemanticDaemonErrorResponse(error);
   }
 }
@@ -481,6 +494,10 @@ function createServer(): net.Server {
     socket.on('end', async () => {
       const response = await handleSemanticDaemonRequest(requestRaw);
       socket.end(JSON.stringify(response));
+      if (daemonMustRetire()) {
+        void shutdown(0, 'process-shutdown').catch(() => process.exit(0));
+        return;
+      }
       scheduleIdleShutdown();
     });
 
