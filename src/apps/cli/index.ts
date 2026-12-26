@@ -268,6 +268,8 @@ import {
 import {
   createMongoSyncPostProcessor,
   formatMongoSyncAuditOutcome,
+  formatMongoSyncRun,
+  mongoLessonSyncOptions,
   mongoSyncAuditExitCode,
   resolveMongoSyncProcessOptions,
   resolveMongoSyncTarget,
@@ -3087,6 +3089,7 @@ const mongoSyncCommand = program
   .option('--process-after-sync', 'Process pending embeddings after pull activity')
   .option('--process-interval <ms>', 'Minimum ms between process runs when --process-after-sync is enabled', '120000')
   .option('--process-lock-path <path>', 'Override process-after-sync lock path (advanced)')
+  .option('--lessons', 'Also push approved lessons and queue lessons from other machines for host review (off by default)')
   .action(async (options) => {
     const { projectPath, uri: mongoUri, dbName: mongoDb, projectKey } = resolveMongoSyncTarget(options);
     const direction = String(options.direction || 'both').toLowerCase() as MongoSyncDirection;
@@ -3139,14 +3142,14 @@ const mongoSyncCommand = program
       batchSize,
       intervalMs,
       localProject: { hash: hashProjectPath(projectPath), path: projectPath },
-      pushLockPath: path.join(storagePath, 'mongo-sync-push.lock')
+      pushLockPath: path.join(storagePath, 'mongo-sync-push.lock'),
+      lessons: mongoLessonSyncOptions(options, sqliteStore, hashProjectPath(projectPath))
     });
 
     const runOnce = async () => {
-      const { pushed, pulled } = await worker.syncNow();
-      const ts = new Date().toISOString();
-      process.stdout.write(`[mongo-sync] ${ts} project=${projectKey} pushed=${pushed} pulled=${pulled}\n`);
-      await postProcessor.afterSync({ pushed, pulled });
+      const result = await worker.syncNow();
+      process.stdout.write(`${formatMongoSyncRun(new Date().toISOString(), projectKey, result)}\n`);
+      await postProcessor.afterSync({ pushed: result.pushed, pulled: result.pulled });
     };
 
     try {
