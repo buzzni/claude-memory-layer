@@ -69,8 +69,8 @@ describe('SQLiteEventStore.deleteEventById', () => {
 
     const db = store.getDatabase();
     const countIndexed = (): number => (db
-      .prepare(`SELECT COUNT(*) AS n FROM events_fts WHERE event_id = ?`)
-      .get(doomed.eventId!) as { n: number }).n;
+      .prepare(`SELECT COUNT(*) AS n FROM events_fts WHERE events_fts MATCH 'zzqqxx'`)
+      .get() as { n: number }).n;
 
     expect(countIndexed()).toBe(1);
 

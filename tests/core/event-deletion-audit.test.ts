@@ -52,8 +52,13 @@ function ftsTriggers(store: SQLiteEventStore): string[] {
 function relatedRowCounts(store: SQLiteEventStore, eventId: string): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const table of ['events', 'events_fts', 'events_conversation_fts', 'event_dedup', 'memory_levels', 'embedding_outbox', 'event_citations']) {
-    const column = table === 'events' ? 'id' : 'event_id';
-    counts[table] = sqliteAll<{ n: number }>(store.getDatabase(), `SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`, [eventId])[0].n;
+    // A full-text index lists the rows it holds, by events rowid, in its _docsize table.
+    const sql = table === 'events'
+      ? 'SELECT COUNT(*) AS n FROM events WHERE id = ?'
+      : table.endsWith('_fts')
+        ? `SELECT COUNT(*) AS n FROM ${table}_docsize WHERE id = (SELECT rowid FROM events WHERE id = ?)`
+        : `SELECT COUNT(*) AS n FROM ${table} WHERE event_id = ?`;
+    counts[table] = sqliteAll<{ n: number }>(store.getDatabase(), sql, [eventId])[0].n;
   }
   return counts;
 }

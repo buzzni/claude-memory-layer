@@ -30,7 +30,8 @@ describe('conversation full-text index', () => {
   const found = async (query: string, limit = 10, options?: Parameters<SQLiteEventStore['keywordSearch']>[2]) =>
     (await store.keywordSearch(query, limit, options)).map((row) => row.event.content);
   const indexed = () => store.getDatabase()
-    .prepare('SELECT content FROM events_conversation_fts ORDER BY rowid').pluck().all() as string[];
+    .prepare('SELECT e.content FROM events_conversation_fts_docsize d JOIN events e ON e.rowid = d.id ORDER BY d.id')
+    .pluck().all() as string[];
   /** The store as 2.5.18 left it. */
   const removeIndex = () => store.getDatabase().exec(`
     DROP TRIGGER events_conversation_fts_insert;

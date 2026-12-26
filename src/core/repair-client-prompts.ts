@@ -67,7 +67,7 @@ function scan(db: SQLiteDatabase, ids: readonly string[], result: ReturnType<typ
     db.prepare('UPDATE events SET content=?,canonical_key=?,dedupe_key=?,metadata=? WHERE id=?')
       .run(storedText, makeCanonicalKey(storedText), owner ? key : null,
         JSON.stringify({ ...metadata, ...promptClassifierMetadata(normalized) }), row.id);
-    if (!db.prepare('SELECT 1 FROM events_fts f JOIN events e ON e.rowid=f.rowid WHERE e.id=? AND f.event_id=e.id AND f.content=?').get(row.id, storedText)) {
+    if (!db.prepare('SELECT 1 FROM events_fts f JOIN events e ON e.rowid=f.rowid WHERE e.id=? AND f.content=?').get(row.id, storedText)) {
       throw new Error('Prompt search index verification failed');
     }
     const queued = db.prepare(`UPDATE embedding_outbox SET content=?,status='pending',retry_count=0,

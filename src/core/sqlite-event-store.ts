@@ -4674,7 +4674,7 @@ export class SQLiteEventStore {
         this.db,
         `SELECT e.*, fts.rank
          FROM ${index} fts
-         JOIN events e ON e.id = fts.event_id
+         JOIN events e ON e.rowid = fts.rowid
          WHERE ${index} MATCH ?
            AND ${notActiveQuarantinedSql('e.metadata')}
            ${toolObservationSql}
@@ -4771,13 +4771,17 @@ export class SQLiteEventStore {
     return !includeToolObservations && this.hasCompleteConversationIndex() ? 'events_conversation_fts' : 'events_fts';
   }
 
-  /** Rows are added newest first, so the index is complete once the oldest one is in it. */
+  /**
+   * Rows are added newest first, so the index is complete once the oldest one is in it.
+   * What an index holds is read from its _docsize table: with external content a scan
+   * of the index itself would read the rows of `events`.
+   */
   private hasCompleteConversationIndex(): boolean {
     if (this.conversationIndexComplete) return true;
     try {
       const oldest = sqliteGet<{ rowid: number }>(this.db,
         `SELECT rowid FROM events WHERE event_type != 'tool_observation' ORDER BY rowid LIMIT 1`);
-      const indexed = sqliteGet<{ rowid: number }>(this.db, 'SELECT rowid FROM events_conversation_fts ORDER BY rowid LIMIT 1');
+      const indexed = sqliteGet<{ rowid: number }>(this.db, 'SELECT id AS rowid FROM events_conversation_fts_docsize ORDER BY id LIMIT 1');
       this.conversationIndexComplete = oldest?.rowid === indexed?.rowid;
     } catch {
       // A read-only connection to a store no writer has upgraded yet.
@@ -4797,7 +4801,7 @@ export class SQLiteEventStore {
         INSERT INTO events_conversation_fts(rowid, content, event_id)
         SELECT rowid, content, id FROM events
         WHERE event_type != 'tool_observation'
-          AND rowid < COALESCE((SELECT rowid FROM events_conversation_fts ORDER BY rowid LIMIT 1), 9223372036854775807)
+          AND rowid < COALESCE((SELECT id FROM events_conversation_fts_docsize ORDER BY id LIMIT 1), 9223372036854775807)
         ORDER BY rowid DESC LIMIT ?`, [CONVERSATION_INDEX_BATCH]));
     } catch {
       // The full index keeps answering; the next event tries again.

@@ -317,7 +317,10 @@ describe('runForgetTarget', () => {
     try {
       return {
         events: ids(`SELECT id FROM events`),
-        fts: ids(`SELECT event_id AS id FROM events_fts UNION SELECT event_id FROM events_conversation_fts`),
+        // The rows either full-text index holds (by events rowid), named by event id.
+        fts: ids(`SELECT COALESCE(e.id, 'stale rowid ' || held.id) AS id
+          FROM (SELECT id FROM events_fts_docsize UNION SELECT id FROM events_conversation_fts_docsize) held
+          LEFT JOIN events e ON e.rowid = held.id`),
         dedup: ids(`SELECT event_id AS id FROM event_dedup`),
         levels: ids(`SELECT event_id AS id FROM memory_levels`),
         embeddingOutbox: ids(`SELECT event_id AS id FROM embedding_outbox`),
