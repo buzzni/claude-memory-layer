@@ -29,7 +29,7 @@ import { sqliteAll, sqliteRun, type SQLiteDatabase } from '../sqlite-wrapper.js'
 import { writeGovernanceAuditEntrySync } from './governance-audit.js';
 
 export const TOOL_OUTPUT_TRIM_POLICY = 'tool-output-v1';
-export const TOOL_OUTPUT_KEEP_HEAD_CHARS = 2000;
+export const TOOL_OUTPUT_KEEP_HEAD_CHARS = 1000;
 export const TOOL_OUTPUT_KEEP_TAIL_CHARS = 1000;
 export const DEFAULT_TOOL_OUTPUT_RETENTION_DAYS = 90;
 /** A value is trimmed only when that removes more than this, so the marker never replaces less than itself. */
