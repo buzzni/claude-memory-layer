@@ -26,6 +26,8 @@ beforeEach(() => {
   vi.resetModules();
   home = mkdtempSync(join(tmpdir(), 'cml-pre-compact-'));
   vi.stubEnv('HOME', home);
+  // The summary instructions are an on/off experiment; these tests are about the checkpoint.
+  vi.stubEnv('CLAUDE_MEMORY_EXPERIMENT_PRECOMPACT_GUIDANCE', 'off');
   project = join(home, 'repo');
   mkdirSync(project);
 });
@@ -467,5 +469,53 @@ describe('formatCompactionCheckpointContext', () => {
     expect(context).toContain('Only request');
     expect(context).not.toContain('Last response');
     expect(context).not.toContain('Files changed');
+  });
+});
+
+describe('PreCompact summary instructions', () => {
+  const input = (sessionId: string) => ({ session_id: sessionId, cwd: project, hook_event_name: 'PreCompact', trigger: 'auto' });
+
+  it('tells the compaction summary what to keep, remaining work first, in a session of the on group', async () => {
+    vi.stubEnv('CLAUDE_MEMORY_EXPERIMENT_PRECOMPACT_GUIDANCE', 'on');
+    await seed('session-a', [{ eventType: 'user_prompt', content: 'Only request', turnId: 't1', secondsAgo: 60 }]);
+
+    const output = await runPreCompact(input('session-a'));
+
+    expect(output).toMatch(/remaining work/i);
+    expect(output.search(/remaining work/i)).toBeLessThan(output.search(/decision/i));
+    expect(output).toMatch(/fail/i);
+    expect(output).toMatch(/verif/i);
+    expect(output).toMatch(/path:line/i);
+    expect(output.length).toBeLessThan(1000);
+    // The checkpoint is still saved.
+    expect(await checkpointFor('session-a')).not.toBeNull();
+  });
+
+  it('prints the instructions even when the store cannot be written, and nothing on invalid input', async () => {
+    vi.stubEnv('CLAUDE_MEMORY_EXPERIMENT_PRECOMPACT_GUIDANCE', 'on');
+    const dbPath = await storePath();
+    mkdirSync(join(dbPath, '..'), { recursive: true });
+    writeFileSync(dbPath, 'not a sqlite file');
+
+    expect(await runPreCompact(input('session-a'))).toMatch(/remaining work/i);
+    fixture.input = '{not json';
+    const { main } = await import('../../src/adapters/claude/hooks/pre-compact.js');
+    expect(await main()).toBe('');
+  });
+
+  it('splits sessions into two groups by session id, the same way every time', async () => {
+    vi.stubEnv('CLAUDE_MEMORY_EXPERIMENT_PRECOMPACT_GUIDANCE', '');
+    const { sessionExperimentArm } = await import('../../src/core/session-experiment.js');
+    const sessions = Array.from({ length: 200 }, (_, index) => `session-${index}`);
+    const arms = sessions.map((sessionId) => sessionExperimentArm('precompact-guidance', sessionId));
+    const on = arms.filter((arm) => arm === 'on').length;
+    expect(on).toBeGreaterThan(70);
+    expect(on).toBeLessThan(130);
+    expect(sessions.map((sessionId) => sessionExperimentArm('precompact-guidance', sessionId))).toEqual(arms);
+
+    const onSession = sessions[arms.indexOf('on')]!;
+    const offSession = sessions[arms.indexOf('off')]!;
+    expect(await runPreCompact(input(onSession))).not.toBe('');
+    expect(await runPreCompact(input(offSession))).toBe('');
   });
 });
