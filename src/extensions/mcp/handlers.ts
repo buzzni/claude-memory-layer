@@ -2326,14 +2326,15 @@ async function retrieveMcpMemories(
   // on the keyword lane, as the read-only runtime does.
   const sessionKeywordOnly = memoryService.capabilities?.localEmbeddingModel === false && options.sessionId !== undefined;
 
+  const retrieveOptions = {
+    topK: fetchTopK,
+    sessionId: options.sessionId,
+    recordTrace: false,
+    ...(memoryService.capabilities?.canonicalWrites === false || sessionKeywordOnly ? { strategy: 'fast' as const } : {}),
+    ...(options.retrievalMode ? { retrievalMode: options.retrievalMode } : {})
+  };
+
   try {
-    const retrieveOptions = {
-      topK: fetchTopK,
-      sessionId: options.sessionId,
-      recordTrace: false,
-      ...(memoryService.capabilities?.canonicalWrites === false || sessionKeywordOnly ? { strategy: 'fast' as const } : {}),
-      ...(options.retrievalMode ? { retrievalMode: options.retrievalMode } : {})
-    };
     const result = await memoryService.retrieveMemories(query, retrieveOptions);
     if (memoryService.capabilities?.canonicalWrites !== false) {
       return {
@@ -2353,12 +2354,19 @@ async function retrieveMcpMemories(
       diagnostics: result.outcomeDiagnostics
     };
   } catch (error) {
-    // No daemon answered for the query vector: the same keyword fallback as a stale vector index.
-    const embeddingUnavailable = isQueryEmbeddingUnavailableError(error);
-    if (!embeddingUnavailable && !isVectorSchemaMismatchError(error)) {
+    if (isQueryEmbeddingUnavailableError(error)) {
+      // The retriever reached its vector stage and no daemon answered for the
+      // query vector: keep the result of its keyword stage, filters included.
+      const lexical = await memoryService.retrieveMemories(query, { ...retrieveOptions, strategy: 'fast' });
+      return {
+        memories: selectMcpMemoryResults(lexical.memories, options.topK, options.eventType),
+        warning: SEMANTIC_VECTOR_FALLBACK_WARNING,
+        diagnostics: lexical.outcomeDiagnostics
+      };
+    }
+    if (!isVectorSchemaMismatchError(error)) {
       throw error;
     }
-    const fallbackReason: RetrievalOutcomeReason = embeddingUnavailable ? 'no_vector_candidates' : 'stale_vector_schema';
 
     try {
       const candidates = options.sessionId
@@ -2372,13 +2380,13 @@ async function retrieveMcpMemories(
       return {
         memories,
         warning: SEMANTIC_VECTOR_FALLBACK_WARNING,
-        diagnostics: basicMcpRetrievalDiagnostics(fallbackReason, memories, 0)
+        diagnostics: basicMcpRetrievalDiagnostics('stale_vector_schema', memories, 0)
       };
     } catch {
       return {
         memories: [],
         warning: SEMANTIC_VECTOR_FALLBACK_FAILED_WARNING,
-        diagnostics: basicMcpRetrievalDiagnostics(fallbackReason, [], 0)
+        diagnostics: basicMcpRetrievalDiagnostics('stale_vector_schema', [], 0)
       };
     }
   }

@@ -197,6 +197,16 @@ describe('default MCP runtime search through the semantic daemon', () => {
     expect(fixture.getDefaultEmbedder).not.toHaveBeenCalled();
   });
 
+  it('keeps the keyword stage\'s quality filters in that fallback', async () => {
+    fixture.embedQueryWithDaemon.mockRejectedValue(Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' }));
+
+    // Shares only "the" with the memories: the keyword stage drops every match.
+    const text = await search({ query: 'keeping the background process small' }, false);
+
+    expect(text).toContain('Warning: semantic/vector retrieval unavailable; used keyword fallback.');
+    expect(citations(text)).toEqual([]);
+  });
+
   it('answers a keyword-confident query without the daemon', async () => {
     fixture.embedQueryWithDaemon.mockRejectedValue(Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' }));
 
