@@ -37,6 +37,7 @@ import {
 } from './claude-settings-hooks.js';
 import type { McpClientConfigRead, RegisteredMcpServer } from './mcp-client-config.js';
 import type { CapturePolicy } from '../../adapters/claude/hooks/capture-policy.js';
+import type { MemoryOperationsConfig } from '../../core/types.js';
 import type { PendingSessionEndJob } from '../../adapters/claude/hooks/session-end-pending.js';
 import { MAX_CLI_TIMEOUT_MS, buildCliProviderEnv, type CliProviderName } from '../../adapters/llm/cli-provider.js';
 import { getSummaryProviderName, isLlmSummaryEnabled } from '../../adapters/llm/session-summary-llm.js';
@@ -658,6 +659,24 @@ export function checkCapturePolicy(policy: CapturePolicy): DoctorCheckResult {
     ? 'any subagent or in-process teammate'
     : `subagents or in-process teammates of type ${types.join(', ')}`;
   return { name, status: 'pass', detail: `tool calls inside ${which} are not stored; memory-audit counts them` };
+}
+
+/** operations.json `retention.toolOutput`: whether old tool output may be trimmed, and from what age. */
+export function checkToolOutputRetention(
+  policy: MemoryOperationsConfig['retention']['toolOutput'],
+  now: Date = new Date()
+): DoctorCheckResult {
+  const name = 'tool-output-retention';
+  if (!policy.enabled) {
+    return { name, status: 'pass', detail: 'off: tool output is kept in full (operations.json retention.toolOutput not enabled)' };
+  }
+  const cutoff = new Date(now.getTime() - policy.olderThanDays * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return {
+    name,
+    status: 'pass',
+    detail: `on: tool output older than ${policy.olderThanDays} days (before ${cutoff}) is trimmed to its head and tail `
+      + 'when you run `retention trim-tool-output --apply`; nothing trims it automatically'
+  };
 }
 
 /**

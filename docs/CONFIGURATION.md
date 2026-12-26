@@ -58,6 +58,8 @@ Flags (the full schema is `MemoryOperationsConfigSchema` in `src/core/types.ts`)
 | `sessionSummaryRefresh.minNewExchanges` | `10` | Prompts and answers a session must gain after its summary before the next refresh (2–1000; 10 is about five turns) |
 | `sessionSummaryRefresh.maxRefreshesPerSession` | `3` | Refreshes per session after the first summary (0–100). Answers with nothing worth keeping count too |
 | `capturePolicy.skipSubagentTypes` | `[]` | Types (`agent_type`, e.g. `"Explore"`) of **subagents and in-process agent-team teammates** whose tool calls the PostToolUse and PostToolUseFailure hooks do not store. See [Capture policy](#capture-policy) below for what it covers and how types match. |
+| `retention.toolOutput.enabled` | `false` | Lets `retention trim-tool-output --apply` shorten old tool output to the first and last 1000 characters of each long value. Nothing runs it automatically, and it is independent of `retention.enabled` and the top-level `enabled`. See [Tool-output retention](OPERATIONS.md#tool-output-retention). |
+| `retention.toolOutput.olderThanDays` | `90` | Age in days (1–36500) after which tool output may be trimmed |
 | `retention.enabled`, `lessons.enabled`, `perspectiveMemory.*` | `false` | Retention audit, lessons and perspective memory sub-features, as needed. |
 | `facets.enabled`, `actions.enabled` | `true` | Facets and actions. |
 | `enabled` | `false` | Top-level switch of the operations layer. |
