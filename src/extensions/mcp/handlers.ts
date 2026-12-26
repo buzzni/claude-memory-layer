@@ -15,6 +15,8 @@ import {
   getReadOnlyMemoryService,
   getReadOnlyMemoryServiceForProject,
   getMemoryServiceForProject,
+  getQueryEmbeddingMemoryService,
+  getQueryEmbeddingMemoryServiceForProject,
   shutdownMemoryServices,
   type MemoryService
 } from '../../services/memory-service.js';
@@ -123,6 +125,7 @@ import type { LessonExtractionStats } from '../../core/operations/lesson-candida
 import { rankCuratedLessonsHybrid } from './hybrid-lesson-ranking.js';
 import { rankCuratedLessons } from './lesson-ranking.js';
 import { isReadOnlyMcpRuntime, READ_ONLY_MCP_TOOL_NAMES } from './read-only-runtime.js';
+import { DaemonQueryEmbedder, isQueryEmbeddingUnavailableError } from './daemon-query-embedder.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 type ToolResult = CallToolResult;
@@ -193,12 +196,38 @@ export function withAutoProjectPath(args: Record<string, unknown>): Record<strin
   return { ...args, projectPath: autoPath };
 }
 
-function resolveMemoryService(args: MemoryToolArgs): MemoryService {
+function resolveMemoryService(name: string, args: MemoryToolArgs): MemoryService {
   const projectPath = typeof args.projectPath === 'string' ? args.projectPath.trim() : '';
-  if (projectPath.length > 0) {
-    return getMemoryServiceForProject(projectPath);
+  if (usesLocalEmbeddingModel(name, args)) {
+    return projectPath.length > 0 ? getMemoryServiceForProject(projectPath) : getDefaultMemoryService();
   }
-  return getDefaultMemoryService();
+  const queryEmbedder = getDaemonQueryEmbedder();
+  return projectPath.length > 0
+    ? getQueryEmbeddingMemoryServiceForProject(projectPath, queryEmbedder)
+    : getQueryEmbeddingMemoryService(queryEmbedder);
+}
+
+const MCP_LOCAL_MODEL_ENV = 'CLAUDE_MEMORY_MCP_LOCAL_MODEL';
+
+/**
+ * The MCP server keeps no embedding model of its own: one did cost 1.4 GB per
+ * conversation, and the semantic daemon already holds one. Search queries are
+ * embedded by the daemon, and the embedding outbox is left to the hooks.
+ * Only a call that asks to process embeddings now loads the model here, as
+ * does every call when CLAUDE_MEMORY_MCP_LOCAL_MODEL=true (for a machine
+ * without the hooks that run the daemon).
+ */
+function usesLocalEmbeddingModel(name: string, args: MemoryToolArgs): boolean {
+  if (process.env[MCP_LOCAL_MODEL_ENV] === 'true') return true;
+  return (name === 'mem-import-latest' && args.processEmbeddings === true)
+    || (name === 'mem-context-pack' && args.refreshEmbeddings === true);
+}
+
+let daemonQueryEmbedder: DaemonQueryEmbedder | null = null;
+
+function getDaemonQueryEmbedder(): DaemonQueryEmbedder {
+  daemonQueryEmbedder ??= new DaemonQueryEmbedder();
+  return daemonQueryEmbedder;
 }
 
 function resolveReadOnlyMemoryService(args: MemoryToolArgs): MemoryService {
@@ -322,7 +351,7 @@ async function dispatchToolCall(
     const ownsReadOnlyService = constrainedReads || (name === 'mem-context-pack' && args.refreshLatest === false);
     const memoryService = ownsReadOnlyService
       ? resolveReadOnlyMemoryService(args)
-      : resolveMemoryService(args);
+      : resolveMemoryService(name, args);
     try {
       if (!ownsReadOnlyService && !LIGHTWEIGHT_READ_TOOL_NAMES.has(name)) {
         await memoryService.initialize();
@@ -2292,14 +2321,15 @@ async function retrieveMcpMemories(
     };
   }
 
+  const retrieveOptions = {
+    topK: fetchTopK,
+    sessionId: options.sessionId,
+    recordTrace: false,
+    ...(memoryService.capabilities?.canonicalWrites === false ? { strategy: 'fast' as const } : {}),
+    ...(options.retrievalMode ? { retrievalMode: options.retrievalMode } : {})
+  };
+
   try {
-    const retrieveOptions = {
-      topK: fetchTopK,
-      sessionId: options.sessionId,
-      recordTrace: false,
-      ...(memoryService.capabilities?.canonicalWrites === false ? { strategy: 'fast' as const } : {}),
-      ...(options.retrievalMode ? { retrievalMode: options.retrievalMode } : {})
-    };
     const result = await memoryService.retrieveMemories(query, retrieveOptions);
     if (memoryService.capabilities?.canonicalWrites !== false) {
       return {
@@ -2318,6 +2348,16 @@ async function retrieveMcpMemories(
       diagnostics: result.outcomeDiagnostics
     };
   } catch (error) {
+    if (isQueryEmbeddingUnavailableError(error)) {
+      // The retriever reached its vector stage and no daemon answered for the
+      // query vector: keep the result of its keyword stage, filters included.
+      const lexical = await memoryService.retrieveMemories(query, { ...retrieveOptions, strategy: 'fast' });
+      return {
+        memories: selectMcpMemoryResults(lexical.memories, options.topK, options.eventType),
+        warning: SEMANTIC_VECTOR_FALLBACK_WARNING,
+        diagnostics: lexical.outcomeDiagnostics
+      };
+    }
     if (!isVectorSchemaMismatchError(error)) {
       throw error;
     }

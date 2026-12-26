@@ -28,7 +28,7 @@ export interface SemanticMemory {
 }
 
 interface SemanticDaemonRequest {
-  type: 'retrieve' | 'graduate' | 'summarize';
+  type: 'retrieve' | 'graduate' | 'summarize' | 'embed';
   sessionId: string;
   excludeSessionId?: string;
   projectPath?: string;
@@ -38,10 +38,17 @@ interface SemanticDaemonRequest {
   evaluation?: boolean;
 }
 
+export interface DaemonEmbedding {
+  vector: number[];
+  model: string;
+  dimensions: number;
+}
+
 interface SemanticDaemonResponse {
   ok: boolean;
   projectHash?: string;
   memories?: SemanticMemory[];
+  embedding?: DaemonEmbedding;
   error?: string;
 }
 
@@ -77,15 +84,34 @@ export async function retrieveSemanticMemories(
   };
 
   try {
-    return await requestFromDaemon(payload, timeoutMs);
+    return (await requestFromDaemon(payload, timeoutMs)).memories || [];
   } catch (error) {
     if (!isConnectionError(error) || options.allowDaemonStart === false) {
       throw error;
     }
 
     await ensureDaemonRunning();
-    return requestFromDaemon(payload, timeoutMs);
+    return (await requestFromDaemon(payload, timeoutMs)).memories || [];
   }
+}
+
+/**
+ * Embed one query with the model the running daemon holds, so the caller need
+ * not load it. Never starts a daemon: a caller without one keeps its lexical
+ * result. An older daemon answers "invalid request" and fails the same way.
+ */
+export async function embedQueryWithDaemon(text: string, timeoutMs: number): Promise<DaemonEmbedding> {
+  const response = await requestFromDaemon({
+    type: 'embed',
+    sessionId: 'mcp-query',
+    prompt: text,
+    evaluation: process.env.CLAUDE_MEMORY_EVAL_MODE === 'true'
+  }, timeoutMs);
+  const embedding = response.embedding;
+  if (!embedding || !Array.isArray(embedding.vector) || typeof embedding.model !== 'string') {
+    throw new Error('semantic daemon returned no embedding');
+  }
+  return embedding;
 }
 
 /**
@@ -139,7 +165,7 @@ export async function scheduleSessionSummary(
 function requestFromDaemon(
   payload: SemanticDaemonRequest,
   timeoutMs: number
-): Promise<SemanticMemory[]> {
+): Promise<SemanticDaemonResponse> {
   const expectedProjectHash = payload.projectPath !== undefined ? hashProjectPath(payload.projectPath) : undefined;
   return new Promise((resolve, reject) => {
     const client = net.createConnection(DAEMON_SOCKET_PATH);
@@ -154,14 +180,14 @@ function requestFromDaemon(
       client.destroy();
     }, timeoutMs);
 
-    const settle = (error?: Error, memories?: SemanticMemory[]) => {
+    const settle = (error?: Error, response?: SemanticDaemonResponse) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (error) {
         reject(error);
       } else {
-        resolve(memories || []);
+        resolve(response ?? { ok: true });
       }
     };
 
@@ -191,7 +217,7 @@ function requestFromDaemon(
           settle(new Error('semantic project scope not confirmed'));
           return;
         }
-        settle(undefined, parsed.memories || []);
+        settle(undefined, parsed);
       } catch (error) {
         settle(error as Error);
       }

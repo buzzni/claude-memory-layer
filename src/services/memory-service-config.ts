@@ -3,6 +3,7 @@ import * as path from 'path';
 
 import type { MemoryOperationsConfig, SharedStoreConfig } from '../core/types.js';
 import type { LlmSummaryGenerator } from '../core/engine/memory-ingest-service.js';
+import type { Embedder } from '../core/embedder.js';
 
 export interface MemoryServiceConfig {
   storagePath: string;
@@ -23,6 +24,13 @@ export interface MemoryServiceConfig {
    * (it shells out to a local CLI) so core and services stay platform-agnostic.
    */
   llmSummaryGenerator?: LlmSummaryGenerator;
+  /**
+   * Embeds retrieval queries in place of a local model (the MCP server passes
+   * one that asks the semantic daemon). A service given one loads no model and
+   * starts no vector workers: the embedding outbox is left to the hooks and
+   * maintenance runs.
+   */
+  queryEmbedder?: Embedder;
 }
 
 const SHARED_STORAGE_PATH = path.join(os.homedir(), '.claude-code', 'memory', 'shared');
@@ -64,7 +72,7 @@ export const DISABLED_MEMORY_OPERATIONS_CONFIG: MemoryOperationsConfig = {
   enabled: false,
   facets: { enabled: true },
   actions: { enabled: true },
-  retention: { enabled: false, policyVersion: 'v1' },
+  retention: { enabled: false, policyVersion: 'v1', toolOutput: { enabled: false, olderThanDays: 90 } },
   graphExpansion: { enabled: false, maxHops: 1 },
   codifyLite: { enabled: false },
   lessons: { enabled: false },

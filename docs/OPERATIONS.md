@@ -253,12 +253,13 @@ snapshots mask absolute paths and credential-looking values, so a version restor
 | `repair supersede-session-summaries --apply` | In each session with two or more visible summaries, hides all but one the way a [summary refresh](HOW_IT_WORKS.md#session-summaries) does ([below](#older-sessions-with-more-than-one-summary)) | Yes: the hidden rows, their text and vectors stay; clearing `quarantine.status` shows one again | Yes, a `quarantine` row per hidden summary (no text) |
 | `retention audit` | Nothing; reads a read-only snapshot | — | — |
 | `retention apply-lifecycle` | Writes retention scores; deletes no events | Yes | Yes |
+| `retention trim-tool-output --apply` | Shortens `tool_observation` content older than a cutoff (default 90 days) to the first and last 1000 characters of each long value and drops those rows' queued embedding jobs. Refused unless `retention.toolOutput.enabled` is set in `operations.json`. Without `--apply` it only previews ([below](#tool-output-retention)) | **No**: the removed text is gone from SQLite. The store's Markdown mirror still holds it (#276) | Yes, one `tool_output_trim` row per store and run (actor `cli`; cutoff, rows trimmed, bytes before and after, batches; no text or event ids) |
 | `lesson consolidate --apply` | Adds a runbook and switches the lessons it absorbs off | Yes: `lesson revert-consolidation --apply` | Yes |
 | `cleanup ephemeral --apply` | Stale runtime and adherence files | Not memory | No |
 | `cleanup stores` | Nothing; preview only | — | — |
 | `mongo-sync` (pull) | Only adds rows. With `--lessons`, also adds review candidates and one receipt event per candidate; never a lesson | — | — |
 
-Without `--apply`, the `repair` commands above, `repair backfill-trace-items` and `retrieval reevaluate` only preview.
+Without `--apply`, the `repair` commands above, `repair backfill-trace-items`, `retention trim-tool-output` and `retrieval reevaluate` only preview.
 The preview reads a temporary copy of the store, as the read-only diagnostics do, so the store and its `-wal`/`-shm`
 files are not created or touched. The copy is not a consistent point-in-time read: a checkpoint during the copy can make
 the preview a little stale or, rarely, fail (run it again). A store reached through a symlink in the store path (the
@@ -309,6 +310,63 @@ Known limits:
 - **`before-prompt-repair-*` directories keep original prompts.** `repair client-prompts --apply` saves the prompts it
   changes there, beside the project's `events.sqlite`. None of the other commands above touches that copy, so text they
   deleted or redacted can still be in it. Delete the directory once you no longer need to undo the repair.
+
+## Tool-output retention
+
+Tool output (`tool_observation` events) is most of a busy store's text: about 94% of the stored text in the
+largest measured store. Every event is kept in full unless you opt in to trimming old tool output. Turn the policy on in
+`~/.claude-code/memory/operations.json` ([CONFIGURATION.md](CONFIGURATION.md#optional-features-operationsjson)):
+
+```json
+{ "retention": { "toolOutput": { "enabled": true, "olderThanDays": 90 } } }
+```
+
+then run the command yourself, or from cron or launchd as often as you like. No hook, daemon or `maintenance` job runs
+it.
+
+```bash
+claude-memory-layer retention trim-tool-output --project /path/to/project   # preview this project
+claude-memory-layer retention trim-tool-output --all-projects               # preview every store
+claude-memory-layer retention trim-tool-output --all-projects --apply       # trim
+```
+
+The preview works whether or not the policy is on, reads a temporary copy of each store (as the `repair` previews do)
+and prints, per store, how many rows it would trim and their content size before and after. `--older-than-days <n>`
+overrides `olderThanDays` for one run. `doctor` shows whether the policy is on and its cutoff date.
+
+- **What it trims**: only `tool_observation` rows older than the cutoff (by event timestamp) that hold a value longer
+  than 2,500 characters. A tool record (`{"toolName", "toolInput", "toolOutput", …}`) stays valid JSON: each string
+  value longer than that keeps its first and last 1000 characters with
+  `[... N characters trimmed by tool-output retention ...]` between them, so the tool name, success flag, short inputs
+  and the start and end of the output stay readable and keyword-searchable (`mem-search` with
+  `eventType: tool_observation`). Text that is not JSON is trimmed as a whole. Prompts, responses, session summaries
+  and every other type are never touched.
+- **What stays**: the event id, timestamp, session, dedupe key and every other column, so checkpoints, lessons,
+  citations and traces that point at the event still resolve. `metadata.retentionTrim` records the policy, when it was
+  trimmed, the age it used and the original length in characters and UTF-8 bytes. A row carrying it is never trimmed
+  again, so a second run changes nothing; lowering the age later trims only rows not trimmed yet.
+- **Derived data**: the content changes only through `UPDATE events`, so the full-text triggers keep `events_fts` in
+  step (tool output is not in `events_conversation_fts`). Tool output is not embedded; queued `embedding_outbox` jobs
+  of a trimmed row, which older stores can still hold with a copy of the old text, are dropped and nothing is queued
+  again. Vectors left from before tool output was excluded from embedding are removed by the SessionStart auto-heal or
+  `repair prune-tool-observation-vectors --apply`, not by this command.
+- **Not trimmed**: the store's Markdown mirror (`<store>/memory/<namespace>/tool_observation/*.md`) keeps the full text
+  (#276); `forget --before <date> --type tool_observation --confirm` removes whole dated mirror files together with the
+  events. Copies older versions wrote under project directories are not touched either (#274).
+- **Live stores**: hooks keep writing while it runs. The scan holds no lock; each batch of up to 25 rows (or 1 MB of
+  content) is one short write transaction. On a 3 GB store a batch held the write lock 12 ms at the median and 170 ms
+  at the 99th percentile. If the store stays busy past its 5 s busy timeout the run stops, says so and exits 1; run it
+  again to continue, since trimmed rows are marked. A row that changed between the scan and its batch is left for the
+  next run.
+- **Disk space**: trimming frees pages inside `events.sqlite`, which SQLite reuses for new rows, but the file shrinks
+  only when the store is vacuumed. Neither this command nor anything unattended runs VACUUM. To hand the space back,
+  run one yourself while no session uses the project, with free disk about the size of the store:
+  `sqlite3 ~/.claude-code/memory/projects/<hash>/events.sqlite 'VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'`.
+  VACUUM holds the write lock throughout (83 s for the 3 GB store), so hooks of a running session give up their writes
+  meanwhile. `forget --before … --confirm` also runs one.
+- **Measured**: on a clone of a 3 GB store with five months of history, 90 days trimmed 32,418 rows from 247 MB to
+  104 MB of content in under a minute; after VACUUM the file went from 3.08 GB to 2.80 GB (VACUUM alone: 3.04 GB).
+  The saving grows as more history passes the cutoff.
 
 ## Old copies of event text in project directories
 

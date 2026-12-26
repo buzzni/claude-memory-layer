@@ -109,6 +109,7 @@ claude-memory-layer action list --project /path/to/project
 claude-memory-layer frontier --project /path/to/project --limit 20
 claude-memory-layer checkpoint list --project /path/to/project
 claude-memory-layer retention audit --project /path/to/project
+claude-memory-layer retention trim-tool-output --all-projects          # preview; --apply trims (opt-in, OPERATIONS.md#tool-output-retention)
 
 # dashboard
 claude-memory-layer dashboard --no-open

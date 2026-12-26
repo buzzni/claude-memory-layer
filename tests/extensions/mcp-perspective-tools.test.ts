@@ -79,6 +79,9 @@ const mocks = vi.hoisted(() => {
 vi.mock('../../src/services/memory-service.js', () => ({
   getDefaultMemoryService: mocks.getDefaultMemoryService,
   getMemoryServiceForProject: mocks.getMemoryServiceForProject,
+  // The default runtime's daemon-embedding services resolve the same stores.
+  getQueryEmbeddingMemoryService: () => mocks.getDefaultMemoryService(),
+  getQueryEmbeddingMemoryServiceForProject: (projectPath: string) => mocks.getMemoryServiceForProject(projectPath),
   shutdownMemoryServices: vi.fn(async () => undefined)
 }));
 

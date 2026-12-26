@@ -8,6 +8,7 @@
 
 import * as path from 'path';
 
+import type { Embedder } from '../core/embedder.js';
 import type { SharedStoreConfig } from '../core/types.js';
 import type { MemoryServiceConfig } from './memory-service-config.js';
 
@@ -34,6 +35,8 @@ export interface MemoryServiceRegistry<TService> {
   getReadOnlyMemoryServiceForProject(projectPath: string): TService;
   getMemoryServiceForProject(projectPath: string, sharedStoreConfig?: SharedStoreConfig): TService;
   getMemoryServiceForSession(sessionId: string): TService;
+  getQueryEmbeddingMemoryService(queryEmbedder: Embedder): TService;
+  getQueryEmbeddingMemoryServiceForProject(projectPath: string, queryEmbedder: Embedder): TService;
   getLightweightMemoryService(sessionId: string): TService;
   getLightweightMemoryServiceForProject(projectPath: string): TService;
   createMemoryService(config: MemoryServiceRegistryConfig): TService;
@@ -121,6 +124,38 @@ export function createMemoryServiceRegistry<TService>(
     return getDefaultMemoryService();
   };
 
+  // Writable services that embed queries through `queryEmbedder` instead of a
+  // local model. Cached apart from the model-backed services; like those, the
+  // first embedder given for a store wins.
+  const getQueryEmbeddingMemoryService = (queryEmbedder: Embedder): TService => {
+    const key = 'query_embedding_global';
+    if (!serviceCache.has(key)) {
+      serviceCache.set(key, createOwnedService({
+        storagePath: '~/.claude-code/memory',
+        analyticsEnabled: false,
+        sharedStoreConfig: deps.disabledSharedStoreConfig,
+        queryEmbedder
+      }));
+    }
+    return serviceCache.get(key)!;
+  };
+
+  const getQueryEmbeddingMemoryServiceForProject = (projectPath: string, queryEmbedder: Embedder): TService => {
+    const hash = deps.hashProjectPath(projectPath);
+    const key = `query_embedding_${hash}`;
+    if (!serviceCache.has(key)) {
+      serviceCache.set(key, createOwnedService({
+        storagePath: deps.getProjectStoragePath(projectPath),
+        projectHash: hash,
+        projectPath,
+        analyticsEnabled: false,
+        sharedStoreConfig: deps.disabledSharedStoreConfig,
+        queryEmbedder
+      }));
+    }
+    return serviceCache.get(key)!;
+  };
+
   const getOrCreateLightweightProjectService = (
     projectHash: string,
     projectPath: string
@@ -187,6 +222,8 @@ export function createMemoryServiceRegistry<TService>(
     getReadOnlyMemoryServiceForProject,
     getMemoryServiceForProject,
     getMemoryServiceForSession,
+    getQueryEmbeddingMemoryService,
+    getQueryEmbeddingMemoryServiceForProject,
     getLightweightMemoryService,
     getLightweightMemoryServiceForProject,
     createMemoryService: (config: MemoryServiceRegistryConfig): TService => deps.createService(config),
