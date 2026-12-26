@@ -77,14 +77,14 @@ export async function retrieveSemanticMemories(
   };
 
   try {
-    return await requestFromDaemon(payload, timeoutMs);
+    return (await requestFromDaemon(payload, timeoutMs)).memories || [];
   } catch (error) {
     if (!isConnectionError(error) || options.allowDaemonStart === false) {
       throw error;
     }
 
     await ensureDaemonRunning();
-    return requestFromDaemon(payload, timeoutMs);
+    return (await requestFromDaemon(payload, timeoutMs)).memories || [];
   }
 }
 
@@ -139,7 +139,7 @@ export async function scheduleSessionSummary(
 function requestFromDaemon(
   payload: SemanticDaemonRequest,
   timeoutMs: number
-): Promise<SemanticMemory[]> {
+): Promise<SemanticDaemonResponse> {
   const expectedProjectHash = payload.projectPath !== undefined ? hashProjectPath(payload.projectPath) : undefined;
   return new Promise((resolve, reject) => {
     const client = net.createConnection(DAEMON_SOCKET_PATH);
@@ -154,14 +154,14 @@ function requestFromDaemon(
       client.destroy();
     }, timeoutMs);
 
-    const settle = (error?: Error, memories?: SemanticMemory[]) => {
+    const settle = (error?: Error, response?: SemanticDaemonResponse) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (error) {
         reject(error);
       } else {
-        resolve(memories || []);
+        resolve(response ?? { ok: true });
       }
     };
 
@@ -191,7 +191,7 @@ function requestFromDaemon(
           settle(new Error('semantic project scope not confirmed'));
           return;
         }
-        settle(undefined, parsed.memories || []);
+        settle(undefined, parsed);
       } catch (error) {
         settle(error as Error);
       }
