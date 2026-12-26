@@ -49,8 +49,9 @@ function hookFileOf(command: string): string | undefined {
   return /[\\/]hooks[\\/]([\w-]+\.js)\W*$/.exec(command)?.[1];
 }
 
-// An empty stdout is these hooks' answer: PreCompact's stdout becomes
-// compaction instructions, and PreToolUse prints nothing to allow the call.
+// An empty stdout is these hooks' answer on empty stdin: PreCompact's stdout
+// becomes compaction instructions, printed only for a session it can name, and
+// PreToolUse prints nothing to allow the call.
 const SILENT_HOOK_FILES = new Set(['pre-compact.js', 'pre-tool-use.js']);
 // Copied as-is by the build, not bundled.
 const COPIED_DIRS = new Set(['ui', 'skills', '.claude-plugin']);

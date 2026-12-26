@@ -64,7 +64,18 @@ export interface TranscriptEconomicsReport {
   };
   /** Share of the cost of entering the context and being read again by each later call of the window. */
   carryShare: Record<CarrySource, number>;
+  /** The compaction measures again, for the transcripts read with each `group`. */
+  groups: Record<string, GroupCompactions>;
 }
+
+export interface GroupCompactions {
+  conversations: number;
+  compactions: number;
+  explorationAfter: Percentiles | null;
+  reviewedFileShare: number | null;
+}
+
+interface GroupTotals { conversations: number; compactions: number; explorationAfter: number[]; viewedTokens: number; reviewedTokens: number }
 
 interface Call { input: number; write5m: number; write1h: number; read: number; output: number; subagent: boolean }
 interface ToolCall { name: string; command: string; files: string[] }
@@ -137,10 +148,12 @@ export class TranscriptEconomics {
   private conversations = 0;
   private viewedTokens = 0;
   private reviewedTokens = 0;
+  private readonly groups = new Map<string, GroupTotals>();
 
   constructor(private readonly window: { since: number; until: number }) {}
 
-  async readTranscript(lines: AsyncIterable<string> | Iterable<string>, options: { subagent: boolean }): Promise<void> {
+  async readTranscript(lines: AsyncIterable<string> | Iterable<string>, options: { subagent: boolean; group?: string }): Promise<void> {
+    const group = options.group === undefined ? undefined : this.groupTotals(options.group);
     const ownCalls = new Set<string>();
     const tools = new Map<string, ToolCall>();
     const lastSeenIn = new Map<string, number>();
@@ -162,7 +175,10 @@ export class TranscriptEconomics {
         this.carry[text.source] += text.tokens * ((text.entered ? ENTRY_PRICE : 0) + PRICE.read * (newCalls - text.callsBefore));
       }
       carried = [];
-      if (afterCompaction) this.explorationAfter.push(afterCompaction.tokens);
+      if (afterCompaction) {
+        this.explorationAfter.push(afterCompaction.tokens);
+        group?.explorationAfter.push(afterCompaction.tokens);
+      }
       afterCompaction = null;
     };
 
@@ -236,6 +252,10 @@ export class TranscriptEconomics {
           if (counted || !inWindow(at)) continue;
           this.viewedTokens += tokens;
           if (reviewed) this.reviewedTokens += tokens;
+          if (group) {
+            group.viewedTokens += tokens;
+            if (reviewed) group.reviewedTokens += tokens;
+          }
         }
       } else if (entry.type === 'attachment') {
         const attachment = record(entry.attachment);
@@ -253,13 +273,26 @@ export class TranscriptEconomics {
         segment += 1;
         if (repeated || !inWindow(at) || options.subagent) continue;
         this.compactions += 1;
+        if (group) group.compactions += 1;
         afterCompaction = { results: 0, tokens: 0 };
         awaitingFirstCall = true;
         if (lastContext !== null) this.contextsBefore.push(lastContext);
       }
     }
     closeSegment();
-    if (active && !options.subagent) this.conversations += 1;
+    if (active && !options.subagent) {
+      this.conversations += 1;
+      if (group) group.conversations += 1;
+    }
+  }
+
+  private groupTotals(name: string): GroupTotals {
+    let totals = this.groups.get(name);
+    if (!totals) {
+      totals = { conversations: 0, compactions: 0, explorationAfter: [], viewedTokens: 0, reviewedTokens: 0 };
+      this.groups.set(name, totals);
+    }
+    return totals;
   }
 
   report(): TranscriptEconomicsReport {
@@ -289,7 +322,13 @@ export class TranscriptEconomics {
         explorationAfter: percentiles(this.explorationAfter),
         reviewedFileShare: this.viewedTokens > 0 ? this.reviewedTokens / this.viewedTokens : null
       },
-      carryShare: shares(this.carry)
+      carryShare: shares(this.carry),
+      groups: Object.fromEntries([...this.groups].map(([name, totals]) => [name, {
+        conversations: totals.conversations,
+        compactions: totals.compactions,
+        explorationAfter: percentiles(totals.explorationAfter),
+        reviewedFileShare: totals.viewedTokens > 0 ? totals.reviewedTokens / totals.viewedTokens : null
+      }]))
     };
   }
 }

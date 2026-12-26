@@ -121,6 +121,11 @@ cheaper. Run it with the same length of time before and after the change. It cov
 - **Token flow** comes from the transcripts in `~/.claude/projects`, so it has no Codex. Costs are tokens weighted by price
   (input 1, cache write 1.25 or 2, cache read 0.1, output 5). `carryShare` and the output read after a compaction are estimated
   from text length: compare them with each other, not with billed tokens.
+- **Experiments** split conversations into an `on` and an `off` arm by session id, so both arms cover the same days. For
+  `precompact-guidance` (the summary instructions the PreCompact hook prints, see
+  [HOW_IT_WORKS.md](HOW_IT_WORKS.md#compaction-checkpoint)) the table compares the output read in the first 20 tool results
+  after a compaction and the file-view tokens spent on files seen before it. Start the window after the version with the
+  experiment was installed; sessions from before it fall in both arms and narrow the difference.
 
 ## LLM provider circuit breaker
 
