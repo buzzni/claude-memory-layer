@@ -139,6 +139,7 @@ import {
 } from './codex-hooks-config.js';
 import { resolveHookNodePath } from './hook-node-runtime.js';
 import { checkHookNodes, checkRecentCapture, gatherCaptureFacts, type HookClient } from './doctor-capture.js';
+import { buildContextReport, contextChecks, DEFAULT_CONTEXT_DAYS, formatContextReport } from './doctor-context.js';
 import {
   formatCodexValidationReport,
   writeCodexValidationReport,
@@ -1249,7 +1250,26 @@ program
   .description('Diagnose the environment: Node version, native modules, embedding backend, PATH conflicts, hooks, session-end work, MCP client configs, store access')
   .option('--fix', 'Repair the managed embedding backend when its check fails and repairing is safe; other checks stay report-only')
   .option('--host', 'Test lesson approval and Codex ingestion in temporary storage and report the last project import')
-  .action(async (options: { fix?: boolean; host?: boolean }) => {
+  .option('--context', "Show what this project's recent Claude Code conversations carry at their first call, and the skills and MCP servers they never used")
+  .option('--days <days>', `With --context: how many days back to look (default ${DEFAULT_CONTEXT_DAYS})`)
+  .option('--json', 'With --context: print the report as JSON')
+  .action(async (options: { fix?: boolean; host?: boolean; context?: boolean; days?: string; json?: boolean }) => {
+    if (options.context) {
+      try {
+        const report = await buildContextReport({ projectPath: process.cwd(), days: parsePositiveIntegerOption(options.days, 'days') });
+        console.log(options.json ? JSON.stringify(report, null, 2) : formatContextReport(report));
+        process.exitCode = doctorExitCode(contextChecks(report));
+      } catch (error) {
+        console.error(`doctor --context failed: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+    if (options.days !== undefined || options.json) {
+      console.error('--days and --json go with --context');
+      process.exitCode = 1;
+      return;
+    }
     if (options.host) {
       const entry = path.join(__dirname, '..', 'services', 'host-check.js');
       const checks = [checkHostVersions(program.version()), ...checkHostRuntimes(entry)];

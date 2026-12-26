@@ -56,6 +56,7 @@ Local checkout, embedding model, scheduled maintenance and CUDA 11 troubleshooti
 ```bash
 claude-memory-layer status     # are the hooks installed?
 claude-memory-layer doctor     # Node, embedding backend, PATH, hooks and their Node, MCP configs, store access, what recent conversations saved
+claude-memory-layer doctor --context  # what recent conversations carry at their first call; skills and MCP servers never used
 
 cd /path/to/your-project
 claude-memory-layer import     # optional: load this project's existing Claude Code sessions

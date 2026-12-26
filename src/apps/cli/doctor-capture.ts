@@ -267,15 +267,21 @@ function typedRequestTimes(file: string, sessionId: string): number[] {
   return times.sort((a, b) => a - b);
 }
 
+export interface TranscriptFile {
+  /** The folder under ~/.claude/projects, named after the folder the conversation started in. */
+  folder: string;
+  sessionId: string;
+  file: string;
+  mtimeMs: number;
+}
+
 /**
- * The transcripts of the given conversations written since `since`, newest
- * first. Claude Code files a conversation under the folder it started in, and
- * a worktree is another folder of the same project, so every folder is looked
- * in rather than the project's own.
+ * Every conversation transcript written since `since`, one per file; a
+ * subagent's transcript is not one. The folders the summary and lesson
+ * providers run their own `claude` in are left out.
  */
-function recentTranscripts(projectsDir: string, sessionIds: ReadonlySet<string>, since: number): Array<{ sessionId: string; file: string }> {
-  if (sessionIds.size === 0) return [];
-  const newest = new Map<string, { sessionId: string; file: string; mtimeMs: number }>();
+export function transcriptsWrittenSince(projectsDir: string, since: number): TranscriptFile[] {
+  const transcripts: TranscriptFile[] = [];
   let folders: string[] = [];
   try {
     folders = fs.readdirSync(projectsDir);
@@ -291,14 +297,41 @@ function recentTranscripts(projectsDir: string, sessionIds: ReadonlySet<string>,
       continue;
     }
     for (const name of names) {
-      const sessionId = name.endsWith('.jsonl') ? name.slice(0, -'.jsonl'.length) : '';
-      if (!sessionIds.has(sessionId)) continue;
+      if (!name.endsWith('.jsonl')) continue;
       const file = path.join(projectsDir, folder, name);
       const mtimeMs = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-      if (mtimeMs >= since && mtimeMs > (newest.get(sessionId)?.mtimeMs ?? 0)) newest.set(sessionId, { sessionId, file, mtimeMs });
+      if (mtimeMs >= since) transcripts.push({ folder, sessionId: name.slice(0, -'.jsonl'.length), file, mtimeMs });
     }
   }
-  return [...newest.values()].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_CONVERSATIONS);
+  return transcripts;
+}
+
+/**
+ * The transcripts of the given conversations written since `since`, newest
+ * first. Claude Code files a conversation under the folder it started in, and
+ * a worktree is another folder of the same project, so every folder is looked
+ * in rather than the project's own.
+ */
+function recentTranscripts(projectsDir: string, sessionIds: ReadonlySet<string>, since: number): Array<{ sessionId: string; file: string }> {
+  if (sessionIds.size === 0) return [];
+  const newest = new Map<string, TranscriptFile>();
+  for (const transcript of transcriptsWrittenSince(projectsDir, since)) {
+    if (!sessionIds.has(transcript.sessionId)) continue;
+    if (transcript.mtimeMs > (newest.get(transcript.sessionId)?.mtimeMs ?? 0)) newest.set(transcript.sessionId, transcript);
+  }
+  return [...newest.values()]
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, MAX_CONVERSATIONS)
+    .map(({ sessionId, file }) => ({ sessionId, file }));
+}
+
+/** The conversations SessionStart registered for the project, which it does before it opens the store. */
+export function projectSessionIds(homeDir: string, projectHash: string): Set<string> {
+  return new Set(
+    Object.entries(loadSessionRegistry({ homeDir }).sessions)
+      .filter(([, entry]) => entry.projectHash === projectHash)
+      .map(([sessionId]) => sessionId)
+  );
 }
 
 /** When each stored event of the given conversations happened, per conversation, in order. */
@@ -343,11 +376,7 @@ export function gatherCaptureFacts(input: {
   const since = (input.now ?? new Date()).getTime() - RECENT_DAYS * 24 * 60 * 60_000;
   const memoryRoot = path.join(homeDir, '.claude-code', 'memory');
 
-  const sessionIds = new Set(
-    Object.entries(loadSessionRegistry({ homeDir }).sessions)
-      .filter(([, entry]) => entry.projectHash === input.projectHash)
-      .map(([sessionId]) => sessionId)
-  );
+  const sessionIds = projectSessionIds(homeDir, input.projectHash);
   const typed = new Map<string, number[]>();
   for (const { sessionId, file } of recentTranscripts(path.join(homeDir, '.claude', 'projects'), sessionIds, since)) {
     const times = typedRequestTimes(file, sessionId);
