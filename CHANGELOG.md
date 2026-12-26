@@ -8,9 +8,11 @@
 
 ## [Unreleased]
 
+## [2.5.31] - 2026-12-26
+
 ### Fixed
 
-- fix(hooks): answer a prompt within 3 s and store tool calls in the background ([#355](https://github.com/buzzni/claude-memory-layer/pull/355))
+- fix(hooks): answer a prompt within 3 s and store tool calls in the background (2.5.31) ([#355](https://github.com/buzzni/claude-memory-layer/pull/355))
 
 ## [2.5.30] - 2026-12-26
 

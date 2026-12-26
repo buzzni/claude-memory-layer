@@ -47,7 +47,7 @@ SQLite is the canonical source of truth and LanceDB is a derived accelerator tha
 | Stop | Stores the assistant's response and asks the semantic daemon for a [session summary](#session-summaries) |
 | SessionEnd | Finishes the session (summary and storage) |
 
-Claude Code waits for a hook before it goes on, except for PostToolUse and PostToolUseFailure, which are registered `async`: they store the call and return nothing, so the agent has nothing to wait for. A call's turn is read before the store is opened, so a call still being stored when the next prompt starts keeps the turn it ran in. Claude Code ends a hook that is still running when it exits, so a call being stored at that moment is not stored. UserPromptSubmit is registered with a `timeout` of 10 s (see the time limit under [Retrieving memories](#retrieving-memories)). An install made before 2.5.30 gets both by running `claude-memory-layer install` again; the plugin picks them up when it updates.
+Claude Code waits for a hook before it goes on, except for PostToolUse and PostToolUseFailure, which are registered `async`: they store the call and return nothing, so the agent has nothing to wait for. A call's turn is read before the store is opened, so a call still being stored when the next prompt starts keeps the turn it ran in. Claude Code ends a hook that is still running when it exits, so a call being stored at that moment is not stored. UserPromptSubmit is registered with a `timeout` of 10 s (see the time limit under [Retrieving memories](#retrieving-memories)). An install made before 2.5.31 gets both by running `claude-memory-layer install` again; the plugin picks them up when it updates.
 
 ## Failed tool calls
 
