@@ -61,7 +61,7 @@ function writtenSince(file: string, since: Date): boolean {
   return (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= since.getTime();
 }
 
-function transcriptFiles(homeDir: string, since: Date): string[] {
+export function transcriptFiles(homeDir: string, since: Date): string[] {
   const root = path.join(homeDir, '.claude', 'projects');
   if (!fs.existsSync(root)) return [];
   return (fs.readdirSync(root, { recursive: true }) as string[])

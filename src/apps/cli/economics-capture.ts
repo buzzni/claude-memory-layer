@@ -53,15 +53,12 @@ function add(counts: CaptureCounts, saved: boolean): void {
   if (saved) counts.saved += 1;
 }
 
-export function readTypedRequests(
-  files: string[],
-  window: { since: Date; until: Date },
-  memoryRoot: string
-): { capture: EconomicsCapture; followUps: TranscriptFollowUps } {
-  const since = window.since.getTime();
-  const until = window.until.getTime();
-
-  // A conversation can have files in more than one folder; a request is counted once.
+/**
+ * Every request people typed in the given transcripts, per conversation, oldest
+ * first. A conversation can have files in more than one folder; a request is
+ * counted once.
+ */
+export function typedRequestsByConversation(files: string[]): Map<string, TypedRequest[]> {
   const conversations = new Map<string, Map<number, TypedRequest>>();
   for (const file of files) {
     if (file.split(path.sep).includes('subagents') || isProviderScratchProjectDir(path.basename(path.dirname(file)))) continue;
@@ -72,6 +69,17 @@ export function readTypedRequests(
     }
     conversations.set(sessionId, requests);
   }
+  return new Map([...conversations].map(([sessionId, requests]) => [sessionId, [...requests.values()].sort((a, b) => a.at - b.at)]));
+}
+
+export function readTypedRequests(
+  files: string[],
+  window: { since: Date; until: Date },
+  memoryRoot: string
+): { capture: EconomicsCapture; followUps: TranscriptFollowUps } {
+  const since = window.since.getTime();
+  const until = window.until.getTime();
+  const conversations = typedRequestsByConversation(files);
 
   const followUps: TranscriptFollowUps = {
     conversations: 0,
@@ -80,8 +88,7 @@ export function readTypedRequests(
   };
   const hashes = new Map<string, string>();
   const byStore = new Map<string, Array<{ sessionId: string; times: number[] }>>();
-  for (const [sessionId, requestsByTime] of conversations) {
-    const requests = [...requestsByTime.values()].sort((a, b) => a.at - b.at);
+  for (const [sessionId, requests] of conversations) {
     const inWindow = requests.filter((request) => request.at >= since && request.at < until);
     if (inWindow.length === 0) continue;
 
