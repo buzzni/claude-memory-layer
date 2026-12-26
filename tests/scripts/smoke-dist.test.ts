@@ -7,7 +7,8 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { HOOK_ENTRIES } from '../../scripts/build.js';
-import { PLUGIN_HOOKS } from '../../src/apps/cli/claude-settings-hooks.js';
+import { getHooksConfig, PLUGIN_HOOKS } from '../../src/apps/cli/claude-settings-hooks.js';
+import { getCodexMemoryHooks } from '../../src/apps/cli/codex-hooks-config.js';
 import { tsxArgs, tsxCommand } from '../helpers/tsx-process.js';
 
 const smokeScript = path.join(process.cwd(), 'scripts', 'smoke-dist.ts');
@@ -30,12 +31,37 @@ function hookBody(output: string) {
   return `process.stdin.resume(); process.stdin.on('end', () => process.stdout.write(${JSON.stringify(output)}));\n`;
 }
 
+/**
+ * The CLI of a package: its version, and the two installs. Each install writes
+ * the file a real one writes, with the hook commands the real builders make
+ * for `node`.
+ */
+function cliBody(root: string, { version = '9.9.9', node = process.execPath } = {}) {
+  const dist = path.join(root, 'dist');
+  const files = {
+    install: ['.claude', 'settings.json', JSON.stringify({ hooks: getHooksConfig(dist, node) })],
+    'codex hooks install': ['.codex', 'hooks.json', JSON.stringify({ hooks: getCodexMemoryHooks(dist, node) })]
+  };
+  return `
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') console.log(${JSON.stringify(version)});
+const file = ${JSON.stringify(files)}[args];
+if (file) {
+  mkdirSync(join(homedir(), file[0]), { recursive: true });
+  writeFileSync(join(homedir(), file[0], file[1]), file[2]);
+}
+`;
+}
+
 /** A package root whose dist/ starts the way the real bundles do. */
 function createFixture() {
   const root = mkdtempSync(path.join(tmpdir(), 'cml-dist-smoke-fixture-'));
   roots.push(root);
   writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module', version: '9.9.9' }), 'utf8');
-  writeBundle(root, 'cli/index.js', "if (process.argv[2] === '--version') console.log('9.9.9');\n");
+  writeBundle(root, 'cli/index.js', cliBody(root));
   writeBundle(root, 'mcp/index.js', `
 process.stdin.setEncoding('utf8');
 process.stdin.once('data', (line) => {
@@ -72,6 +98,49 @@ describe('dist smoke', () => {
     }
   });
 
+  // What 2.5.28 and earlier registered. A session whose PATH starts with another
+  // Node then ran every hook with it; the hooks exited 0 and stored nothing.
+  describe('fails a dist whose installs register the hooks as `node`', () => {
+    let result: SpawnSyncReturns<string>;
+
+    beforeAll(() => {
+      const root = createFixture();
+      writeBundle(root, 'cli/index.js', cliBody(root, { node: 'node' }));
+      result = runSmoke(root);
+    }, SMOKE_RUN_TIMEOUT_MS);
+
+    it.runIf(process.platform !== 'win32').each([
+      ['a Claude Code hook', 'FAIL dist/hooks/session-start.js'],
+      ['a Codex hook', 'FAIL dist/hooks/codex-session-end.js']
+    ])('%s ran with the node first on PATH instead of the one that installed it', (_case, label) => {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(label);
+      const report = result.stderr.slice(result.stderr.indexOf(label)).split(/\nFAIL /)[0];
+      expect(report).toContain('started by the node first on PATH');
+    });
+  });
+
+  describe('fails a dist whose installs register nothing', () => {
+    let result: SpawnSyncReturns<string>;
+
+    beforeAll(() => {
+      const root = createFixture();
+      writeBundle(root, 'cli/index.js', "if (process.argv[2] === '--version') console.log('9.9.9'); else process.exitCode = 1;\n");
+      result = runSmoke(root);
+    }, SMOKE_RUN_TIMEOUT_MS);
+
+    it.each([
+      ['the Claude Code install fails', 'FAIL dist/cli/index.js install exits 0', 'exit=1'],
+      ['the Codex install fails', 'FAIL dist/cli/index.js codex hooks install exits 0', 'exit=1'],
+      ['a hook has no registered command to run', 'FAIL dist/hooks/stop.js is registered by an install', 'no command']
+    ])('%s', (_case, label, detail) => {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(label);
+      const report = result.stderr.slice(result.stderr.indexOf(label)).split(/\nFAIL /)[0];
+      expect(report).toContain(detail);
+    });
+  });
+
   // The smoke reports every check on its own, so one run over a dist with one
   // broken entry point of each kind shows that each kind is caught.
   describe('fails a dist where', () => {
@@ -81,7 +150,7 @@ describe('dist smoke', () => {
       const root = createFixture();
       // A library bundle no entry point runs: only the syntax check reaches it (#198).
       writeBundle(root, 'core/index.js', "import { createRequire } from 'module';\nexport const ready = createRequire;\n");
-      writeBundle(root, 'cli/index.js', "console.log('0.0.0');\n");
+      writeBundle(root, 'cli/index.js', cliBody(root, { version: '0.0.0' }));
       writeBundle(root, 'services/host-check.js', "console.log('codex:store_binding');process.exitCode = 1;\n");
       writeBundle(root, 'mcp/index.js', 'process.exit(1);\n');
       writeBundle(root, 'hooks/post-tool-use-failure.js', "console.log('{}'); process.exitCode = 1;\n");
