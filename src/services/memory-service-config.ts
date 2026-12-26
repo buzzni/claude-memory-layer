@@ -64,7 +64,7 @@ export const DISABLED_MEMORY_OPERATIONS_CONFIG: MemoryOperationsConfig = {
   enabled: false,
   facets: { enabled: true },
   actions: { enabled: true },
-  retention: { enabled: false, policyVersion: 'v1' },
+  retention: { enabled: false, policyVersion: 'v1', toolOutput: { enabled: false, olderThanDays: 90 } },
   graphExpansion: { enabled: false, maxHops: 1 },
   codifyLite: { enabled: false },
   lessons: { enabled: false },

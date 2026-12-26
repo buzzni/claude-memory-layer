@@ -87,6 +87,10 @@ exports[`core/types schema defaults > fills the same defaults for undefined and 
         "retention": {
           "enabled": false,
           "policyVersion": "v1",
+          "toolOutput": {
+            "enabled": false,
+            "olderThanDays": 90,
+          },
         },
         "sessionSummaryRefresh": {
           "enabled": true,
@@ -223,6 +227,10 @@ exports[`core/types schema defaults > fills the same defaults for undefined and 
       "retention": {
         "enabled": false,
         "policyVersion": "v1",
+        "toolOutput": {
+          "enabled": false,
+          "olderThanDays": 90,
+        },
       },
       "sessionSummaryRefresh": {
         "enabled": true,
@@ -284,6 +292,10 @@ exports[`core/types schema defaults > fills the same defaults for undefined and 
       "retention": {
         "enabled": false,
         "policyVersion": "v1",
+        "toolOutput": {
+          "enabled": false,
+          "olderThanDays": 90,
+        },
       },
       "sessionSummaryRefresh": {
         "enabled": true,

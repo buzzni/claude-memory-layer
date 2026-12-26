@@ -87,6 +87,7 @@ import { getDefaultMcpServerEntry, installMcpServer } from './mcp-install.js';
 import { readMcpClientConfigs } from './mcp-client-config.js';
 import {
   checkCapturePolicy,
+  checkToolOutputRetention,
   checkEmbeddingBackend,
   checkHooksInstalled,
   checkHostIngestion,
@@ -117,6 +118,8 @@ import {
 } from './doctor.js';
 import { repairEmbeddingBackend, runDoctor } from './doctor-fix.js';
 import { loadCapturePolicy } from '../../adapters/claude/hooks/capture-policy.js';
+import { loadMemoryOperationsConfig } from '../../services/operations-config-loader.js';
+import { DISABLED_MEMORY_OPERATIONS_CONFIG } from '../../services/memory-service-config.js';
 import { listPendingSessionEndJobs } from '../../adapters/claude/hooks/session-end-pending.js';
 import {
   inspectPluginHookTargets,
@@ -1312,6 +1315,7 @@ program
       checkSummaryProvider(gatherSummaryProviderFacts()),
       checkProviderBreaker(gatherProviderBreakerFacts()),
       checkCapturePolicy(loadCapturePolicy()),
+      checkToolOutputRetention(loadToolOutputRetentionPolicy()),
       checkPathConsistency('claude-memory-layer', process.env.PATH ?? ''),
       checkPathConsistency('claude-memory-layer-mcp', process.env.PATH ?? ''),
       ...readMcpClientConfigs({ cwd: process.cwd() })
@@ -2963,6 +2967,11 @@ retrievalCommand
       process.exit(1);
     }
   });
+
+/** operations.json `retention.toolOutput`; off when the file is absent or invalid. */
+function loadToolOutputRetentionPolicy() {
+  return loadMemoryOperationsConfig()?.retention.toolOutput ?? DISABLED_MEMORY_OPERATIONS_CONFIG.retention.toolOutput;
+}
 
 const retentionCommand = program
   .command('retention')

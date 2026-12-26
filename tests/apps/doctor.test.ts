@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   checkCapturePolicy,
+  checkToolOutputRetention,
   checkEmbeddingBackend,
   checkHooksInstalled,
   checkHostRuntime,
@@ -908,6 +909,23 @@ describe('checkCapturePolicy', () => {
     );
     expect(checkCapturePolicy({ skipSubagentTypes: ['*'] }).detail).toBe(
       'tool calls inside any subagent or in-process teammate are not stored; memory-audit counts them'
+    );
+  });
+});
+
+describe('checkToolOutputRetention', () => {
+  it('reports tool output kept in full by default', () => {
+    expect(checkToolOutputRetention({ enabled: false, olderThanDays: 90 })).toEqual({
+      name: 'tool-output-retention',
+      status: 'pass',
+      detail: 'off: tool output is kept in full (operations.json retention.toolOutput not enabled)'
+    });
+  });
+
+  it('names the age, the cutoff and that only the command trims', () => {
+    expect(checkToolOutputRetention({ enabled: true, olderThanDays: 30 }, new Date('2026-12-26T12:00:00.000Z')).detail).toBe(
+      'on: tool output older than 30 days (before 2026-11-26) is trimmed to its head and tail when you run '
+        + '`retention trim-tool-output --apply`; nothing trims it automatically'
     );
   });
 });
