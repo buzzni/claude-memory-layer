@@ -4,6 +4,10 @@ import * as path from 'path';
 export interface ClaudeHookCommand {
   type: string;
   command: string;
+  /** Seconds after which Claude Code ends the hook and goes on without it. */
+  timeout?: number;
+  /** Claude Code does not wait for the hook to finish. */
+  async?: boolean;
 }
 
 export interface ClaudeHookEntry {
@@ -63,6 +67,24 @@ export type PluginHookName = keyof typeof PLUGIN_HOOKS;
 export const PLUGIN_HOOK_MATCHERS: Partial<Record<PluginHookName, string>> = {
   // The edit tools PRE_TOOL_USE_EDIT_TOOLS lists (src/adapters/claude/hooks/pre-tool-use.ts).
   PreToolUse: 'Write|Edit|MultiEdit|NotebookEdit'
+};
+
+/**
+ * How Claude Code runs the hooks it should not wait for as it does by default.
+ * Mirrored in .claude-plugin/hooks.json.
+ *
+ * The prompt waits for UserPromptSubmit. The hook stops on its own clock
+ * (CLAUDE_MEMORY_PROMPT_BUDGET_MS), but it reads that clock between steps, and
+ * one statement waiting on a locked store is a single step. `timeout`
+ * (seconds) ends a hook stuck there, and the prompt goes on without memories.
+ *
+ * The tool hooks store the call and return nothing, so the agent has nothing
+ * to wait for.
+ */
+export const PLUGIN_HOOK_RUN_OPTIONS: Partial<Record<PluginHookName, Pick<ClaudeHookCommand, 'timeout' | 'async'>>> = {
+  UserPromptSubmit: { timeout: 10 },
+  PostToolUse: { async: true },
+  PostToolUseFailure: { async: true }
 };
 
 export type ClaudeHookTargetStatus = 'current' | 'missing' | 'missing-target' | 'different-target' | 'unverifiable';
@@ -197,7 +219,8 @@ export function getHooksConfig(pluginPath: string, nodePath?: string): ClaudeSet
       hooks: [
         {
           type: 'command',
-          command: buildHookCommand(pluginPath, fileName, nodePath)
+          command: buildHookCommand(pluginPath, fileName, nodePath),
+          ...PLUGIN_HOOK_RUN_OPTIONS[hookName]
         }
       ]
     }
