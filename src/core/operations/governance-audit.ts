@@ -28,7 +28,8 @@ export const MEMORY_GOVERNANCE_AUDIT_OPERATIONS = [
   'memory_asset_grant_set',
   'event_delete',
   'session_reimport',
-  'credential_redact'
+  'credential_redact',
+  'tool_output_trim'
 ] as const;
 
 export type MemoryGovernanceAuditOperation = typeof MEMORY_GOVERNANCE_AUDIT_OPERATIONS[number];
