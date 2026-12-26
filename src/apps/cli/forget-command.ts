@@ -133,9 +133,8 @@ export async function runForgetBefore(
 
     let vacuumed = false;
     try {
-      // VACUUM rewrites the database through the WAL; the checkpoint hands the space back.
-      store.getDatabase().exec('VACUUM');
-      store.getDatabase().exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      // Hands the space back, and keeps the full-text indexes, which find rows by rowid, valid.
+      await store.vacuum();
       vacuumed = true;
     } catch (error) {
       warnings.push(`VACUUM skipped; file space is reclaimed on a later vacuum: ${error instanceof Error ? error.message : String(error)}`);

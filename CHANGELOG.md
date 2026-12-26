@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+## [2.5.31] - 2026-12-26
+
+### Added
+
+- feat(retention): opt-in trimming of old tool output to its head and tail (retention trim-tool-output) ([#362](https://github.com/buzzni/claude-memory-layer/pull/362))
+- feat(mcp): embed search queries through the semantic daemon instead of loading a model in every MCP server ([#363](https://github.com/buzzni/claude-memory-layer/pull/363))
+- feat(store): full-text indexes that read event text from events instead of keeping a copy (repair search-index) ([#364](https://github.com/buzzni/claude-memory-layer/pull/364))
+
 ## [2.5.30] - 2026-12-26
 
 ### Added

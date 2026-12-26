@@ -35,7 +35,7 @@ async function storedCopies(input: MemoryEventInput): Promise<{ row: string; fts
 
   const db = store.getDatabase();
   const row = (db.prepare('SELECT content FROM events WHERE id = ?').get(eventId) as { content: string }).content;
-  const fts = (db.prepare('SELECT content FROM events_fts WHERE event_id = ?').get(eventId) as { content: string }).content;
+  const fts = (db.prepare('SELECT content FROM events_fts WHERE rowid = (SELECT rowid FROM events WHERE id = ?)').get(eventId) as { content: string }).content;
   const mirrorFile = buildMirrorPath(root, { ...input, id: eventId! } as Parameters<typeof buildMirrorPath>[1]);
   // The mirror append is fire-and-forget: wait for the whole entry (#281).
   const mirror = await vi.waitFor(() => {

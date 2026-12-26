@@ -30,13 +30,30 @@ describe('conversation full-text index', () => {
   const found = async (query: string, limit = 10, options?: Parameters<SQLiteEventStore['keywordSearch']>[2]) =>
     (await store.keywordSearch(query, limit, options)).map((row) => row.event.content);
   const indexed = () => store.getDatabase()
-    .prepare('SELECT content FROM events_conversation_fts ORDER BY rowid').pluck().all() as string[];
-  /** The store as 2.5.18 left it. */
+    .prepare('SELECT e.content FROM events_conversation_fts_docsize d JOIN events e ON e.rowid = d.id ORDER BY d.id')
+    .pluck().all() as string[];
+  /** The store as 2.5.18 left it: a full index with its own copy of the text, and no conversation index. */
   const removeIndex = () => store.getDatabase().exec(`
     DROP TRIGGER events_conversation_fts_insert;
     DROP TRIGGER events_conversation_fts_delete;
     DROP TRIGGER events_conversation_fts_update;
     DROP TABLE events_conversation_fts;
+    DROP TRIGGER events_fts_insert;
+    DROP TRIGGER events_fts_delete;
+    DROP TRIGGER events_fts_update;
+    DROP TABLE events_fts;
+    CREATE VIRTUAL TABLE events_fts USING fts5(content, event_id UNINDEXED, tokenize='porter unicode61');
+    CREATE TRIGGER events_fts_insert AFTER INSERT ON events BEGIN
+      INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
+    END;
+    CREATE TRIGGER events_fts_delete AFTER DELETE ON events BEGIN
+      DELETE FROM events_fts WHERE rowid = OLD.rowid;
+    END;
+    CREATE TRIGGER events_fts_update AFTER UPDATE ON events BEGIN
+      DELETE FROM events_fts WHERE rowid = OLD.rowid;
+      INSERT INTO events_fts(rowid, content, event_id) VALUES (NEW.rowid, NEW.content, NEW.id);
+    END;
+    INSERT INTO events_fts(rowid, content, event_id) SELECT rowid, content, id FROM events;
   `);
 
   beforeEach(async () => {
@@ -137,7 +154,11 @@ describe('conversation full-text index', () => {
   it('is rebuilt together with the full index', async () => {
     await add('agent_response', 'rollback answer');
     await add('tool_observation', 'rollback tool output');
-    store.getDatabase().exec('DELETE FROM events_fts; DELETE FROM events_conversation_fts');
+    // Indexes that read from events are emptied with 'delete-all': a DELETE would remove rows they never held.
+    store.getDatabase().exec(`
+      INSERT INTO events_fts(events_fts) VALUES ('delete-all');
+      INSERT INTO events_conversation_fts(events_conversation_fts) VALUES ('delete-all');
+    `);
 
     await store.rebuildFtsIndex();
 

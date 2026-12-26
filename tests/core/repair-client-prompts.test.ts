@@ -44,7 +44,7 @@ describe('client prompt repair', () => {
     expect(backup.prepare("SELECT content FROM events WHERE id='a'").pluck().get()).toContain('PocketBase');
     backup.close();
     const db = createSQLiteDatabase(file, { readonly: true });
-    expect(db.prepare("SELECT event_id FROM events_fts WHERE events_fts MATCH 'PocketBase' ORDER BY event_id").pluck().all()).toEqual(['c','d']);
+    expect(db.prepare("SELECT e.id FROM events_fts f JOIN events e ON e.rowid = f.rowid WHERE events_fts MATCH 'PocketBase' ORDER BY e.id").pluck().all()).toEqual(['c','d']);
     expect(db.prepare("SELECT count(*) FROM events WHERE content='요청'").pluck().get()).toBe(2);
     expect(db.prepare("SELECT count(*) FROM embedding_outbox WHERE content='요청'").pluck().get()).toBe(2);
     expect(db.prepare('SELECT count(*) FROM event_dedup').pluck().get()).toBe(1);

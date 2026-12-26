@@ -249,6 +249,7 @@ snapshots mask absolute paths and credential-looking values, so a version restor
 | `vector compact --apply`, `repair prune-tool-observation-vectors --apply` | Compact vector tables; delete `tool_observation` vectors | Yes | No |
 | `repair backfill-vectors --apply` | Only adds. For each event semantic search cannot reach: copies its vector from an unread `event_vectors_*` table when the current model made it and the event text is unchanged, otherwise queues the event for embedding | Yes: vectors are rebuilt from SQLite | No |
 | `repair drop-spare-vectors --apply` | Drops the `event_vectors_*` tables, which search does not read. Refuses unless every event worth searching has a searchable vector or is waiting for the embedding worker, since until `repair backfill-vectors` such a table could hold an event's only vector | **No** | No |
+| `repair search-index --apply [--vacuum]` | Replaces the full-text indexes that keep their own copy of event text with ones that read it from `events`; search answers stay the same. `--vacuum` then drops the old copies and runs VACUUM ([below](#full-text-index-that-keeps-a-copy-of-event-text)) | Not needed: no event or text is removed, and a delete rebuilds the indexes | No |
 | `repair supersede-session-summaries --apply` | In each session with two or more visible summaries, hides all but one the way a [summary refresh](HOW_IT_WORKS.md#session-summaries) does ([below](#older-sessions-with-more-than-one-summary)) | Yes: the hidden rows, their text and vectors stay; clearing `quarantine.status` shows one again | Yes, a `quarantine` row per hidden summary (no text) |
 | `retention audit` | Nothing; reads a read-only snapshot | — | — |
 | `retention apply-lifecycle` | Writes retention scores; deletes no events | Yes | Yes |
@@ -496,6 +497,38 @@ Known limits:
 - The mirror it rewrites is the store's. Copies older versions wrote under a project directory's `memory/` are not
   touched and can still hold the credential (#274); see
   [Old copies of event text in project directories](#old-copies-of-event-text-in-project-directories).
+
+## Full-text index that keeps a copy of event text
+
+Stores created by 2.5.30 and before have full-text indexes (`events_fts`, `events_conversation_fts`) that each keep
+their own copy of every event's text: 1.2 GB of a 3.1 GB store measured. Newer versions create indexes that read the
+text from `events`, and leave an older store's indexes as they are, since rebuilding them takes minutes and every hook
+opens the store. Convert a store once, after every install on the machine runs this version:
+
+```bash
+claude-memory-layer repair search-index --project /path/to/project                   # preview
+claude-memory-layer repair search-index --project /path/to/project --apply           # convert
+claude-memory-layer repair search-index --project /path/to/project --apply --vacuum  # convert, then shrink the file
+```
+
+- **The preview writes nothing.** It shows the index layout, the number of events and about how much VACUUM can free
+  (it reads the size of the old tables, which takes some seconds on a large store).
+- **Hooks keep writing during `--apply`.** The new indexes are built beside the old ones in write transactions sized to
+  take about 200 ms, with their own triggers, so events stored meanwhile are indexed too; one short transaction then
+  swaps them in. Until then the old indexes answer every search. On the 3.1 GB store (225 000 events) it took 90 s,
+  and a writer inserting every 20 ms waited at most 1.3 s for the lock (a hook waits up to 5 s); 300 000 smaller
+  synthetic events took 14 s. If it is stopped, running it again continues where it stopped.
+- **The file does not shrink without `--vacuum`.** The swapped-out copies stay in the file, and the new index is added
+  (the 3.1 GB store grew to 3.4 GB). `--vacuum` drops the old copies and runs VACUUM, which rewrites the whole file:
+  it **needs free disk about the size of the store** (the command refuses before changing anything otherwise) and
+  **blocks every writer until it finishes**, so hooks that try to store an event meanwhile give up after 5 s. On the
+  3.1 GB store it took 35 s and left 1.86 GB; run it when no session is working. A later `--apply --vacuum` on a
+  converted store only vacuums.
+- **Deletes convert too.** `forget`, `import --force` and the other deletes rebuild both indexes inside their own
+  transaction, as before; they now build the new layout.
+- **Older versions on a converted store** (another install on the same machine that was not upgraded) store events as
+  before, but their keyword search fails and falls back to a slower `LIKE` scan, and a delete they run rebuilds the old
+  layout. Upgrade every install first.
 
 ## Older sessions with more than one summary
 

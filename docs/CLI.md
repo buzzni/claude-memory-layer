@@ -88,6 +88,12 @@ claude-memory-layer maintenance uninstall
 claude-memory-layer project scope-audit --days 7
 claude-memory-layer project scope-audit --days 7 --json
 
+# once after upgrading: make the full-text index read event text instead of keeping a copy
+# (dry-run; convert while hooks keep writing; then drop the old copies and VACUUM, which blocks writers)
+claude-memory-layer repair search-index --project /path/to/project
+claude-memory-layer repair search-index --project /path/to/project --apply
+claude-memory-layer repair search-index --project /path/to/project --apply --vacuum
+
 # once after upgrading: keep one visible summary per older session (dry-run, then apply)
 claude-memory-layer repair supersede-session-summaries --project /path/to/project
 claude-memory-layer repair supersede-session-summaries --project /path/to/project --apply
