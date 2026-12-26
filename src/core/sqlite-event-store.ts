@@ -5,7 +5,7 @@ import { retrievalRollout } from './retrieval-rollout.js';
  * Primary store for hooks - WAL mode enables concurrent access
  */
 
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import {
   EventType,
   MemoryEvent,
@@ -28,12 +28,17 @@ import { makeCanonicalKey, makeDedupeKey } from './canonical-key.js';
 import { generateCitationId } from './citation-generator.js';
 import { buildFtsMatchQuery } from './fts-match-query.js';
 import {
+  CONVERSION_LEFTOVER_TABLES,
+  convertEventsFtsToExternalContent,
+  dropRetiredEventsFts,
   ensureEventsFtsTables,
   eventsFtsLayout,
   EXTERNAL_EVENTS_FTS_DDL,
   EXTERNAL_EVENTS_FTS_POPULATE,
   FTS_TRIGGERS,
-  type EventsFtsLayout
+  type EventsFtsLayout,
+  type FullTextConversionOptions,
+  type FullTextConversionResult
 } from './events-fts-layout.js';
 import * as nodePath from 'path';
 import { hashProjectPath, hashProjectPathIgnoringMarker } from './registry/project-path.js';
@@ -4830,13 +4835,14 @@ export class SQLiteEventStore {
    * with `no such column: T.event_id` on synthetic deletes. Safe to call inside
    * a transaction (pure DDL + INSERT...SELECT, no transaction control).
    * The new tables read their text from `events`, so a store with the old
-   * content-copy tables is converted here.
+   * content-copy tables is converted here, as is an unfinished conversion.
    */
   private recreateEventsFtsTable(): void {
     this.dropFtsTriggers();
     sqliteExec(this.db, `
       DROP TABLE IF EXISTS events_fts;
       DROP TABLE IF EXISTS events_conversation_fts;
+      ${CONVERSION_LEFTOVER_TABLES.map((table) => `DROP TABLE IF EXISTS ${table};`).join('\n      ')}
       ${EXTERNAL_EVENTS_FTS_DDL}
       ${EXTERNAL_EVENTS_FTS_POPULATE}
     `);
@@ -4846,6 +4852,43 @@ export class SQLiteEventStore {
   async fullTextIndexLayout(): Promise<EventsFtsLayout> {
     await this.initialize();
     return eventsFtsLayout(this.db);
+  }
+
+  /**
+   * Convert content-copy full-text indexes to external content in short write
+   * transactions, so hooks writing meanwhile wait at most one batch. Does nothing
+   * for a store that is already converted.
+   */
+  async convertFullTextIndexes(options?: FullTextConversionOptions): Promise<FullTextConversionResult> {
+    await this.initialize();
+    if (this.readOnly) throw new Error('Converting the full-text indexes needs a writable store');
+    return convertEventsFtsToExternalContent(this.db, options);
+  }
+
+  /**
+   * Drop the old full-text copies a conversion left, VACUUM, then hand the
+   * space back to the filesystem. It rewrites the whole
+   * file: it needs about as much free disk as the store and holds the write
+   * lock until it is done, so it only runs when someone asks for it. The
+   * full-text indexes find rows by rowid, which VACUUM may renumber in a table
+   * without an INTEGER PRIMARY KEY (SQLite keeps them in practice); if it ever
+   * does, the indexes are rebuilt.
+   */
+  async vacuum(): Promise<void> {
+    await this.initialize();
+    dropRetiredEventsFts(this.db);
+    const before = this.rowidDigest();
+    this.db.exec('VACUUM');
+    if (this.rowidDigest() !== before) this.db.transaction(() => this.recreateEventsFtsTable()).immediate();
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  }
+
+  private rowidDigest(): string {
+    const hash = createHash('sha256');
+    for (const row of this.db.prepare('SELECT rowid, id FROM events ORDER BY rowid').raw().iterate()) {
+      hash.update(`${(row as unknown[])[0]}\u0000${(row as unknown[])[1]}\u0001`);
+    }
+    return hash.digest('hex');
   }
 
   async rebuildFtsIndex(): Promise<number> {

@@ -197,6 +197,106 @@ describe('full-text indexes that keep no copy of the event text', () => {
     expect(await store.keywordSearch('item3', 5, { includeToolObservations: true })).toEqual([]);
   });
 
+  it('converts a store with the old indexes without changing any search answer', async () => {
+    await seed(200);
+    makeContentCopyLayout(store.getDatabase());
+    await store.close();
+    store = await open();
+    const before = await answers();
+
+    const result = await store.convertFullTextIndexes({ batchRows: 37 });
+
+    expect(result).toMatchObject({ converted: true, rows: 200 });
+    expect(result.batches).toBeGreaterThan(1);
+    expect(await store.fullTextIndexLayout()).toBe('external-content');
+    const db = store.getDatabase();
+    // The old copies stay until a VACUUM, which drops them first.
+    expect(hasTable(db, 'events_fts_retired')).toBe(true);
+    expect(hasTable(db, 'events_conversation_fts_retired')).toBe(true);
+    expect(db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'events%fts%' AND name NOT LIKE '%retired%'
+      AND type IN ('table', 'trigger') ORDER BY name`).pluck().all()).toEqual([
+      'events_conversation_fts', 'events_conversation_fts_config', 'events_conversation_fts_data',
+      'events_conversation_fts_delete', 'events_conversation_fts_docsize', 'events_conversation_fts_idx',
+      'events_conversation_fts_insert', 'events_conversation_fts_update',
+      'events_fts', 'events_fts_config', 'events_fts_data', 'events_fts_delete', 'events_fts_docsize', 'events_fts_idx',
+      'events_fts_insert', 'events_fts_update'
+    ]);
+    expectIndexesMatchEvents(db);
+    expect(await answers()).toEqual(before);
+
+    const readOnly = await open({ readonly: true });
+    try {
+      expect(await answers(readOnly)).toEqual(before);
+    } finally {
+      await readOnly.close();
+    }
+    expect(await store.convertFullTextIndexes()).toMatchObject({ converted: false });
+    await store.vacuum();
+    expect(db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE '%retired%'`).pluck().all()).toEqual([]);
+    expect(await answers()).toEqual(before);
+  });
+
+  it('lets other processes write between batches, and indexes what they wrote', async () => {
+    await seed(120);
+    makeContentCopyLayout(store.getDatabase());
+    await store.close();
+    store = await open();
+    const other = await open();
+    const db = store.getDatabase();
+    const ids = db.prepare('SELECT id FROM events ORDER BY rowid').pluck().all() as string[];
+    let batch = 0;
+
+    try {
+      await store.convertFullTextIndexes({
+        batchRows: 25,
+        onBatch: async () => {
+          if (batch++ !== 0) return;
+          // Rows the conversion has not reached yet, and one it has.
+          await add('agent_response', 'zebra written meanwhile', 'session-9', other);
+          await add('tool_observation', 'zebra tool output meanwhile', 'session-9', other);
+          const otherDb = other.getDatabase();
+          otherDb.prepare('UPDATE events SET content = ? WHERE id = ?').run('okapi edited ahead', ids[100]);
+          otherDb.prepare('DELETE FROM events WHERE id = ?').run(ids[110]);
+          otherDb.prepare('UPDATE events SET content = ? WHERE id = ?').run('quagga edited behind', ids[3]);
+          otherDb.prepare(`UPDATE events SET event_type = 'agent_response' WHERE id = ?`).run(ids[102]);
+        }
+      });
+    } finally {
+      await other.close();
+    }
+
+    expectIndexesMatchEvents(db);
+    expect((await store.keywordSearch('zebra', 5)).map((row) => row.event.content)).toEqual(['zebra written meanwhile']);
+    expect((await store.keywordSearch('okapi', 5, { includeToolObservations: true })).map((row) => row.event.content))
+      .toEqual(['okapi edited ahead']);
+    expect((await store.keywordSearch('quagga', 5, { includeToolObservations: true })).map((row) => row.event.content))
+      .toEqual(['quagga edited behind']);
+  });
+
+  it('picks up after an interrupted conversion, and the old indexes answer until it finishes', async () => {
+    await seed(120);
+    makeContentCopyLayout(store.getDatabase());
+    await store.close();
+    store = await open();
+    const before = await answers();
+    let batch = 0;
+
+    await expect(store.convertFullTextIndexes({
+      batchRows: 25,
+      onBatch: () => { if (batch++ === 1) throw new Error('interrupted'); }
+    })).rejects.toThrow('interrupted');
+
+    expect(await store.fullTextIndexLayout()).toBe('content-copy');
+    expect(await answers()).toEqual(before);
+    await add('agent_response', 'zebra after the interruption');
+    await store.close();
+    store = await open();
+
+    expect(await store.convertFullTextIndexes({ batchRows: 25 })).toMatchObject({ converted: true });
+    expectIndexesMatchEvents(store.getDatabase());
+    expect((await store.keywordSearch('zebra', 5)).map((row) => row.event.content)).toEqual(['zebra after the interruption']);
+  });
+
   it('converts an old store when a delete rebuilds the indexes anyway, without changing any search answer', async () => {
     await seed(120);
     makeContentCopyLayout(store.getDatabase());
@@ -211,4 +311,21 @@ describe('full-text indexes that keep no copy of the event text', () => {
     expect(await answers()).toEqual(before);
   });
 
+  it('shrinks the file once converted and vacuumed, with the same answers', async () => {
+    await seed(1500, ` ${'lorem ipsum dolor sit amet '.repeat(40)}`);
+    makeContentCopyLayout(store.getDatabase());
+    await store.close();
+    store = await open();
+    await store.vacuum();
+    const sizeBefore = fs.statSync(dbPath).size;
+    const before = await answers();
+
+    await store.convertFullTextIndexes();
+    await store.vacuum();
+
+    const sizeAfter = fs.statSync(dbPath).size;
+    expect(sizeAfter).toBeLessThan(sizeBefore * 0.75);
+    expect(await answers()).toEqual(before);
+    expectIndexesMatchEvents(store.getDatabase());
+  });
 });
