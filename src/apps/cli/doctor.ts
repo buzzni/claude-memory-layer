@@ -29,6 +29,7 @@ import {
   hasPluginHooksInSettings,
   inspectPluginHookTargets,
   PLUGIN_HOOKS,
+  quoteShellWord,
   REQUIRED_HOOK_FILES,
   shellQuotePathForNode,
   type ClaudeSettingsWithHooks,
@@ -880,10 +881,6 @@ function inspectMcpTarget(
     if (!deps.existsImpl(server.command)) return { kind: 'missing-target', target: server.command };
   }
   return { kind: 'current' };
-}
-
-function quoteShellWord(word: string): string {
-  return /^[\w.@%+=:,/-]+$/.test(word) ? word : shellQuotePathForNode(word);
 }
 
 function mcpClientFix(

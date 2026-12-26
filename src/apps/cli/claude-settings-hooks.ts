@@ -115,12 +115,17 @@ function literalShellWords(command: string): string[] | null {
   return words;
 }
 
-function literalNodeTarget(command: string): string | null {
+/** The Node and the hook file of a plain `<node> <file>` command; null for anything else. */
+export function parseNodeHookCommand(command: string): { runtime: string; target: string } | null {
   const words = literalShellWords(command);
   if (!words || words.length !== 2 || !/^node(?:\.exe)?$/.test(path.basename(words[0]))) return null;
   // Relative targets depend on the invoking client's cwd, which this check
   // does not know. Wrappers, substitutions and Node flags remain unverified.
-  return path.isAbsolute(words[1]) ? words[1] : null;
+  return path.isAbsolute(words[1]) ? { runtime: words[0], target: words[1] } : null;
+}
+
+function literalNodeTarget(command: string): string | null {
+  return parseNodeHookCommand(command)?.target ?? null;
 }
 
 /** Compare registered CML targets to this CLI's installation, without writes. */
@@ -165,6 +170,11 @@ export function inspectPluginHookTargets(
 
 export function shellQuotePathForNode(filePath: string): string {
   return `'${filePath.replace(/'/g, `'\\''`)}'`;
+}
+
+/** `word` as one shell word: bare when nothing in it needs quoting, single-quoted otherwise. */
+export function quoteShellWord(word: string): string {
+  return /^[\w.@%+=:,/-]+$/.test(word) ? word : shellQuotePathForNode(word);
 }
 
 export function buildHookCommand(pluginPath: string, fileName: string): string {
