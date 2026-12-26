@@ -87,11 +87,12 @@ function allRows(db: Database.Database | ReturnType<SQLiteEventStore['getDatabas
 }
 
 function ftsMatches(store: SQLiteEventStore, word: string): string[] {
-  return sqliteAll<{ event_id: string }>(
+  // Joined on rowid so it reads the same with or without an event_id column in the index.
+  return sqliteAll<{ id: string }>(
     store.getDatabase(),
-    'SELECT event_id FROM events_fts WHERE events_fts MATCH ?',
+    'SELECT e.id FROM events_fts JOIN events e ON e.rowid = events_fts.rowid WHERE events_fts MATCH ?',
     [word]
-  ).map((row) => row.event_id);
+  ).map((row) => row.id);
 }
 
 describe('trimToolOutputContent', () => {
