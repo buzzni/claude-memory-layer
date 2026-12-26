@@ -132,6 +132,19 @@ cheaper. Run it with the same length of time before and after the change. It cov
   after a compaction and the file-view tokens spent on files seen before it. Start the window after the version with the
   experiment was installed; sessions from before it fall in both arms and narrow the difference.
 
+## Repeated instructions
+
+`claude-memory-layer audit repeats [--since <iso>] [--until <iso>] [--min-conversations <n>] [--format json]` lists the follow-ups
+of 80 characters or fewer that `audit economics` sorts as `routine`, `needs_permission` or `approval`, typed in at least 3
+(default) Claude Code conversations of the window (default the last 14 days). The same wording with other spacing, punctuation or
+case counts once. A conversation's first request is the work itself and is not counted; subagents and non-interactive runs are
+left out.
+
+For each kind that repeats it prints one line a work agreement could hold. It writes nothing: the agreement lives in the agent
+instructions you or the host keep, and only a person decides what goes in. After adding a line, compare `audit economics` over the
+same length of time before and after. Unlike the other audits it prints the text of those instructions, so read it before you
+share it.
+
 ## LLM provider circuit breaker
 
 Session summaries and lesson extraction call a local `claude` (or `codex`) CLI. When that CLI is logged out or has hit a

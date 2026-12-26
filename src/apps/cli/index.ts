@@ -169,6 +169,7 @@ import {
 } from './backfill-trace-items-command.js';
 import { summarizeTypedSelections } from '../../core/retrieval-trace-ledger.js';
 import { buildEconomicsReport, formatEconomicsMarkdown } from './economics-report.js';
+import { buildRepeatedInstructionsReport, formatRepeatedInstructionsMarkdown } from './repeated-instructions.js';
 import {
   buildMemoryAuditReport,
   formatMemoryAuditMarkdown,
@@ -2827,6 +2828,33 @@ auditCommand
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Economics audit failed: ${message}`);
+      process.exit(1);
+    }
+  });
+
+auditCommand
+  .command('repeats')
+  .description('Read-only list of step instructions typed in several Claude Code conversations, with lines a work agreement could hold')
+  .option('--since <iso>', 'Window start (inclusive, ISO timestamp)')
+  .option('--until <iso>', 'Window end (exclusive, ISO timestamp)')
+  .option('--min-conversations <n>', 'Conversations an instruction must appear in (default 3)')
+  .option('--format <format>', 'json | markdown (default markdown)')
+  .action(async function (this: Command) {
+    try {
+      const options = this.optsWithGlobals<MemoryAuditCommandOptions & { minConversations?: string }>();
+      if (options.project !== undefined || options.allProjects || options.classify) {
+        throw new Error('audit repeats covers the whole machine; it takes no --project, --all-projects or --classify');
+      }
+      const minConversations = options.minConversations === undefined ? undefined : Number(options.minConversations);
+      if (minConversations !== undefined && (!Number.isInteger(minConversations) || minConversations < 2)) {
+        throw new Error('--min-conversations must be a whole number of at least 2');
+      }
+      const { since, until, format } = resolveMemoryAuditOptions(options);
+      const report = await buildRepeatedInstructionsReport({ since, until, minConversations });
+      console.log(format === 'json' ? JSON.stringify(report, null, 2) : formatRepeatedInstructionsMarkdown(report));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Repeats audit failed: ${message}`);
       process.exit(1);
     }
   });
