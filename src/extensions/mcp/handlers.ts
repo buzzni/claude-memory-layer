@@ -2299,7 +2299,6 @@ interface McpMemoryRetrievalResult {
 
 const SEMANTIC_VECTOR_FALLBACK_WARNING = 'Warning: semantic/vector retrieval unavailable; used keyword fallback.';
 const SEMANTIC_VECTOR_FALLBACK_FAILED_WARNING = 'Warning: semantic/vector retrieval unavailable; keyword fallback failed.';
-const SESSION_FILTER_KEYWORD_ONLY_WARNING = 'Note: session-filtered search used keyword retrieval; semantic retrieval runs for searches without sessionId.';
 
 async function retrieveMcpMemories(
   memoryService: MemoryService,
@@ -2322,15 +2321,11 @@ async function retrieveMcpMemories(
     };
   }
 
-  // A service whose queries the daemon embeds keeps session-filtered searches
-  // on the keyword lane, as the read-only runtime does.
-  const sessionKeywordOnly = memoryService.capabilities?.localEmbeddingModel === false && options.sessionId !== undefined;
-
   const retrieveOptions = {
     topK: fetchTopK,
     sessionId: options.sessionId,
     recordTrace: false,
-    ...(memoryService.capabilities?.canonicalWrites === false || sessionKeywordOnly ? { strategy: 'fast' as const } : {}),
+    ...(memoryService.capabilities?.canonicalWrites === false ? { strategy: 'fast' as const } : {}),
     ...(options.retrievalMode ? { retrievalMode: options.retrievalMode } : {})
   };
 
@@ -2339,7 +2334,6 @@ async function retrieveMcpMemories(
     if (memoryService.capabilities?.canonicalWrites !== false) {
       return {
         memories: selectMcpMemoryResults(result.memories, options.topK, options.eventType),
-        ...(sessionKeywordOnly ? { warning: SESSION_FILTER_KEYWORD_ONLY_WARNING } : {}),
         diagnostics: result.outcomeDiagnostics
       };
     }

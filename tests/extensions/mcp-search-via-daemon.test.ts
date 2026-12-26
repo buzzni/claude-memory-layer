@@ -216,12 +216,29 @@ describe('default MCP runtime search through the semantic daemon', () => {
     expect(text).not.toContain('Warning:');
   });
 
-  it('keeps a session-filtered search on the keyword lane without asking the daemon', async () => {
+  it('ranks the same memories as the model-backed path for a session-filtered search', async () => {
+    let daemonQueries = 0;
+    for (const query of QUERIES) {
+      const args = { query, sessionId: 'seed-session-1' };
+      const viaModel = citations(await search(args, true));
+      fixture.embedQueryWithDaemon.mockClear();
+      const viaDaemon = citations(await search(args, false));
+      daemonQueries += fixture.embedQueryWithDaemon.mock.calls.length;
+
+      expect(viaDaemon, query).toEqual(viaModel);
+    }
+    expect(daemonQueries).toBeGreaterThan(0);
+    expect(fixture.getDefaultEmbedder).not.toHaveBeenCalled();
+  });
+
+  it('keeps a session-filtered search\'s keyword result with the fallback warning when no daemon answers', async () => {
+    fixture.embedQueryWithDaemon.mockRejectedValue(Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' }));
+
     const text = await search({ query: QUERIES[0], sessionId: 'seed-session-1' }, false);
 
-    expect(fixture.embedQueryWithDaemon).not.toHaveBeenCalled();
+    expect(fixture.embedQueryWithDaemon).toHaveBeenCalled();
+    expect(text).toContain('Warning: semantic/vector retrieval unavailable; used keyword fallback.');
     expect(fixture.getDefaultEmbedder).not.toHaveBeenCalled();
-    expect(text).toContain('session-filtered search used keyword retrieval');
   });
 
   it('still loads the local model when the opt-in asks for it', async () => {
