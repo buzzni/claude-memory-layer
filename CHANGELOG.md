@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.33] - 2026-12-28
+
+### Added
+
+- feat(hooks): no prompt search for a plan step number alone or for a prompt another agent wrote ([#365](https://github.com/buzzni/claude-memory-layer/pull/365))
+
 ## [2.5.32] - 2026-12-26
 
 ### Fixed
