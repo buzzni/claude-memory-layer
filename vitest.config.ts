@@ -25,6 +25,8 @@ export default defineConfig({
       // Host ownership tests supply their own explicit marker.
       CLAUDE_MEMORY_LESSON_OWNER: '',
       CLAUDE_MEMORY_RECALL_OWNER: '',
+      // A runner started by a delegated agent must still exercise prompt recall.
+      SAYCODE_AGENT_DEPTH: '',
       // Tests must not pick up the developer's real operations.json — the
       // default registry loads it, so pin the loader to a nonexistent path.
       // Individual tests override this env var for their own fixtures.

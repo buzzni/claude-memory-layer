@@ -106,8 +106,11 @@ export function computeSessionTurnCount(sessionEvents: MemoryEvent[]): number {
   return sessionEvents.filter((e) => e.eventType === 'user_prompt').length;
 }
 
-/** Prompts the hook is meant to search for. It leaves a short follow-up to its own conversation on purpose. */
+/** Reasons the hook leaves a prompt unsearched on purpose: a short follow-up, and a prompt another agent wrote. */
+const UNSEARCHED_ON_PURPOSE = new Set(['short-follow-up', 'delegated-agent']);
+
+/** Prompts the hook is meant to search for. */
 export function promptsToSearch(events: MemoryEvent[]): MemoryEvent[] {
   return events.filter((e) => e.eventType === 'user_prompt'
-    && (e.metadata?.adherence as { reason?: string } | undefined)?.reason !== 'short-follow-up');
+    && !UNSEARCHED_ON_PURPOSE.has((e.metadata?.adherence as { reason?: string } | undefined)?.reason ?? ''));
 }

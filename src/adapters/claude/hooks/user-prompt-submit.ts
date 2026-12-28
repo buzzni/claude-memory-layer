@@ -458,6 +458,16 @@ export function shouldRunAdherenceCheck(turnCount: number, prompt: string, state
   return { run: false, reason: 'skip' };
 }
 
+/**
+ * Saycode sets the depth in a conversation another agent opened and writes the
+ * prompts for. Those prompts carry what that agent knew: from 12-10 to 12-28,
+ * 6 of the 136 that were given memory had an answer that used it.
+ */
+export function isDelegatedAgentTurn(env: NodeJS.ProcessEnv): boolean {
+  const depth = Number(env.SAYCODE_AGENT_DEPTH);
+  return Number.isInteger(depth) && depth > 0;
+}
+
 function isSlashCommandPrompt(prompt: string): boolean {
   return /^\/[a-z][\w:-]*(?:\s|$)/i.test(prompt);
 }
@@ -1001,7 +1011,10 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
 
     const adherenceState = readAdherenceState(input.session_id);
     const currentTurn = adherenceState.turnCount + 1;
-    const adherenceDecision = shouldRunAdherenceCheck(currentTurn, prompt, adherenceState);
+    // A host serves many conversations, so only a hook's own environment says who wrote the prompt.
+    const adherenceDecision: AdherenceDecision = !hostTimings && isDelegatedAgentTurn(process.env)
+      ? { run: false, reason: 'delegated-agent' }
+      : shouldRunAdherenceCheck(currentTurn, prompt, adherenceState);
     logAdherenceDecision(currentTurn, adherenceDecision.run, adherenceDecision.reason);
 
     const persistPrompt = shouldPersistSubmittedPrompt(prompt, options);
