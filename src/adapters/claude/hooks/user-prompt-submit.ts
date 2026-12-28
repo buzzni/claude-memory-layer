@@ -415,7 +415,10 @@ const SHORT_FOLLOW_UP_MAX_CHARS = 40;
 function namesSomething(prompt: string): boolean {
   // "ahead." or "2." only ends a sentence or a list number, but "src/" is a folder.
   const withoutTrailingMarks = prompt.replace(/[.:-]+(?![\w/])/g, '');
-  return /#\d|\bPR\s?\d/i.test(prompt) || /[a-z][A-Z]/.test(prompt) || identifierAnchors(withoutTrailingMarks).length > 0;
+  // "T24" or "R10" is a step of the plan this conversation follows; other
+  // plans in the project number their steps the same way.
+  const anchors = identifierAnchors(withoutTrailingMarks).filter((anchor) => !/^[A-Za-z]{1,2}\d{1,3}$/.test(anchor));
+  return /#\d|\bPR\s?\d/i.test(prompt) || /[a-z][A-Z]/.test(prompt) || anchors.length > 0;
 }
 
 function pointsToEarlierWork(prompt: string): boolean {

@@ -80,7 +80,11 @@ describe('Claude user prompt adherence trigger heuristics', () => {
     '이대로 진행해도 될까?',
     '왜곡된 사진은 빼줘',
     'Yes, go ahead.',
-    'continue'
+    'continue',
+    // A step of the plan this conversation is following: other plans in the
+    // project number their steps the same way.
+    'T24도 이어서 진행해줘',
+    'R10 조회 동시 진행으로 승인할게, T23 진행해줘'
   ])('leaves the short follow-up "%s" to the conversation it belongs to', (prompt) => {
     expect(shouldRunAdherenceCheck(2, prompt, adherenceState())).toEqual({ run: false, reason: 'short-follow-up' });
   });
