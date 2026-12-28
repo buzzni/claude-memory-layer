@@ -415,7 +415,10 @@ const SHORT_FOLLOW_UP_MAX_CHARS = 40;
 function namesSomething(prompt: string): boolean {
   // "ahead." or "2." only ends a sentence or a list number, but "src/" is a folder.
   const withoutTrailingMarks = prompt.replace(/[.:-]+(?![\w/])/g, '');
-  return /#\d|\bPR\s?\d/i.test(prompt) || /[a-z][A-Z]/.test(prompt) || identifierAnchors(withoutTrailingMarks).length > 0;
+  // "T24" or "R10" is a step of the plan this conversation follows; other
+  // plans in the project number their steps the same way.
+  const anchors = identifierAnchors(withoutTrailingMarks).filter((anchor) => !/^[A-Za-z]{1,2}\d{1,3}$/.test(anchor));
+  return /#\d|\bPR\s?\d/i.test(prompt) || /[a-z][A-Z]/.test(prompt) || anchors.length > 0;
 }
 
 function pointsToEarlierWork(prompt: string): boolean {
@@ -453,6 +456,16 @@ export function shouldRunAdherenceCheck(turnCount: number, prompt: string, state
   if (isTopicShift(prompt, state.lastPrompt)) return { run: true, reason: 'topic-shift' };
   if (turnCount - state.lastCheckedTurn >= ADHERENCE_INTERVAL_TURNS) return { run: true, reason: 'interval' };
   return { run: false, reason: 'skip' };
+}
+
+/**
+ * Saycode sets the depth in a conversation another agent opened and writes the
+ * prompts for. Those prompts carry what that agent knew: from 12-10 to 12-28,
+ * 6 of the 136 that were given memory had an answer that used it.
+ */
+export function isDelegatedAgentTurn(env: NodeJS.ProcessEnv): boolean {
+  const depth = Number(env.SAYCODE_AGENT_DEPTH);
+  return Number.isInteger(depth) && depth > 0;
 }
 
 function isSlashCommandPrompt(prompt: string): boolean {
@@ -998,7 +1011,10 @@ export async function main(options: UserPromptSubmitMainOptions = {}): Promise<s
 
     const adherenceState = readAdherenceState(input.session_id);
     const currentTurn = adherenceState.turnCount + 1;
-    const adherenceDecision = shouldRunAdherenceCheck(currentTurn, prompt, adherenceState);
+    // A host serves many conversations, so only a hook's own environment says who wrote the prompt.
+    const adherenceDecision: AdherenceDecision = !hostTimings && isDelegatedAgentTurn(process.env)
+      ? { run: false, reason: 'delegated-agent' }
+      : shouldRunAdherenceCheck(currentTurn, prompt, adherenceState);
     logAdherenceDecision(currentTurn, adherenceDecision.run, adherenceDecision.reason);
 
     const persistPrompt = shouldPersistSubmittedPrompt(prompt, options);
