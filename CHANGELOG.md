@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-31
+
+### Fixed
+
+- fix(audit): miss fewer repeated rules, and count only words the person wrote (`audit repeats --ai`) ([#373](https://github.com/buzzni/claude-memory-layer/pull/373))
+
 ## [2.8.0] - 2026-12-31
 
 ### Added

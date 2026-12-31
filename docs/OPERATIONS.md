@@ -154,23 +154,31 @@ claude-memory-layer audit repeats --ai --project ~/work/app --with-project ~/wor
 claude-memory-layer audit repeats --add 1,3 --to ~/.claude/CLAUDE.md
 ```
 
-The first command reads what you typed in Claude Code and Codex in those projects (default: this folder) over the last 90 days,
-has your local `claude` search it for instructions that came back in two or more conversations, and prints each rule with the
-number of conversations and the clearest quotes. Rules your instruction files already hold are listed apart: they are being
-repeated anyway. The second command adds the numbers you chose from the last run to the file you name. Nothing else is written
-to an instruction file.
+The first command reads what you typed in Claude Code and Codex in those projects (default: this folder) over the last 90 days
+and prints each instruction that came back in two or more conversations, with the number of conversations and your own words.
+Rules your instruction files already hold are listed apart: they are being repeated anyway, or were before you wrote them down.
+The second command adds the numbers you chose from the last run to the file you name. Nothing else is written to an instruction
+file.
+
+Your local `claude` reads the messages a part at a time, twice, and copies out the words that tell the agent how to work. It then
+names the rules in those words and says which words belong to each, and does so once more for the words no rule took, because the
+first answer keeps to what is said most. Copied words that are not in the message are dropped, and the command itself counts the
+conversations.
 
 - **What is sent**: your typed messages and the instruction files, with secrets and email addresses masked, to the account your
   `claude` is logged in to. Answers and tool output are not. Masking works by pattern, so choose projects you may send.
   `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and each project's `CLAUDE.md` and `AGENTS.md` are read; name files kept elsewhere
   with `--instructions <file>`.
 - **What is left out**: conversations with fewer than three typed messages, copies of a conversation, subagents, `codex exec`
-  and other non-interactive runs, and text a host adds. Agent-written prompts that look typed can remain.
-- **Limits**: one run takes the newest conversations up to 120,000 characters and says when older ones were left out. On 102
-  conversations it took about three minutes and 390,000 input tokens (`claude-haiku-5-5`, about a third of them read from the
-  prompt cache).
-- **Accuracy**: a model chooses and counts, so two runs differ and a count can include messages that are only related. Read the
-  quotes before you add a rule.
+  and other non-interactive runs, text a host adds, pasted text, the text of an app button (three or more sentences that stand
+  word for word in another conversation too), and messages the model takes for a program's or another agent's. Three or
+  more sentences you type or paste identically every time therefore count as a button's, with any sentence you add in the same
+  words each time.
+- **How much is read**: the newest conversations up to 120,000 characters, each message cut to 800; the output says when older
+  ones were left out, and `--until` reads those. On 104 conversations a run made 18 calls with 375,000
+  input tokens (`claude-haiku-5-5`, a quarter to two thirds of them read from the prompt cache) and took seven minutes.
+- **Accuracy**: a model chooses, so two runs differ at the end of the list, where rules rest on two or three conversations, and a
+  quote may be about something else. Read the quotes before you add a rule.
 
 ## LLM provider circuit breaker
 
