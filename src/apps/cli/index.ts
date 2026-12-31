@@ -2132,21 +2132,25 @@ repairCommand
 
 repairCommand
   .command('supersede-event <oldId> <replacementId>')
-  .description('Hide explicitly replaced evidence while retaining it in project history')
+  .description('Preview hiding explicitly replaced evidence in the local project store')
   .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .option('--apply', 'Hide the old event and record the replacement (default is a dry run)')
   .action(async (oldId, replacementId, options) => {
     const projectPath = path.resolve(options.project ?? process.cwd());
     const projectHash = hashProjectPath(projectPath);
     const existing = resolveExistingStore(projectHash);
-    if (existing.status !== 'existing' || !existing.databasePath) {
+    if (existing.status !== 'existing' || !existing.storagePath) {
       console.error('No accessible project memory store');
       process.exitCode = 1;
       return;
     }
-    const store = new SQLiteEventStore(existing.databasePath);
+    const dryRun = options.apply !== true;
+    const store = openPreviewableStore(existing.storagePath, dryRun);
     try {
-      await store.supersedeEvent(projectHash, oldId, replacementId);
-      console.log('Recorded event replacement.');
+      await store.supersedeEvent(projectHash, oldId, replacementId, { dryRun });
+      console.log(dryRun
+        ? 'Dry run: both events are visible in this project. Use --apply to record the replacement.'
+        : 'Recorded event replacement.');
     } catch (error) {
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = 1;
@@ -2157,7 +2161,7 @@ repairCommand
 
 repairCommand
   .command('superseded-event <id>')
-  .description('Read an explicitly superseded event and its replacement ID')
+  .description('Show a processed content preview of a superseded event and its replacement ID')
   .option('-p, --project <path>', 'Project path (defaults to cwd)')
   .action(async (id, options) => {
     const projectPath = path.resolve(options.project ?? process.cwd());
@@ -2169,9 +2173,7 @@ repairCommand
       process.exitCode = 1;
       return;
     }
-    const store = new SQLiteEventStore(dbPath, {
-      readonly: true, snapshot: true, canonicalMemoryRoot: path.dirname(path.dirname(storagePath))
-    });
+    const store = openPreviewableStore(storagePath, true);
     try {
       const history = await store.getSupersededEvent(projectHash, id);
       if (!history) {
@@ -2182,7 +2184,7 @@ repairCommand
       console.log(JSON.stringify({
         id: history.event.id,
         supersededBy: history.supersededBy,
-        content: sanitizeOperationString(history.event.content, 4000)
+        contentPreview: sanitizeOperationString(history.event.content, 4000)
       }, null, 2));
     } catch (error) {
       console.error(error instanceof Error ? error.message : String(error));

@@ -5828,13 +5828,18 @@ export class SQLiteEventStore {
     return { event, supersededBy: quarantine.supersededBy };
   }
 
-  /** Hide an explicitly replaced event only when both IDs resolve in this project. */
-  async supersedeEvent(projectHash: string, oldId: string, replacementId: string): Promise<void> {
+  /** Validate an explicit replacement and, unless previewing, hide the old event. */
+  async supersedeEvent(
+    projectHash: string,
+    oldId: string,
+    replacementId: string,
+    { dryRun = false }: { dryRun?: boolean } = {}
+  ): Promise<void> {
     if (!oldId || !replacementId || oldId === replacementId) {
       throw new Error('Two distinct event IDs are required');
     }
     await this.initialize();
-    this.runInImmediateTransaction(() => {
+    const validate = () => {
       const metadataFor = (id: string) => {
         const row = sqliteGet<{ metadata: unknown }>(this.db, 'SELECT metadata FROM events WHERE id = ?', [id]);
         const metadata = safeParseMetadataValue(row?.metadata);
@@ -5848,6 +5853,13 @@ export class SQLiteEventStore {
       if (isActiveQuarantinedMetadata(older) || isActiveQuarantinedMetadata(replacement)) {
         throw new Error('Both events must be visible');
       }
+    };
+    if (dryRun) {
+      validate();
+      return;
+    }
+    this.runInImmediateTransaction(() => {
+      validate();
       this.supersedeEventsSync([oldId], replacementId, new Date().toISOString());
     });
   }
