@@ -245,7 +245,7 @@ function typedRequestOf(row: TranscriptRow, sessionId: string): TypedRequest | n
  * Each line of a file, as bytes. A transcript line can hold megabytes of tool
  * output, and most lines are not looked at further, so none is decoded here.
  */
-function forEachLine(file: string, onLine: (line: Buffer) => void): void {
+export function forEachLine(file: string, onLine: (line: Buffer) => void): void {
   const fd = fs.openSync(file, 'r');
   try {
     const chunk = Buffer.allocUnsafe(4 << 20);

@@ -165,6 +165,8 @@ export interface RunCliProviderOptions {
   timeoutMs: number;
   /** Per-caller scratch directory name under the OS temp dir, e.g. 'cml-lesson'. */
   scratchDirName: string;
+  /** Arguments after the shared ones, for a caller that needs more than plain text back. */
+  extraArgs?: string[];
   /** Label used in error messages, e.g. 'lesson provider'. */
   label: string;
   /** Defaults to the shared on-disk breaker configured from the environment. */
@@ -200,13 +202,13 @@ export async function runCliProvider(options: RunCliProviderOptions): Promise<st
 }
 
 function spawnCliProvider(options: RunCliProviderOptions): Promise<string> {
-  const { provider, model, prompt, timeoutMs, scratchDirName, label } = options;
+  const { provider, model, prompt, timeoutMs, scratchDirName, label, extraArgs = [] } = options;
   const classify = (detail: string) => classifyCliProviderFailure(detail, label);
 
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(provider, buildCliArgs(provider, model), {
+      child = spawn(provider, [...buildCliArgs(provider, model), ...extraArgs], {
         stdio: ['pipe', 'pipe', 'pipe'],
         cwd: createScratchCwd(scratchDirName),
         env: buildCliProviderEnv(process.env)
