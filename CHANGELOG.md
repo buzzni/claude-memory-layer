@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-31
+
+### Added
+
+- feat(audit): find the rules people keep repeating in different words, and add the chosen ones to an instruction file (`audit repeats --ai`) ([#369](https://github.com/buzzni/claude-memory-layer/pull/369))
+
 ## [2.6.0] - 2026-12-31
 
 ### Added

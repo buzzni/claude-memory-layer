@@ -145,6 +145,33 @@ instructions you or the host keep, and only a person decides what goes in. After
 same length of time before and after. Unlike the other audits it prints the text of those instructions, so read it before you
 share it.
 
+### Rules repeated in different words
+
+Most standing instructions are worded differently each time, and the list above cannot see them. `audit repeats --ai` can:
+
+```bash
+claude-memory-layer audit repeats --ai --project ~/work/app --with-project ~/work/site
+claude-memory-layer audit repeats --add 1,3 --to ~/.claude/CLAUDE.md
+```
+
+The first command reads what you typed in Claude Code and Codex in those projects (default: this folder) over the last 90 days,
+has your local `claude` search it for instructions that came back in two or more conversations, and prints each rule with the
+number of conversations and the clearest quotes. Rules your instruction files already hold are listed apart: they are being
+repeated anyway. The second command adds the numbers you chose from the last run to the file you name. Nothing else is written
+to an instruction file.
+
+- **What is sent**: your typed messages and the instruction files, with secrets and email addresses masked, to the account your
+  `claude` is logged in to. Answers and tool output are not. Masking works by pattern, so choose projects you may send.
+  `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and each project's `CLAUDE.md` and `AGENTS.md` are read; name files kept elsewhere
+  with `--instructions <file>`.
+- **What is left out**: conversations with fewer than three typed messages, copies of a conversation, subagents, `codex exec`
+  and other non-interactive runs, and text a host adds. Agent-written prompts that look typed can remain.
+- **Limits**: one run takes the newest conversations up to 120,000 characters and says when older ones were left out. On 102
+  conversations it took about three minutes and 390,000 input tokens (`claude-haiku-5-5`, about a third of them read from the
+  prompt cache).
+- **Accuracy**: a model chooses and counts, so two runs differ and a count can include messages that are only related. Read the
+  quotes before you add a rule.
+
 ## LLM provider circuit breaker
 
 Session summaries and lesson extraction call a local `claude` (or `codex`) CLI. When that CLI is logged out or has hit a
