@@ -2730,17 +2730,6 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     recentSessionIds,
     projectPath
   });
-  await recordMcpContextPackTrace(memoryService, {
-    query,
-    sessionId,
-    candidates: search.memories,
-    selected: relevantMemories,
-    diagnostics: contextPackOutcomeDiagnostics(search.diagnostics, search.memories, relevantMemories),
-    // One id per tool invocation: a caller-supplied id when present, otherwise
-    // a generated one, so this client's request volume is countable and a
-    // second trace for the same request cannot double-count it (specs R2).
-    requestId: optionalString(args.requestId) ?? `mcp-context-pack:${randomUUID()}`
-  });
   const hasPerspectiveContext = optionalString(args.observerActorId) !== undefined
     || optionalString(args.targetActorId) !== undefined
     || optionalString(args.observedActorId) !== undefined;
@@ -2821,12 +2810,13 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     lines.push('');
   }
 
+  let memoryBlockEnds: number[];
   if (genericContinuationQuery) {
     appendCuratedLessons(lines, curatedLessons);
     appendRecentTimeline(lines, sessions, formatOptions);
-    appendRelevantMemories(lines, relevantMemories, formatOptions);
+    memoryBlockEnds = appendRelevantMemories(lines, relevantMemories, formatOptions);
   } else {
-    appendRelevantMemories(lines, relevantMemories, formatOptions);
+    memoryBlockEnds = appendRelevantMemories(lines, relevantMemories, formatOptions);
     appendCuratedLessons(lines, curatedLessons);
     appendRecentTimeline(lines, sessions, formatOptions);
   }
@@ -2847,7 +2837,22 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     lines.push('');
   }
 
-  return textResult(applyContextPackBudget(lines.join('\n'), maxContextChars));
+  const { text, retainedPrefixLength } = applyContextPackBudget(lines.join('\n'), maxContextChars);
+  await recordMcpContextPackTrace(memoryService, {
+    query,
+    sessionId,
+    candidates: search.memories,
+    selected: relevantMemories,
+    diagnostics: {
+      ...contextPackOutcomeDiagnostics(search.diagnostics, search.memories, relevantMemories),
+      contextPackDelivery: { returnedCount: memoryBlockEnds.filter((end) => end <= retainedPrefixLength).length }
+    },
+    // One id per tool invocation: a caller-supplied id when present, otherwise
+    // a generated one, so this client's request volume is countable and a
+    // second trace for the same request cannot double-count it (specs R2).
+    requestId: optionalString(args.requestId) ?? `mcp-context-pack:${randomUUID()}`
+  });
+  return textResult(text);
 }
 
 /**
@@ -3534,17 +3539,21 @@ function appendRelevantMemories(
   lines: string[],
   memories: ContextPackMemory[],
   formatOptions: ContextPackFormatOptions = DEFAULT_CONTEXT_PACK_FORMAT_OPTIONS
-): void {
+): number[] {
   lines.push('### Relevant Memories', '');
   if (memories.length === 0) {
     lines.push('No relevant memories found.', '');
-    return;
+    return [];
   }
 
-  for (let i = 0; i < memories.length; i++) {
-    const match = memories[i];
-    lines.push(formatRelevantMemoryLine(match.event, match.score, i + 1, formatOptions));
-  }
+  let offset = lines.join('\n').length + 1;
+  return memories.map((match, index) => {
+    const block = formatRelevantMemoryLine(match.event, match.score, index + 1, formatOptions);
+    lines.push(block);
+    const end = offset + block.trimEnd().length;
+    offset += block.length + 1;
+    return end;
+  });
 }
 
 /**
@@ -3909,8 +3918,11 @@ function optionalNumberArg(value: unknown, name: string, min: number, max: numbe
   return Math.floor(parsed);
 }
 
-function applyContextPackBudget(text: string, maxChars: number | undefined): string {
-  if (maxChars === undefined || text.length <= maxChars) return text;
+function applyContextPackBudget(
+  text: string,
+  maxChars: number | undefined
+): { text: string; retainedPrefixLength: number } {
+  if (maxChars === undefined || text.length <= maxChars) return { text, retainedPrefixLength: text.length };
 
   const followUpMarker = '\n### Follow-up Lookups';
   const followUpIndex = text.indexOf(followUpMarker);
@@ -3918,26 +3930,22 @@ function applyContextPackBudget(text: string, maxChars: number | undefined): str
   const prefix = followUpIndex >= 0 ? text.slice(0, followUpIndex) : text;
   const marker = '\n\n[context-pack truncated to fit maxChars; expand with source refs for full content]\n';
   const prefixBudget = Math.max(0, maxChars - suffix.length - marker.length);
-  let trimmedPrefix = truncateTextAtLineBoundary(prefix, prefixBudget);
-  let output = `${trimmedPrefix}${marker}${suffix}`;
-
-  if (output.length > maxChars) {
-    const excess = output.length - maxChars;
-    trimmedPrefix = truncateTextAtLineBoundary(trimmedPrefix, Math.max(0, trimmedPrefix.length - excess));
-    output = `${trimmedPrefix}${marker}${suffix}`;
+  if (prefix.length <= prefixBudget) {
+    return { text: `${prefix}${marker}${suffix}`, retainedPrefixLength: prefix.length };
   }
 
-  if (output.length > maxChars) return output.slice(0, maxChars);
-  return output;
-}
-
-function truncateTextAtLineBoundary(text: string, maxChars: number): string {
-  if (maxChars <= 0) return '';
-  if (text.length <= maxChars) return text;
-  const sliced = text.slice(0, Math.max(0, maxChars - 3));
+  // Track only the surviving original prefix. The ellipsis and follow-up
+  // suffix cannot complete a budget-cut memory block.
+  const sliced = prefix.slice(0, Math.max(0, prefixBudget - 3));
   const lastLineBreak = sliced.lastIndexOf('\n');
-  const candidate = lastLineBreak > maxChars * 0.6 ? sliced.slice(0, lastLineBreak) : sliced.replace(/\s+\S*$/g, '');
-  return `${candidate.trimEnd()}...`;
+  const retained = (lastLineBreak > prefixBudget * 0.6
+    ? sliced.slice(0, lastLineBreak)
+    : sliced.replace(/\s+\S*$/g, '')).trimEnd();
+  const ellipsis = prefixBudget >= 3 ? '...' : '';
+  return {
+    text: `${retained}${ellipsis}${marker}${suffix}`.slice(0, maxChars),
+    retainedPrefixLength: retained.length
+  };
 }
 
 // Until settled (#311): every value an operation tool stores ends here.

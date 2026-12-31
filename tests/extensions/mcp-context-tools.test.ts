@@ -792,7 +792,7 @@ describe('MCP project context tools', () => {
       triggerType: 'context_pack',
       deliveryClient: 'mcp',
       requestId: expect.stringMatching(/^mcp-context-pack:/),
-      outcomeDiagnostics: expect.objectContaining({ outcomeReason: 'selected' })
+      outcomeDiagnostics: expect.objectContaining({ outcomeReason: 'selected', contextPackDelivery: { returnedCount: 1 } })
     }));
     expect(text).toContain('## Project Context Pack');
     expect(text).toContain('### Relevant Memories');
