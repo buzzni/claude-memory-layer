@@ -26,7 +26,7 @@ import {
   normalizeProjectPath,
   resolveMemoryRootMarkerPath
 } from '../../core/registry/project-path.js';
-import { loadSessionRegistry, type SessionRegistry } from '../../core/registry/session-registry.js';
+import { isSharedMemoryStore, loadSessionRegistry, type SessionRegistry } from '../../core/registry/session-registry.js';
 import { summarizeTypedSelections } from '../../core/retrieval-trace-ledger.js';
 import { readSessionSummaryCoverage, type SessionSummaryCoverage } from '../../core/session-summary-coverage.js';
 import { getProviderCircuitStatePath, readProviderCircuitStates } from '../../adapters/llm/provider-circuit-breaker.js';
@@ -342,7 +342,7 @@ function readCaptureSkipped(
 
 function auditOneStore(
   store: DiscoveredStore,
-  options: { memoryRoot: string; since?: Date; until?: Date; now: Date; alias?: StoreAliasInfo; projectClass?: MemoryAuditProjectClass }
+  options: { memoryRoot: string; since?: Date; until?: Date; now: Date; alias?: StoreAliasInfo; sharedStore?: boolean; projectClass?: MemoryAuditProjectClass }
 ): MemoryAuditStoreReport {
   const alias = options.alias;
   const canonicalHashes = alias ? Array.from(alias.canonicalHashes) : [];
@@ -555,7 +555,8 @@ function auditOneStore(
       const usage = auditLessonUsage(db, {
         since: options.since,
         until: options.until,
-        projectHash: store.storeHash === '__global__' ? null : store.storeHash
+        // Below a marker the store holds the lessons of several projects; all of them are this store's.
+        projectHash: store.storeHash === '__global__' || options.sharedStore ? null : store.storeHash
       });
       base.promptQuality = usage.promptQuality;
       base.lessonUsage = usage.lessonUsage;
@@ -619,6 +620,7 @@ export function buildMemoryAuditReport(options: MemoryAuditOptions = {}): Memory
     until: options.until,
     now,
     alias: aliases.get(store.storeHash),
+    sharedStore: isSharedMemoryStore(store.storeHash, { homeDir }),
     projectClass: projectClasses[store.storeHash]
   }));
 

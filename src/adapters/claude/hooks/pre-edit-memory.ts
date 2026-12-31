@@ -44,7 +44,7 @@ import {
   type MemoryOrigin
 } from '../../../core/memory-origin.js';
 import { LessonRepository } from '../../../core/operations/lesson-repository.js';
-import { getProjectStoragePath, hashProjectPath } from '../../../core/registry/project-path.js';
+import { getProjectStoragePath, hashLessonProjectPath, hashProjectPath } from '../../../core/registry/project-path.js';
 import { sanitizeRecallText, singleLineRecallText } from '../../../core/recall-sanitizer.js';
 import { notActiveQuarantinedSql } from '../../../core/sqlite-event-store.js';
 import { sqliteAll, type SQLiteDatabase } from '../../../core/sqlite-wrapper.js';
@@ -326,14 +326,13 @@ function mentionsPath(text: string, relPath: string): boolean {
  */
 async function linkedLessons(db: SQLiteDatabase, request: PreEditMemoryRequest, target: Target, touchIds: Set<string>): Promise<MemoryLesson[]> {
   try {
-    const projectHash = hashProjectPath(request.cwd);
-    const linked = (await new LessonRepository(db).list({ projectHash, limit: MAX_LESSONS_SCANNED }))
+    const linked = (await new LessonRepository(db).list({ projectHash: hashLessonProjectPath(request.cwd), limit: MAX_LESSONS_SCANNED }))
       .filter((lesson) => !lesson.sourceSessionIds.includes(request.sessionId))
       .filter((lesson) => lesson.sourceEventIds.some((id) => touchIds.has(id))
         || [lesson.name, lesson.trigger, lesson.scope ?? '', ...lesson.steps, ...lesson.failureModes]
           .some((text) => mentionsPath(text, target.relPath)));
     const candidates = new CanonicalMemoryInjectionService(db).select({
-      projectHash,
+      projectHash: hashProjectPath(request.cwd),
       lane: 'prompt',
       candidates: linked.map((lesson) => ({ canonicalType: 'lesson' as const, canonicalId: lesson.lessonId, value: lesson }))
     }).items.map((item) => item.value).slice(0, MAX_LESSON_CANDIDATES);

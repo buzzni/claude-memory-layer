@@ -218,6 +218,24 @@ export function hashProjectPathIgnoringMarker(projectPath: string): string {
 }
 
 /**
+ * The project a lesson belongs to. A .claude-memory-root marker pools the
+ * memories of every directory below it in one store, but a lesson is an
+ * instruction for one project, so its rows in that store are keyed by:
+ * - the repository, for a path inside git;
+ * - otherwise the directory directly below the marker, so a subdirectory does
+ *   not split from its project and per-chat directories share their parent.
+ * Without a marker, and for the marker directory itself, this equals
+ * hashProjectPath.
+ */
+export function hashLessonProjectPath(projectPath: string): string {
+  const gitBasis = resolveGitBasisPath(normalizeProjectPath(projectPath));
+  const markerRoot = findMemoryRootMarker(gitBasis);
+  if (markerRoot === null || fs.existsSync(path.join(gitBasis, '.git'))) return hashBasis(gitBasis);
+  const [topLevel = ''] = path.relative(markerRoot, gitBasis).split(path.sep);
+  return hashBasis(path.join(normalizeProjectPath(markerRoot), topLevel));
+}
+
+/**
  * The marker directory governing this path (via its git-resolved basis), or
  * null when no marker applies. Diagnostics use it to show *why* a path
  * converged where it did.

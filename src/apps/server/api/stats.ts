@@ -23,6 +23,7 @@ import {
   type KpiWindow
 } from './stats-metrics.js';
 import { hashProjectPath } from '../../../core/registry/project-path.js';
+import { isSharedMemoryStore } from '../../../core/registry/session-registry.js';
 import { emptyUsefulnessAggregateV2 } from '../../../core/retrieval-telemetry.js';
 import { sanitizeGovernanceAuditValue } from '../../../core/operations/governance-audit.js';
 import {
@@ -1556,9 +1557,11 @@ statsRouter.get('/operations', async (c) => {
       total: countRowValue(db, `SELECT COUNT(*) AS count FROM memory_governance_audit ${auditWhere}`, auditParams),
       operationsByDay: buildOperationsByDay(db, context.projectHash, windowStartIso)
     };
+    const lessonProjectHash = context.projectHash && isSharedMemoryStore(context.projectHash) ? undefined : context.projectHash;
+    const lessonScoped = projectFilter(lessonProjectHash);
     const lessons = {
-      total: countRowValue(db, `SELECT COUNT(*) AS count FROM memory_lessons ${projectScoped.clause}`, projectScoped.params),
-      confidenceBuckets: buildLessonConfidenceBuckets(db, context.projectHash)
+      total: countRowValue(db, `SELECT COUNT(*) AS count FROM memory_lessons ${lessonScoped.clause}`, lessonScoped.params),
+      confidenceBuckets: buildLessonConfidenceBuckets(db, lessonProjectHash)
     };
 
     return c.json({

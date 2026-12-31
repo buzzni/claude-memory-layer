@@ -19,9 +19,22 @@ touch <workspace-root>/.claude-memory-root
 - The nearest (innermost) marker wins, so nested workspaces stay separate.
 - A marker takes precedence over sub-repositories with their own `.git`; that is the reason this opt-in exists.
 - The marker is looked up by walking up from the base path **after** git convergence. So a worktree checked out outside the workspace still reaches the marker through its main checkout, a root marker committed to a repository does not split worktrees into separate stores, and a marker in a repository **subdirectory** is ignored (a subtree is not split from the repository's store).
+- **Lessons stay per project.** A marker pools memories (events, summaries, search), not lessons: a lesson is only given to the project it was saved in. The project is the git repository, or, outside git, the directory directly below the marker (so directories such as `chats/<id>` share the lessons of `chats`). Lesson review candidates, `lesson` commands, the MCP lesson tools, the hooks and `mongo-sync --lessons` all follow this. `mem-lesson-candidates` still looks for patterns in the pooled memory.
 - Markers in the home directory, the system temp root or the file system root are ignored, so one stray marker cannot merge every project on the machine into one store.
 - Hooks start a new process each time and pick up a marker immediately; long-running processes (MCP server, dashboard, daemon) need a restart.
 - Past data in existing fragmented stores is not merged automatically (convergence starts with new sessions). Running project-scope repair on an old fragmented store after adopting a marker can quarantine past rows whose hash no longer matches, so be careful.
+
+#### Lessons saved before they were kept per project
+
+Up to 2.5.33 a marker pooled lessons too. Those lessons stay with the marker directory after the update: sessions opened in that directory still receive them, and the projects below it do not. The store does not record which project a lesson came from, so name the ones that belong to each project:
+
+```bash
+claude-memory-layer lesson list -p <workspace-root>                                   # what the marker directory holds
+claude-memory-layer lesson move -p <workspace-root>/<project> --lesson "Release checklist" --lesson 3f2a…
+claude-memory-layer lesson move -p <workspace-root>/<project> --lesson "Release checklist" --lesson 3f2a… --apply
+```
+
+`lesson list -p <project>` reports how many are left as `unassignedLessons`. A move keeps the lesson's id, text and switch state, never overwrites a lesson of the project (`conflict`), and takes the lessons a runbook absorbed along with it. Until a lesson is moved, `mongo-sync --lessons` from a project below the marker does not publish it. Review candidates that were waiting stay with the marker directory as well; decide them there or before updating.
 
 `claude-memory-layer project scope-audit --days 7` gives an aggregate-only report of how recent activity is split across stores.
 

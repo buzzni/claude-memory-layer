@@ -57,9 +57,10 @@ import type {
 import { createMemoryServiceComposition } from '../core/engine/memory-service-composition.js';
 import {
   getProjectStoragePath as defaultGetProjectStoragePath,
+  hashLessonProjectPath,
   hashProjectPath as defaultHashProjectPath
 } from '../core/registry/project-path.js';
-import { getSessionProject as defaultGetSessionProject } from '../core/registry/session-registry.js';
+import { getSessionProject as defaultGetSessionProject, isSharedMemoryStore } from '../core/registry/session-registry.js';
 import {
   DEFAULT_ENABLED_SHARED_STORE_CONFIG,
   DEFAULT_SHARED_STORAGE_PATH,
@@ -271,9 +272,14 @@ export class MemoryService {
     return this.ingestService.generateSessionSummary(sessionId);
   }
 
+  /** Lessons stay per project where a .claude-memory-root marker shares the memory store. */
+  private lessonProjectHash(): string {
+    return this.projectPath ? hashLessonProjectPath(this.projectPath) : this.projectHash ?? '';
+  }
+
   /** Curated project lessons, for the prompt-injection lesson lane. */
   async listProjectLessons(limit = 25): Promise<MemoryLesson[]> {
-    return this.queryService.listProjectLessons(this.projectHash ?? '', limit);
+    return this.queryService.listProjectLessons(this.lessonProjectHash(), limit);
   }
 
   /** Curated lessons selected for automatic prompt injection by actor binding. */
@@ -282,7 +288,10 @@ export class MemoryService {
     limit = 25,
     options: { versionConditional?: boolean } = {}
   ): Promise<CanonicalMemoryInjection<MemoryLesson>[]> {
-    return this.queryService.listProjectLessonInjections(this.projectHash ?? '', actorId, limit, options);
+    return this.queryService.listProjectLessonInjections(this.lessonProjectHash(), actorId, limit, {
+      ...options,
+      memoryProjectHash: this.projectHash ?? undefined
+    });
   }
 
   async getSessionStartLessonUsage(since: Date): Promise<Map<string, SessionStartLessonUsage>> {
@@ -290,7 +299,7 @@ export class MemoryService {
   }
 
   async listProjectRunbookIds(): Promise<string[]> {
-    return this.queryService.listProjectRunbookIds(this.projectHash ?? '');
+    return this.queryService.listProjectRunbookIds(this.lessonProjectHash());
   }
 
   /** Core memory blocks (project/user), for unconditional session-start injection. */
@@ -497,7 +506,9 @@ export class MemoryService {
 
   /** Aggregate-only graduation liveness for health and status surfaces. */
   async getDerivationLiveness(): Promise<DerivationLiveness> {
-    return this.queryService.getDerivationLiveness(this.projectHash ?? undefined);
+    return this.queryService.getDerivationLiveness(
+      this.projectHash && !isSharedMemoryStore(this.projectHash) ? this.projectHash : undefined
+    );
   }
 
   /**

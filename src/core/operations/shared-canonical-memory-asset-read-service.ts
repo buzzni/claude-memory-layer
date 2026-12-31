@@ -17,7 +17,9 @@ const InputSchema = z.object({
   projectHash: z.string().trim().min(1).max(240),
   actorId: z.string().trim().min(1).max(240),
   canonicalType: z.enum(['lesson', 'core_memory_block']),
-  canonicalId: z.string().trim().min(1).max(240)
+  canonicalId: z.string().trim().min(1).max(240),
+  /** Project the lesson must belong to; default: projectHash. */
+  lessonProjectHash: z.string().trim().min(1).max(240).optional()
 });
 
 export interface SharedCanonicalMemoryAsset {
@@ -64,7 +66,11 @@ export class SharedCanonicalMemoryAssetReadService {
     });
     if (!decision.decision.allowed) return null;
 
-    const value = await this.loadCanonicalValue(parsed.projectHash, parsed.canonicalType, parsed.canonicalId);
+    const value = await this.loadCanonicalValue(
+      parsed.canonicalType === 'lesson' ? parsed.lessonProjectHash ?? parsed.projectHash : parsed.projectHash,
+      parsed.canonicalType,
+      parsed.canonicalId
+    );
     return value ? { asset, canonicalType: parsed.canonicalType, canonicalId: parsed.canonicalId, value } : null;
   }
 

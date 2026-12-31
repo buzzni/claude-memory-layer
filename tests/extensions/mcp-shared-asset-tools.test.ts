@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 vi.mock('../../src/core/registry/project-path.js', () => ({
   hashProjectPath: (projectPath: string) => projectPath.endsWith('/source') ? 'source-project' : 'destination-project',
+  hashLessonProjectPath: (projectPath: string) => projectPath.endsWith('/source') ? 'source-project' : 'destination-project',
   getProjectStoragePath: (projectPath: string) => `${projectPath}/.cml-memory`,
   resolveMemoryRootMarkerPath: () => null
 }));

@@ -41,7 +41,7 @@ import {
 import { generateCitationId } from '../../core/citation-generator.js';
 import { fenceRecallBlock, sanitizeRecallText } from '../../core/recall-sanitizer.js';
 import { eventOrigin, memoryOriginLabelSuffix, type MemoryOrigin } from '../../core/memory-origin.js';
-import { getProjectStoragePath, hashProjectPath, resolveMemoryRootMarkerPath } from '../../core/registry/project-path.js';
+import { getProjectStoragePath, hashLessonProjectPath, hashProjectPath, resolveMemoryRootMarkerPath } from '../../core/registry/project-path.js';
 import { ExistingStoreReadError, withExistingStoreReadSnapshot } from '../../core/registry/existing-store.js';
 import { applyPrivacyFilter, applyPrivacyFilterUntilSettled, maskSensitiveInput, maskUrlCredentials } from '../../core/privacy/filter.js';
 import {
@@ -460,6 +460,8 @@ const SHARED_MEMORY_ACTOR_TOOL_NAMES = new Set([
 interface MemoryOperationContext {
   projectPath: string;
   projectHash: string;
+  /** Keys lesson rows; differs from projectHash only below a .claude-memory-root marker. */
+  lessonProjectHash: string;
   db: SQLiteDatabase;
 }
 
@@ -566,6 +568,7 @@ async function handleSharedMemoryActorTool(name: string, args: Record<string, un
           }
           const asset = await new SharedCanonicalMemoryAssetReadService(sourceDb).get({
             projectHash: sourceProjectHash,
+            lessonProjectHash: hashLessonProjectPath(sourceProjectPath),
             actorId: sourceActorId,
             canonicalType,
             canonicalId
@@ -765,13 +768,14 @@ async function withMemoryOperationContext<T>(
 ): Promise<T> {
   const projectPath = requiredProjectPath(args);
   const projectHash = hashProjectPath(projectPath);
+  const lessonProjectHash = hashLessonProjectPath(projectPath);
   if (readOnly) {
     // Lesson references must remain readable when the canonical store is
     // mounted read-only. One snapshot keeps WAL/SHM bookkeeping off the source
     // store, and a missing store is reported instead of created.
     return await withExistingStoreReadSnapshot(
       projectHash,
-      (db) => callback({ projectPath, projectHash, db }),
+      (db) => callback({ projectPath, projectHash, lessonProjectHash, db }),
       { requiredColumns: LESSON_READ_REQUIRED_COLUMNS }
     );
   }
@@ -779,7 +783,7 @@ async function withMemoryOperationContext<T>(
   const store = new SQLiteEventStore(path.join(storagePath, 'events.sqlite'), { readonly: false });
   try {
     await store.initialize();
-    return await callback({ projectPath, projectHash, db: store.getDatabase() });
+    return await callback({ projectPath, projectHash, lessonProjectHash, db: store.getDatabase() });
   } finally {
     await store.close();
   }
@@ -1002,12 +1006,12 @@ async function handleLessonGet(context: MemoryOperationContext, args: Record<str
   if (!lessonId && !name) {
     throw new Error('mem-lesson-get requires lessonId or name.');
   }
-  const base = { operation: 'mem-lesson-get', projectHash: context.projectHash, permissionMode: access.mode };
+  const base = { operation: 'mem-lesson-get', projectHash: context.lessonProjectHash, permissionMode: access.mode };
   const lesson = lessonId
     ? repository.get(lessonId)
-    : repository.getByProjectAndName(context.projectHash, name as string);
+    : repository.getByProjectAndName(context.lessonProjectHash, name as string);
   // get() is keyed by id alone; never hand back a row from another project's scope.
-  if (!lesson || (lesson.projectHash && lesson.projectHash !== context.projectHash)) {
+  if (!lesson || (lesson.projectHash && lesson.projectHash !== context.lessonProjectHash)) {
     return { ...base, found: false };
   }
   if (access.mode !== 'legacy') {
@@ -1051,7 +1055,7 @@ async function handleLessonList(context: MemoryOperationContext, args: Record<st
   access.requireRequester(requesterActorId);
   const limit = numberArg(args.limit, 50, 1, 100);
   const listInput = {
-    projectHash: context.projectHash,
+    projectHash: context.lessonProjectHash,
     skillCandidate: typeof args.skillCandidate === 'boolean' ? args.skillCandidate : undefined
   };
   const minConfidence = typeof args.minConfidence === 'number' ? Math.min(1, Math.max(0, args.minConfidence)) : undefined;
@@ -1085,7 +1089,7 @@ async function handleLessonList(context: MemoryOperationContext, args: Record<st
   }
   return {
     operation: 'mem-lesson-list',
-    projectHash: context.projectHash,
+    projectHash: context.lessonProjectHash,
     permissionMode: access.mode,
     count: filtered.length,
     lessons: filtered.map((lesson) => ({
@@ -1239,7 +1243,7 @@ async function handleLessonSave(context: MemoryOperationContext, args: Record<st
     if (actor !== requesterActorId) {
       throw new Error('actor must match requesterActorId when canonical memory permissions are enforced');
     }
-    const existing = new LessonRepository(context.db).getByProjectAndName(context.projectHash, name);
+    const existing = new LessonRepository(context.db).getByProjectAndName(context.lessonProjectHash, name);
     if (existing) {
       access.require({
         projectHash: context.projectHash,
@@ -1252,8 +1256,8 @@ async function handleLessonSave(context: MemoryOperationContext, args: Record<st
       access.requireUnregisteredWrite(requesterActorId);
     }
   }
-  const lesson = await new LessonService(context.db).saveCurated({
-    projectHash: context.projectHash,
+  const lesson = await new LessonService(context.db, { memoryProjectHash: context.projectHash }).saveCurated({
+    projectHash: context.lessonProjectHash,
     actor,
     name,
     trigger: requiredOperationString(args.trigger, 'trigger'),
@@ -1266,7 +1270,7 @@ async function handleLessonSave(context: MemoryOperationContext, args: Record<st
   });
   return {
     operation: 'mem-lesson-save',
-    projectHash: context.projectHash,
+    projectHash: context.lessonProjectHash,
     permissionMode: access.mode,
     lesson: formatLesson(lesson)
   };
@@ -1389,6 +1393,7 @@ async function handleMemoryAssetCatalogSync(
 ): Promise<Record<string, unknown>> {
   const result = await new MemoryAssetCatalogService(context.db).sync({
     projectHash: context.projectHash,
+    lessonProjectHash: context.lessonProjectHash,
     requesterActorId: requesterActorIdArg(args),
     apply: booleanArg(args.apply, false),
     limit: numberArg(args.limit, 100, 1, 500)
@@ -2748,7 +2753,7 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
       });
       perspectiveBundle = memoryService.capabilities?.canonicalWrites === false
         ? await withExistingStoreReadSnapshot(hashProjectPath(requiredProjectPath(args)), (db) => readPerspective({
-          projectPath: requiredProjectPath(args), projectHash: hashProjectPath(requiredProjectPath(args)), db
+          projectPath: requiredProjectPath(args), projectHash: hashProjectPath(requiredProjectPath(args)), lessonProjectHash: hashLessonProjectPath(requiredProjectPath(args)), db
         }))
         : await withMemoryOperationContext(args, readPerspective);
     } catch (error) {
@@ -3214,6 +3219,7 @@ async function loadCuratedLessons(
     );
     if (!table) return [];
     const projectHash = hashProjectPath(projectPath);
+    const lessonProjectHash = hashLessonProjectPath(projectPath);
     const repository = new LessonRepository(db);
     const selector = new CanonicalMemoryInjectionService(db);
     const pageSize = 500;
@@ -3221,7 +3227,7 @@ async function loadCuratedLessons(
     // Semantic top-1 margins require the entire eligible snapshot: discarding
     // an ambiguous earlier page would make a weaker later candidate look safe.
     for (let offset = 0; ; offset += pageSize) {
-      const lessons = await repository.list({ projectHash, limit: pageSize, offset });
+      const lessons = await repository.list({ projectHash: lessonProjectHash, limit: pageSize, offset });
       const items = selector.select({
         projectHash,
         actorId: requesterActorId,

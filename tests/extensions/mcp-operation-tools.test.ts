@@ -134,6 +134,7 @@ vi.mock('../../src/services/memory-service.js', () => ({
 
 vi.mock('../../src/core/registry/project-path.js', () => ({
   hashProjectPath: mocks.hashProjectPath,
+  hashLessonProjectPath: mocks.hashProjectPath,
   getProjectStoragePath: mocks.getProjectStoragePath,
   resolveMemoryRootMarkerPath: () => null
 }));
@@ -625,7 +626,7 @@ describe('MCP memory operation handlers', () => {
     }));
     expect(mocks.MemoryAssetCatalogService).toHaveBeenCalledWith(mocks.fakeDb);
     expect(mocks.memoryAssetCatalogService.sync).toHaveBeenCalledWith({
-      projectHash: 'deadbeef', requesterActorId: 'catalog-owner', apply: false, limit: 12
+      projectHash: 'deadbeef', lessonProjectHash: 'deadbeef', requesterActorId: 'catalog-owner', apply: false, limit: 12
     });
     expect(preview).toMatchObject({
       operation: 'mem-asset-catalog-sync', dryRun: true, planned: 1, created: 0, returnedItems: 1
@@ -635,7 +636,7 @@ describe('MCP memory operation handlers', () => {
       projectPath: '/repo/app', requesterActorId: 'catalog-owner', apply: true
     });
     expect(mocks.memoryAssetCatalogService.sync).toHaveBeenLastCalledWith({
-      projectHash: 'deadbeef', requesterActorId: 'catalog-owner', apply: true, limit: 100
+      projectHash: 'deadbeef', lessonProjectHash: 'deadbeef', requesterActorId: 'catalog-owner', apply: true, limit: 100
     });
   });
 
@@ -748,7 +749,7 @@ describe('MCP memory operation handlers', () => {
 
     const payload = jsonOf(result);
     expect(result.isError).not.toBe(true);
-    expect(mocks.LessonService).toHaveBeenCalledWith(mocks.fakeDb);
+    expect(mocks.LessonService).toHaveBeenCalledWith(mocks.fakeDb, { memoryProjectHash: 'deadbeef' });
     expect(mocks.lessonService.saveCurated).toHaveBeenCalledWith(expect.objectContaining({
       projectHash: 'deadbeef',
       actor: 'operator',

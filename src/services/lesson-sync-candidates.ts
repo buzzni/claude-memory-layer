@@ -80,7 +80,7 @@ function toCandidate(lesson: SharedLesson, receipt: { eventId: string; sessionId
  * `mongoSync` marker labels the row as coming from another machine. Its id is
  * derived from the evidence key, so a retry finds the same row.
  */
-function receiptEvent(projectHash: string, evidenceKey: string, item: PulledSharedLesson): MemoryEvent {
+function receiptEvent(projectHash: string, memoryProjectHash: string, evidenceKey: string, item: PulledSharedLesson): MemoryEvent {
   const { lesson, origin } = item;
   const key = `${SYNCED_LESSON_EVIDENCE_PREFIX}:${projectHash}:${evidenceKey}`;
   return {
@@ -93,7 +93,7 @@ function receiptEvent(projectHash: string, evidenceKey: string, item: PulledShar
     canonicalKey: key,
     dedupeKey: key,
     metadata: {
-      scope: { project: { hash: projectHash } },
+      scope: { project: { hash: memoryProjectHash } },
       source: SYNCED_LESSON_EVIDENCE_PREFIX,
       evidenceKey,
       sharedLessonId: lesson.id,
@@ -102,7 +102,8 @@ function receiptEvent(projectHash: string, evidenceKey: string, item: PulledShar
   };
 }
 
-export function createSyncedLessonProposer(store: SQLiteEventStore, projectHash: string): MongoLessonSyncOptions['propose'] {
+/** `memoryProjectHash`: scope of the shared memory store the receipt event joins; default: the lesson project. */
+export function createSyncedLessonProposer(store: SQLiteEventStore, projectHash: string, memoryProjectHash: string = projectHash): MongoLessonSyncOptions['propose'] {
   return async (items) => {
     const db = store.getDatabase();
     const repository = new LessonRepository(db);
@@ -124,7 +125,7 @@ export function createSyncedLessonProposer(store: SQLiteEventStore, projectHash:
         outcomes.push('already_proposed');
         continue;
       }
-      const receipt = receiptEvent(projectHash, evidenceKey, item);
+      const receipt = receiptEvent(projectHash, memoryProjectHash, evidenceKey, item);
       const candidate = toCandidate(item.lesson, { eventId: receipt.id, sessionId: receipt.sessionId });
       if (!candidate) {
         outcomes.push('ineligible');

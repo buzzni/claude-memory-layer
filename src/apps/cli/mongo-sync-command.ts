@@ -141,10 +141,11 @@ export function resolveMongoSyncTarget(
 export function mongoLessonSyncOptions(
   options: { lessons?: boolean },
   store: SQLiteEventStore,
-  projectHash: string
+  projectHash: string,
+  memoryProjectHash: string = projectHash
 ): MongoLessonSyncOptions | undefined {
   if (options.lessons !== true) return undefined;
-  return { projectHash, propose: createSyncedLessonProposer(store, projectHash) };
+  return { projectHash, propose: createSyncedLessonProposer(store, projectHash, memoryProjectHash) };
 }
 
 export function formatMongoSyncRun(

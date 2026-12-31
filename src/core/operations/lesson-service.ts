@@ -211,17 +211,21 @@ function assertCuratedPayloadIsShareSafe(input: z.output<typeof SaveCuratedLesso
 export interface LessonServiceOptions {
   /** Forwarded to the candidate service; see `LessonExtractor`. */
   lessonExtractor?: LessonExtractor;
+  /** Project hash of the source events, when the memory store is shared below a marker; default: the lesson's. */
+  memoryProjectHash?: string;
 }
 
 export class LessonService {
   private readonly candidateService: LessonCandidateService;
   private readonly lessonRepository: LessonRepository;
+  private readonly memoryProjectHash: string | undefined;
 
   constructor(private readonly db: SQLiteDatabase, options: LessonServiceOptions = {}) {
     this.candidateService = new LessonCandidateService(db, {
       lessonExtractor: options.lessonExtractor
     });
     this.lessonRepository = new LessonRepository(db);
+    this.memoryProjectHash = options.memoryProjectHash;
   }
 
   async promoteCandidate(input: unknown): Promise<MemoryLesson> {
@@ -237,7 +241,7 @@ export class LessonService {
       throw new Error('explicit approval or high-confidence rule is required for lesson promotion');
     }
 
-    this.validateSourceEvents(candidate.projectHash, candidate.sourceEventIds);
+    this.validateSourceEvents(this.memoryProjectHash ?? candidate.projectHash, candidate.sourceEventIds);
 
     return this.lessonRepository.upsert(candidateToLessonInput(candidate, parsed.actor));
   }
@@ -246,7 +250,7 @@ export class LessonService {
     const parsed = SaveCuratedLessonInputSchema.parse(input);
     assertCuratedPayloadIsShareSafe(parsed);
     if (parsed.sourceEventIds.length > 0) {
-      this.validateSourceEvents(parsed.projectHash, parsed.sourceEventIds);
+      this.validateSourceEvents(this.memoryProjectHash ?? parsed.projectHash, parsed.sourceEventIds);
     }
     const sourceSessionIds = uniqueStrings(parsed.sourceSessionIds);
     if (sourceSessionIds.length === 0 && parsed.sourceEventIds.length === 0) {
