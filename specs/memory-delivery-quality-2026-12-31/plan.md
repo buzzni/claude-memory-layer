@@ -38,3 +38,8 @@
 
 - `claude-memory-layer repair supersede-event <이전-이벤트-ID> <대체-이벤트-ID> --project /abs/project`로 확인한 근거 쌍을 연결한다. 두 이벤트 모두 해당 프로젝트의 명시적 범위를 가져야 하며 조회 가능한 상태여야 한다. 이벤트 ID는 `mem-source-ref`의 `eventId`를 사용한다.
 - `claude-memory-layer repair superseded-event <이전-이벤트-ID> --project /abs/project`로 과거 본문과 대체 ID를 확인한다. 일반 검색은 기존 격리 필터를 적용한다.
+
+## 4단계 사용법
+
+- 프로젝트 메모리 저장 폴더 `~/.claude-code/memory/projects/<프로젝트 해시>/`에 `search-aliases.json`을 두면 `mem-search`와 `mem-context-pack`의 키워드 검색에 적용한다. 예시는 `[["우회로", "failover"], ["복구", "recovery"]]`이다. 각 그룹은 양방향으로 연결된다.
+- 16 KiB, 그룹 64개, 그룹당 2~8개 단어, 검색당 추가 단어 8개로 제한한다. 단어는 문자·숫자 2~40자다. 파일이 없거나 유효하지 않으면 기본 검색을 사용한다. 저장 경로와 파일은 심볼릭 링크 및 그룹·기타 사용자 쓰기 권한을 허용하지 않는다.

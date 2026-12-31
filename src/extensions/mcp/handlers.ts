@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import { readProjectSearchAliases } from './project-search-aliases.js';
 import { recordReferenceNavigationOnDb } from '../../core/retrieval-navigation.js';
 import { evaluateDerivedEvidenceShadow } from '../../core/operations/derived-evidence-candidates.js';
 import type { RecordReferenceNavigationResult } from '../../core/retrieval-telemetry.js';
@@ -2312,14 +2313,21 @@ async function retrieveMcpMemories(
 ): Promise<McpMemoryRetrievalResult> {
   const fetchTopK = Math.max(options.topK, options.fetchTopK ?? options.topK);
 
+  const keywordAliases = readProjectSearchAliases(options.projectPath, query);
+  const keywordQuery = keywordAliases.length ? [query, ...keywordAliases].join(' ') : query;
+
+  const scopedKeywordCandidates = (candidates: ContextPackMemory[]) => keywordAliases.length
+    ? candidates.filter(({ event }) => !eventBelongsToDifferentProject(event, options.projectPath))
+    : candidates;
+
   // Explicit tool_observation queries need their own lane: those events are
   // excluded from both embedding (no semantic hits) and the default keyword
   // lane, so the hybrid path can no longer return them at all.
   if (options.eventType === 'tool_observation') {
     const candidates = options.sessionId
-      ? rankSessionKeywordMatches(query, await memoryService.getSessionHistory(options.sessionId), fetchTopK)
-      : await memoryService.keywordSearch(query, { topK: fetchTopK, includeToolObservations: true });
-    const memories = selectMcpMemoryResults(candidates, options.topK, options.eventType);
+      ? rankSessionKeywordMatches(keywordQuery, await memoryService.getSessionHistory(options.sessionId), fetchTopK)
+      : await memoryService.keywordSearch(keywordQuery, { topK: fetchTopK, includeToolObservations: true });
+    const memories = selectMcpMemoryResults(scopedKeywordCandidates(candidates), options.topK, options.eventType);
     return {
       memories,
       diagnostics: basicMcpRetrievalDiagnostics(memories.length > 0 ? 'selected' : 'no_keyword_candidates', memories, 0)
@@ -2328,6 +2336,7 @@ async function retrieveMcpMemories(
 
   const retrieveOptions = {
     topK: fetchTopK,
+    ...(keywordAliases.length ? { keywordAliases } : {}),
     sessionId: options.sessionId,
     recordTrace: false,
     ...(memoryService.capabilities?.canonicalWrites === false ? { strategy: 'fast' as const } : {}),
@@ -2370,12 +2379,12 @@ async function retrieveMcpMemories(
     try {
       const candidates = options.sessionId
         ? rankSessionKeywordMatches(
-          query,
+          keywordQuery,
           await memoryService.getSessionHistory(options.sessionId),
           fetchTopK
         )
-        : await memoryService.keywordSearch(query, { topK: fetchTopK });
-      const memories = selectMcpMemoryResults(candidates, options.topK, options.eventType);
+        : await memoryService.keywordSearch(keywordQuery, { topK: fetchTopK });
+      const memories = selectMcpMemoryResults(scopedKeywordCandidates(candidates), options.topK, options.eventType);
       return {
         memories,
         warning: SEMANTIC_VECTOR_FALLBACK_WARNING,

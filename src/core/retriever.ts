@@ -122,6 +122,7 @@ export interface RetrievalOptions {
     maxPenalty?: number;
   };
   intentRewrite?: boolean;
+  keywordAliases?: string[];
   graphHop?: {
     enabled?: boolean;
     maxHops?: number;
@@ -274,6 +275,7 @@ export class Retriever {
     let current = await this.runStage(query, {
       qualityQuery,
       strategy: primaryStrategy,
+      keywordAliases: opts.keywordAliases,
       topK: opts.topK,
       minScore: opts.minScore,
       sessionId: sessionFilter,
@@ -463,6 +465,7 @@ export class Retriever {
     query: string,
     input: {
       qualityQuery?: string;
+      keywordAliases?: string[];
       strategy: RetrievalStrategy;
       topK: number;
       minScore: number;
@@ -492,7 +495,10 @@ export class Retriever {
     queryRewriteKind?: string;
     diagnostics: StageOutcomeDiagnostics;
   }> {
-    const searchQuery = input.qualityQuery ?? query;
+    const aliases = input.strategy === 'fast' ? input.keywordAliases : undefined;
+    const matchQuery = aliases?.length ? [query, ...aliases].join(' ') : query;
+    const qualityQuery = input.qualityQuery ?? query;
+    const searchQuery = aliases?.length ? [qualityQuery, ...aliases].join(' ') : qualityQuery;
     let rerankQuery = searchQuery;
     let effectiveQueryText: string | undefined;
     let queryRewriteKind: string | undefined;
@@ -558,6 +564,7 @@ export class Retriever {
     });
     const qualityFiltered = this.applyQualityFilters(filtered, {
       query,
+      matchQuery,
       minScore: input.minScore
     });
     const top = qualityFiltered.slice(0, input.topK);
@@ -581,7 +588,7 @@ export class Retriever {
 
   private applyQualityFilters(
     results: DebuggableSearchResult[],
-    options: { query: string; minScore: number }
+    options: { query: string; matchQuery?: string; minScore: number }
   ): DebuggableSearchResult[] {
     let filtered = [...results];
 
@@ -592,12 +599,12 @@ export class Retriever {
     filtered = filtered.filter((result) => !isLowSignalContextContent(result.content));
 
     filtered = filtered.filter((result) =>
-      this.isGraphPathResult(result) || hasDiscriminativeTermOverlap(options.query, result.content)
+      this.isGraphPathResult(result) || hasDiscriminativeTermOverlap(options.matchQuery ?? options.query, result.content)
     );
 
     if (shouldApplyTechnicalGuard(options.query)) {
       filtered = filtered.filter((result) =>
-        this.isGraphPathResult(result) || hasTechnicalTermOverlap(options.query, result.content)
+        this.isGraphPathResult(result) || hasTechnicalTermOverlap(options.matchQuery ?? options.query, result.content)
       );
     }
 

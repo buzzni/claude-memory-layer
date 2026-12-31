@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -138,6 +138,37 @@ describe('MCP context-pack delivery on SQLite', () => {
       supersededBy: replacement
     });
     expect(await store.getSupersededEvent(hashProjectPath(join(home, 'other')), older)).toBeNull();
+  });
+
+  it('uses only a valid dictionary from the selected project storage directory', async () => {
+    const lookup = () => pack({ query: '우회로', requestId: 'fixture-alias' });
+    const dictionary = join(getProjectStoragePath(projectPath), 'search-aliases.json');
+    const foreignStorage = getProjectStoragePath(join(home, 'other'));
+    const foreignDictionary = join(foreignStorage, 'search-aliases.json');
+    const valid = JSON.stringify([['우회로', 'cobalt']]);
+    mkdirSync(foreignStorage, { recursive: true });
+    writeFileSync(foreignDictionary, valid);
+    expect(await lookup()).not.toContain(primaryRef);
+
+    symlinkSync(foreignDictionary, dictionary);
+    expect(await lookup()).not.toContain(primaryRef);
+    rmSync(dictionary);
+    for (const invalid of ['{', ' '.repeat(16_385), JSON.stringify([['우회로', 'cobalt'], ['invalid alias']])]) {
+      writeFileSync(dictionary, invalid);
+      expect(await lookup()).not.toContain(primaryRef);
+    }
+
+    writeFileSync(dictionary, valid);
+    const text = await pack({ query: '우회로', requestId: 'fixture-valid-alias' });
+    expectNoScopeLeak(text);
+    expect(text).toContain('- Query: 우회로');
+    expect(text).toContain(primaryRef);
+    const search = await handleToolCall('mem-search', { projectPath, query: '우회로' });
+    expect(search.isError).not.toBe(true);
+    expect(search.content[0]?.text).toContain(primaryRef);
+    expectNoScopeLeak(search.content[0]?.text ?? '');
+    expect((await store.getRecentRetrievalTraces()).find((trace) => trace.selectedCount > 0))
+      .toMatchObject({ queryText: '우회로' });
   });
 
   it('keeps follow-up refs but counts only complete blocks under a small budget', async () => {

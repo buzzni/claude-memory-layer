@@ -38,6 +38,7 @@ export interface RetrieveMemoriesOptions {
   includeShared?: boolean;
   adaptiveRerank?: boolean;
   intentRewrite?: boolean;
+  keywordAliases?: string[];
   projectScopeMode?: ProjectScopeMode;
   allowedProjectHashes?: string[];
   facets?: RetrievalFacetFilter[];
