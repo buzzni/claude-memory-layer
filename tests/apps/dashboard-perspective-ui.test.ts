@@ -34,13 +34,15 @@ function loadOverviewWithElements(
   };
 
   vm.runInNewContext(
-    `${source}\n;globalThis.__dashboardTestHooks = { state, loadPerspectiveStatsData, updatePerspectiveStatsUI };`,
+    `${source}\n;globalThis.__dashboardTestHooks = { state, loadPerspectiveStatsData, updatePerspectiveStatsUI, updateDeliveryQuality, changeConflictPage };`,
     context
   );
   return (context as unknown as { __dashboardTestHooks: {
     state: Record<string, any>;
     loadPerspectiveStatsData: () => Promise<void>;
     updatePerspectiveStatsUI: () => void;
+    updateDeliveryQuality: (data: unknown) => void;
+    changeConflictPage: (delta: number) => Promise<void>;
   }}).__dashboardTestHooks;
 }
 
@@ -170,6 +172,46 @@ function perspectivePayload() {
 }
 
 describe('dashboard perspective memory panel', () => {
+  it('measures complete blocks only in measured packs and escapes trace IDs', () => {
+    const panel = new TestElement();
+    const { updateDeliveryQuality } = loadOverviewWithElements({ 'delivery-quality': panel });
+    const pack = { triggerType: 'context_pack', selectedCount: 2 };
+    updateDeliveryQuality({ traces: [pack, { ...pack, returnedCount: 2 },
+      { ...pack, returnedCount: 0, traceId: '<img>' }, { ...pack, triggerType: 'search' }] });
+    expect(panel.innerHTML).toContain('50.0%');
+    expect(panel.innerHTML).toContain('2 of 3 context packs measured');
+    expect(panel.innerHTML).toContain('&lt;img&gt;');
+    expect(panel.innerHTML).not.toContain('<img>');
+    updateDeliveryQuality({ traces: [pack] });
+    expect(panel.innerHTML).toContain('No delivery measurements');
+    expect(panel.innerHTML).not.toContain('%');
+    updateDeliveryQuality({ traces: [{ ...pack, selectedCount: 0, returnedCount: 0 }] });
+    expect(panel.innerHTML).toContain('No memories selected');
+  });
+
+  it('resets conflict pagination on project changes and ignores stale requests', async () => {
+    const urls: URL[] = [];
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    const range = new TestElement();
+    const hooks = loadOverviewWithElements({ 'conflict-range': range }, async url => {
+      urls.push(new URL(url));
+      const page = Number(urls.at(-1)?.searchParams.get('contradictionPage'));
+      if (page === 2) await delayed;
+      return { ok: true, json: async () => ({ contradictions: { page, pageSize: 1, matching: 2,
+        summary: { total: 2 }, items: [{ observationId: 'id' }] } }) };
+    });
+    hooks.state.currentProject = 'alpha';
+    await hooks.loadPerspectiveStatsData();
+    const stale = hooks.changeConflictPage(1);
+    hooks.state.currentProject = 'beta';
+    await hooks.loadPerspectiveStatsData();
+    release();
+    await stale;
+    expect(urls.map(url => url.searchParams.get('contradictionPage'))).toEqual(['1','2','1']);
+    expect(range.textContent).toContain('1–1 of 2');
+  });
+
   it('renders aggregate-only perspective cards and ignores raw/private fields', () => {
     const elements = {
       'perspective-stats-summary': new TestElement(),

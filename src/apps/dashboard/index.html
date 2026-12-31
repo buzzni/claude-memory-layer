@@ -505,6 +505,10 @@
                   <span>Retrieval Quality</span>
                 </div>
               </div>
+              <section class="delivery-quality" aria-label="Context delivery">
+                <div class="section-label">Context delivery</div>
+                <div id="delivery-quality" aria-live="polite">Loading...</div>
+              </section>
               <div class="section-label">Retrieval Trace (1:1)</div>
               <div id="retrieval-trace-summary" style="padding:8px 0; font-size:13px; color:var(--text-muted);">Loading...</div>
               <div id="retrieval-trace-list" class="shared-list">
@@ -852,6 +856,16 @@
 
             <div style="margin-top:16px;">
               <div class="section-label">Contradiction Review Queue</div>
+              <div class="review-controls">
+                <select id="conflict-review" aria-label="Review contradictions">
+                  <option value="recent">Recently updated</option>
+                  <option value="confidence">Highest confidence</option>
+                  <option value="unlinked">No source links</option>
+                </select>
+                <button id="conflict-prev" type="button" disabled>Previous</button>
+                <button id="conflict-next" type="button" disabled>Next</button>
+              </div>
+              <div id="conflict-range" aria-live="polite"></div>
               <div id="perspective-contradictions-list" class="shared-list">
                 <div style="padding:12px; text-align:center; color:var(--text-muted); font-size:13px;">Loading...</div>
               </div>

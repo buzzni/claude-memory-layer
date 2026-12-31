@@ -20,11 +20,38 @@ async function loadOperationsStatsData() {
     .catch(() => null);
 }
 
+let conflictPage = 1;
+let conflictProject;
+let perspectiveRequest = 0;
+
 async function loadPerspectiveStatsData() {
-  state.perspectiveStats = await fetch(apiUrl(`${API_BASE}/stats/perspective`, { windowDays: operationStatsWindowDays() }))
-    .then(r => r.ok ? r.json() : null)
-    .catch(() => null);
+  const request = ++perspectiveRequest;
+  const project = state.currentProject;
+  const days = operationStatsWindowDays();
+  if (project !== conflictProject) {
+    conflictPage = 1;
+    conflictProject = project;
+    state.perspectiveStats = null;
+  }
+  const payload = await fetch(apiUrl(`${API_BASE}/stats/perspective`, {
+    windowDays: days,
+    contradictionPage: conflictPage,
+    contradictionReview: document.getElementById('conflict-review')?.value || 'recent'
+  })).then(r => r.ok ? r.json() : null).catch(() => null);
+  if (request !== perspectiveRequest || project !== state.currentProject || days !== operationStatsWindowDays()) return;
+  state.perspectiveStats = payload;
+  conflictPage = payload?.contradictions?.page || 1;
 }
+
+async function changeConflictPage(delta) {
+  conflictPage = delta === 0 ? 1 : Math.max(1, conflictPage + delta);
+  await loadPerspectiveStatsData();
+  updatePerspectiveStatsUI();
+}
+
+document.getElementById('conflict-review')?.addEventListener?.('change', () => changeConflictPage(0));
+document.getElementById('conflict-prev')?.addEventListener?.('click', () => changeConflictPage(-1));
+document.getElementById('conflict-next')?.addEventListener?.('click', () => changeConflictPage(1));
 
 async function loadVectorHealthData() {
   state.vectorHealth = await fetch(apiUrl(`${API_BASE}/health`))
@@ -217,7 +244,7 @@ async function refreshData() {
   const kpiWindowAtStart = state.kpiWindow;
 
   try {
-    const [stats, shared, mostAccessed, helpfulness, memoryUsefulness, retrievalTraces, retrievalReviewQueue, operationsStats, perspectiveStats, adherenceSummary, vectorHealth, projectDetail, recentPrompts, overviewUsefulness] = await Promise.all([
+    const [stats, shared, mostAccessed, helpfulness, memoryUsefulness, retrievalTraces, retrievalReviewQueue, operationsStats, adherenceSummary, vectorHealth, projectDetail, recentPrompts, overviewUsefulness] = await Promise.all([
       fetch(apiUrl(`${API_BASE}/stats`)).then(r => r.json()).catch(() => null),
       fetch(apiUrl(`${API_BASE}/stats/shared`)).then(r => r.json()).catch(() => null),
       fetch(apiUrl(`${API_BASE}/stats/most-accessed`, { limit: 10 })).then(r => r.json()).catch(() => null),
@@ -226,14 +253,14 @@ async function refreshData() {
       fetch(apiUrl(`${API_BASE}/stats/retrieval-traces`, { limit: 20 })).then(r => r.json()).catch(() => null),
       fetch(apiUrl(`${API_BASE}/stats/retrieval-review-queue`, { limit: 10 })).then(r => r.json()).catch(() => null),
       fetch(apiUrl(`${API_BASE}/stats/operations`, { windowDays: operationStatsWindowDays() })).then(r => r.ok ? r.json() : null).catch(() => null),
-      fetch(apiUrl(`${API_BASE}/stats/perspective`, { windowDays: operationStatsWindowDays() })).then(r => r.ok ? r.json() : null).catch(() => null),
       fetchAdherenceSummary().catch(() => null),
       fetch(apiUrl(`${API_BASE}/health`)).then(r => r.ok ? r.json() : null).catch(() => null),
       state.currentProject
         ? fetch(apiUrl(`${API_BASE}/projects/${encodeURIComponent(state.currentProject)}/detail`)).then(r => r.ok ? r.json() : null).catch(() => null)
         : Promise.resolve(null),
       fetch(apiUrl(`${API_BASE}/events`, { type: 'user_prompt', sort: 'recent', limit: 6 })).then(r => r.ok ? r.json() : null).catch(() => null),
-      fetch(apiUrl(`${API_BASE}/stats/usefulness-history`, { limit: 6, withSelectionsOnly: 'false' })).then(r => r.ok ? r.json() : null).catch(() => null)
+      fetch(apiUrl(`${API_BASE}/stats/usefulness-history`, { limit: 6, withSelectionsOnly: 'false' })).then(r => r.ok ? r.json() : null).catch(() => null),
+      loadPerspectiveStatsData()
     ]);
 
     if (
@@ -252,7 +279,6 @@ async function refreshData() {
     state.retrievalTraces = retrievalTraces;
     state.retrievalReviewQueue = retrievalReviewQueue;
     state.operationsStats = operationsStats;
-    state.perspectiveStats = perspectiveStats;
     state.adherenceSummary = adherenceSummary;
     state.vectorHealth = vectorHealth;
     state.projectDetail = projectDetail;
@@ -985,6 +1011,18 @@ function updatePerspectiveStatsUI() {
   const evidenceEl = document.getElementById('perspective-evidence-list');
   const contradictionsEl = document.getElementById('perspective-contradictions-list');
   const activityEl = document.getElementById('perspective-activity-list');
+  const queue = payload?.contradictions;
+  const range = document.getElementById('conflict-range');
+  const prev = document.getElementById('conflict-prev');
+  const next = document.getElementById('conflict-next');
+  const start = ((queue?.page || 1) - 1) * (queue?.pageSize || 10);
+  const end = start + (queue?.items?.length || 0);
+  const matching = queue?.matching ?? queue?.summary?.total ?? 0;
+  if (prev) prev.disabled = !start;
+  if (next) next.disabled = end >= matching;
+  if (range) range.textContent = queue
+    ? `${matching ? (start + 1) + '–' + end : '0'} of ${matching} matching · ${queue.summary.total} active · All time`
+    : '';
 
   if (!summaryEl && !actorsEl && !cardsEl && !observationsEl && !graphEl && !evidenceEl && !contradictionsEl && !activityEl) return;
 
@@ -1089,7 +1127,7 @@ function updatePerspectiveStatsUI() {
   if (contradictionsEl) {
     const items = Array.isArray(payload.contradictions?.items) ? payload.contradictions.items : [];
     contradictionsEl.innerHTML = items.length === 0
-      ? operationEmpty('No contradictions queued')
+      ? operationEmpty(matching === 0 && queue?.summary?.total ? 'All active contradictions have source links' : 'No contradictions queued')
       : items.map(item => {
           const confidence = `${(Number(item?.confidence || 0) * 100).toFixed(0)}%`;
           return `
@@ -1097,7 +1135,7 @@ function updatePerspectiveStatsUI() {
               <div class="shared-info" style="flex-direction:column; align-items:flex-start; gap:2px; min-width:0;">
                 <span style="font-size:12px; color:var(--text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:220px;">${escapeHtml(item?.observationId || 'unknown')}</span>
                 <span style="font-size:10px; color:var(--text-muted);">${escapeHtml(item?.observerActorId || 'unknown')} → ${escapeHtml(item?.observedActorId || 'unknown')}</span>
-                <span style="font-size:10px; color:var(--text-muted);">sources: ${formatNumber(operationCount(item?.sourceEventCount))} events · ${formatNumber(operationCount(item?.sourceObservationCount))} observations</span>
+                <span style="font-size:10px; color:var(--text-muted);">${item.updatedAt ? escapeHtml(new Date(item.updatedAt).toLocaleDateString()) + ' · ' : ''}sources: ${formatNumber(operationCount(item?.sourceEventCount))} events · ${formatNumber(operationCount(item?.sourceObservationCount))} observations</span>
               </div>
               <div class="shared-count">${confidence}</div>
             </div>
@@ -1429,7 +1467,34 @@ function normalizeRetrievalTraceStrategyLabel(value) {
   return SAFE_RETRIEVAL_TRACE_STRATEGIES.has(normalized) ? normalized : 'unknown';
 }
 
+function updateDeliveryQuality(payload) {
+  const panel = document.getElementById('delivery-quality');
+  if (!panel) return;
+  if (!payload || payload.error) {
+    panel.textContent = 'Delivery data unavailable';
+    return;
+  }
+  const traces = payload.traces || [];
+  const packs = traces.filter(t => t.triggerType === 'context_pack');
+  const measured = packs.filter(t => Number.isSafeInteger(t.returnedCount));
+  const selected = measured.reduce((n, t) => n + t.selectedCount, 0);
+  const returned = measured.reduce((n, t) => n + t.returnedCount, 0);
+  const gaps = measured.filter(t => t.returnedCount < t.selectedCount);
+  const percent = selected ? 100 * returned / selected : null;
+  panel.innerHTML = `
+    <div class="delivery-totals"><strong>${percent === null ? '—' : percent.toFixed(1) + '%'}</strong>
+      <span>${returned} of ${selected} selected memories returned in full</span></div>
+    ${selected ? `<progress aria-label="Complete memory blocks" max="${selected}" value="${returned}"></progress>` : ''}
+    <div>${measured.length} of ${packs.length} context packs measured · Last ${traces.length} traces</div>
+    ${gaps.length ? `<details><summary>${selected - returned} incomplete or omitted across ${gaps.length} packs</summary>
+      ${gaps.map(t => `<div class="delivery-gap"><code>${escapeHtml(t.traceId)}</code>
+        <span>${t.returnedCount}/${t.selectedCount} returned</span></div>`).join('')}</details>`
+      : !measured.length ? 'No delivery measurements in this sample' : !selected ? 'No memories selected' : 'All selected memories returned in full'}
+  `;
+}
+
 function updateRetrievalTraceUI() {
+  updateDeliveryQuality(state.retrievalTraces);
   updateRetrievalReviewQueueUI();
   const summaryEl = document.getElementById('retrieval-trace-summary');
   const listEl = document.getElementById('retrieval-trace-list');
@@ -1498,6 +1563,7 @@ function updateRetrievalTraceUI() {
         <div class="shared-info" style="align-items:flex-start; flex-direction:column; gap:4px;">
           <span style="font-size:12px; color:var(--text-secondary);"><strong>Trace:</strong> ${escapeHtml((t.traceId || '').slice(0, 12)) || '-'}</span>
           <span style="font-size:11px; color:var(--text-muted);">${ts} · strategy=${escapeHtml(strategy)} · conf=${escapeHtml(confidence)} ${rewriteBadge}</span>
+          ${Number.isSafeInteger(t.returnedCount) ? `<span>Returned in full: ${t.returnedCount}/${selected}</span>` : ''}
           <span style="font-size:11px; color:var(--text-muted);">selected IDs: ${selectedIdsHtml}</span>
           <span style="font-size:11px; color:var(--text-muted);">candidates: ${candidateDetails.map((d) => `<span class=\"event-type-badge\" style=\"cursor:pointer;\" onclick=\"openDetailModal(${jsAttrArg(d.eventId || '')})\">${escapeHtml((d.eventId || '').slice(0, 8))}...</span>`).join(' ') || '-'}</span>
           ${scoreBreakdownHtml}

@@ -394,13 +394,26 @@ function buildPerspectiveActivityByDay(db: SQLiteDatabase, projectHash: string |
   }));
 }
 
-function buildPerspectiveContradictions(db: SQLiteDatabase, projectHash: string | undefined, limit: number) {
+function buildPerspectiveContradictions(
+  db: SQLiteDatabase, projectHash: string | undefined, limit: number, page: number, review: string
+) {
   const totalFilter = activeObservationFilter(projectHash, ['level = ?'], ['contradiction']);
   const total = countRowValue(
     db,
     `SELECT COUNT(*) AS count FROM perspective_observations ${totalFilter.clause}`,
     totalFilter.params
   );
+  // References describe linkage only. Neither their contents nor their IDs leave the store.
+  const eventCount = 'CASE WHEN json_valid(source_event_ids_json) THEN json_array_length(source_event_ids_json) ELSE 0 END';
+  const observationCount = 'CASE WHEN json_valid(source_observation_ids_json) THEN json_array_length(source_observation_ids_json) ELSE 0 END';
+  const unlinked = review === 'unlinked';
+  const filter = unlinked ? activeObservationFilter(projectHash,
+    ['level = ?', `(${eventCount} + ${observationCount}) = 0`], ['contradiction']) : totalFilter;
+  const matching = unlinked
+    ? countRowValue(db, `SELECT COUNT(*) AS count FROM perspective_observations ${filter.clause}`, filter.params)
+    : total;
+  const currentPage = Math.max(1, Math.min(page, Math.ceil(matching / limit)));
+  const order = review === 'confidence' ? 'confidence DESC, updated_at DESC' : 'updated_at DESC, confidence DESC';
   const rows = sqliteAll<PerspectiveContradictionRow>(
     db,
     `SELECT
@@ -408,15 +421,15 @@ function buildPerspectiveContradictions(db: SQLiteDatabase, projectHash: string 
        observer_actor_id AS observerActorId,
        observed_actor_id AS observedActorId,
        confidence,
-       CASE WHEN json_valid(source_event_ids_json) THEN json_array_length(source_event_ids_json) ELSE 0 END AS sourceEventCount,
-       CASE WHEN json_valid(source_observation_ids_json) THEN json_array_length(source_observation_ids_json) ELSE 0 END AS sourceObservationCount,
+       ${eventCount} AS sourceEventCount,
+       ${observationCount} AS sourceObservationCount,
        created_at AS createdAt,
        updated_at AS updatedAt
      FROM perspective_observations
-     ${totalFilter.clause}
-     ORDER BY updated_at DESC, confidence DESC
-     LIMIT ?`,
-    [...totalFilter.params, limit]
+     ${filter.clause}
+     ORDER BY ${order}, observation_id ASC
+     LIMIT ? OFFSET ?`,
+    [...filter.params, limit, (currentPage - 1) * limit]
   );
   const items = rows.map((row) => ({
     observationId: sanitizeAggregateLabel(row.observationId),
@@ -430,6 +443,7 @@ function buildPerspectiveContradictions(db: SQLiteDatabase, projectHash: string 
   }));
   return {
     summary: { total, returnedItems: items.length },
+    page: currentPage, pageSize: limit, matching,
     items
   };
 }
@@ -1639,7 +1653,11 @@ statsRouter.get('/perspective', async (c) => {
         'createdBy'
       )
     };
-    const contradictions = buildPerspectiveContradictions(db, context.projectHash, contradictionLimit);
+    const contradictions = buildPerspectiveContradictions(
+      db, context.projectHash, contradictionLimit,
+      parseStatsLimit(c.req.query('contradictionPage'), 1, Number.MAX_SAFE_INTEGER),
+      c.req.query('contradictionReview') ?? 'recent'
+    );
     const perspectiveGraph = buildPerspectiveGraph(db, context.projectHash, graphLimit, observations.total);
     const sourceEvidence = buildPerspectiveSourceEvidence(db, context.projectHash);
     const recentActivity = {
@@ -1969,6 +1987,10 @@ statsRouter.get('/retrieval-traces', async (c) => {
       stats: sanitizeRetrievalTraceStats(traceStats as unknown as Record<string, unknown>),
       traces: traces.map((t) => {
         const queryRewriteKind = normalizeQueryRewriteKind(t.queryRewriteKind);
+        const returned = t.outcomeDiagnostics?.contextPackDelivery?.returnedCount;
+        const returnedCount = t.triggerType === 'context_pack' && typeof returned === 'number'
+          && Number.isSafeInteger(returned) && returned >= 0
+          && Number.isSafeInteger(t.selectedCount) && returned <= t.selectedCount ? returned : null;
         return {
           traceId: t.traceId,
           sessionId: t.sessionId || null,
@@ -1977,6 +1999,7 @@ statsRouter.get('/retrieval-traces', async (c) => {
           rewritten: queryRewriteKind !== 'none',
           strategy: normalizeRetrievalTraceStrategy(t.strategy ?? 'unknown'),
           presentationMode: t.presentationMode ?? 'unknown',
+          returnedCount,
           triggerType: t.triggerType ?? 'unknown',
           deliveryClient: t.deliveryClient ?? 'unknown',
           candidateEventIds: t.candidateEventIds,

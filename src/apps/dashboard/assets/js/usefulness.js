@@ -11,6 +11,7 @@ const USEFULNESS_HISTORY_PAGE_SIZE = 20;
 // --- Usefulness view ---
 
 async function loadUsefulnessView() {
+  const projectAtStart = state.currentProject;
   state.usefulnessHistoryOffset = 0;
   state.usefulnessHistory = [];
 
@@ -24,6 +25,7 @@ async function loadUsefulnessView() {
     fetchAdherenceSummary().catch(() => null)
   ]);
 
+  if (projectAtStart !== state.currentProject) return;
   state.memoryUsefulness = memoryUsefulness;
   state.helpfulness = helpfulness;
   state.retrievalTelemetry = retrievalTelemetry;
@@ -369,14 +371,15 @@ function updateOverviewUsefulnessStrip() {
 // --- Diagnostics view ---
 
 async function loadDiagnosticsView() {
-  const [operationsStats, perspectiveStats, vectorHealth] = await Promise.all([
+  const projectAtStart = state.currentProject;
+  const [operationsStats, vectorHealth] = await Promise.all([
     fetch(apiUrl(`${API_BASE}/stats/operations`, { windowDays: operationStatsWindowDays() })).then(r => r.ok ? r.json() : null).catch(() => null),
-    fetch(apiUrl(`${API_BASE}/stats/perspective`, { windowDays: operationStatsWindowDays() })).then(r => r.ok ? r.json() : null).catch(() => null),
-    fetch(apiUrl(`${API_BASE}/health`)).then(r => r.ok ? r.json() : null).catch(() => null)
+    fetch(apiUrl(`${API_BASE}/health`)).then(r => r.ok ? r.json() : null).catch(() => null),
+    loadPerspectiveStatsData()
   ]);
 
+  if (projectAtStart !== state.currentProject) return;
   state.operationsStats = operationsStats;
-  state.perspectiveStats = perspectiveStats;
   state.vectorHealth = vectorHealth;
 
   updateOperationsStatsUI();

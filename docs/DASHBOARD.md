@@ -26,6 +26,23 @@ claude-memory-layer dashboard --bind localhost --port 37777 --password "<local-p
 - Perspective memory: actor/session membership, observer→observed graph, actor-card counts, observation/contradiction/source-evidence aggregates
 - API errors and output are rendered mostly as aggregates and avoid exposing raw paths, item ids, error payloads and memory content.
 
+## Reviewing delivery and conflicts
+
+In **Usefulness → Retrieval Quality → Context delivery**, the sample covers the
+latest 20 retrieval traces in the selected store. Only context packs with a
+valid delivery count contribute to the percentage. Divide complete rendered
+blocks by selected blocks across those packs. A dash means there is no
+denominator. A zero means some memories were selected and none survived in
+full. Expand the shortfall to find the affected trace IDs. A complete preview
+does not establish that the model used it.
+
+In **Diagnostics → Perspective Memory → Contradiction Review Queue**, browse
+active contradictions across all dates. Sort by update time or confidence,
+or select **No source links** to find observations with neither event nor
+observation references. Counts describe recorded links, without checking
+whether the targets still exist. This queue is read-only and never shows
+the underlying claims or source IDs.
+
 ## Security
 
 - Binds to localhost by default. `0.0.0.0` must be chosen explicitly.
@@ -39,7 +56,8 @@ Details (Host matching rules, cookie settings, Origin checks): [SECURITY.md](../
 
 - `GET /health`: server health
 - `GET /api/health`: detailed health including outbox pending/failed
-- `GET /api/stats/retrieval-traces`: search → context adoption traces
+- `GET /api/stats/retrieval-traces`: search → context adoption traces. Each trace has a nullable `returnedCount` for complete context-pack blocks.
+- `GET /api/stats/perspective`: use `contradictionReview=recent|confidence|unlinked`, one-based `contradictionPage` and `contradictionLimit` (default 10, maximum 50). The active total is independent of the filtered `matching` count.
 
 With a password set, everything except `/health` and `/api/auth/*` requires login.
 
