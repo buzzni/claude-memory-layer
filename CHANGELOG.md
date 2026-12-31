@@ -10,7 +10,14 @@
 
 ### Fixed
 
-- fix(audit): miss fewer repeated rules, and count only words the person wrote (`audit repeats --ai`)
+- fix(audit): miss fewer repeated rules, and count only words the person wrote (`audit repeats --ai`) ([#373](https://github.com/buzzni/claude-memory-layer/pull/373))
+
+## [2.8.0] - 2026-12-31
+
+### Added
+
+- feat(dashboard): show context delivery gaps and review active contradictions ([#370](https://github.com/buzzni/claude-memory-layer/pull/370))
+- feat(review): compare linked observations, approve a source, dismiss a conflict or reopen a local decision
 
 ## [2.7.0] - 2026-12-31
 
@@ -265,7 +272,9 @@
 - refactor(core): unify harness boilerplate detection into one anchored marker list (T9) ([#129](https://github.com/buzzni/claude-memory-layer/pull/129))
 - chore(release): guard and auto-sync plugin manifest version ([#118](https://github.com/buzzni/claude-memory-layer/pull/118))
 
-[Unreleased]: https://github.com/buzzni/claude-memory-layer/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/buzzni/claude-memory-layer/compare/v2.8.0...HEAD
+[2.8.0]: https://github.com/buzzni/claude-memory-layer/compare/v2.7.0...v2.8.0
+[2.7.0]: https://github.com/buzzni/claude-memory-layer/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.34...v2.6.0
 [2.5.29]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.28...v2.5.29
 [2.5.19]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.18...v2.5.19

@@ -123,6 +123,27 @@ claude-memory-layer market-context --company 삼성전자 --dart-corp-code 00126
 
 Context injected by the hooks and MCP results cite memories as `[mem:…]`. The CLI `expand` and `source` commands take the `id:` from `search --disclosure` output; to resolve a `mem:` citation, use the MCP `mem-source-ref` or `mem-details` tool.
 
+## Review a perspective conflict
+
+In Diagnostics, open **Contradiction Review Queue** and expand **Compare
+sources locally**. From the project directory, inspect the conflict and its
+direct observations. Output includes sanitized previews of up to 480 characters
+and a review revision. Only live observations of the same actor pair in this
+project are eligible. A preview uses a read-only snapshot.
+
+```bash
+claude-memory-layer repair review-conflict <conflictId>
+claude-memory-layer repair review-conflict <conflictId> --approve <sourceId>
+claude-memory-layer repair review-conflict <conflictId> --approve <sourceId> --expect <revision> --apply
+```
+
+Choose `--dismiss` instead of `--approve <sourceId>` when the conflict requires
+no action. To change a decision, preview again and use `--reopen --expect
+<revision> --apply` first. A stale revision rejects the write. Every decision
+appends a local governance audit entry without claim text. An approved source wins relevance ties in [scoped MCP perspective searches](MCP.md#approved-perspective-evidence).
+The decision leaves original observations and other projects untouched. If the approved source
+becomes unavailable, the conflict appears pending while that source is missing.
+
 ## Supersede an event
 
 These commands operate on the local project memory store. Use the `eventId` from

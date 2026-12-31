@@ -2990,3 +2990,6 @@ body {
 }
 .review-controls select { margin-right: auto; }
 .review-controls button:disabled { opacity: .45; cursor: default; }
+.review-command { max-width: 100%; font-size: 12px; color: var(--text-secondary); }
+.review-command summary { cursor: pointer; color: var(--accent-secondary); }
+.review-command code { display: block; overflow-wrap: anywhere; user-select: all; }
