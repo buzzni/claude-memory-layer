@@ -13,6 +13,7 @@ import {
   SessionActorRepository
 } from '../../src/core/operations/index.js';
 import { MemoryEvent } from '../../src/core/types.js';
+import { reviewConflict } from '../../src/core/operations/conflict-review.js';
 
 const tempDirs: string[] = [];
 
@@ -526,5 +527,91 @@ describe('Perspective memory repositories', () => {
 
     expect(exactLimited.map((item) => item.observationId)).toEqual([exact.observationId]);
     expect(escapedMatches.map((item) => item.observationId)).toEqual([escaped.observationId]);
+  });
+});
+
+describe('Approved perspective recall', () => {
+  it.each(['FTS', 'fallback'])('prefers valid approved evidence at a relevance tie before limit 1 in %s', async (path) => {
+    const { store, observations, cleanup } = await createFixture();
+    const db = store.getDatabase();
+    try {
+      const scope = { projectHash: 'recall-project', observerActorId: 'observer', observedActorId: 'observed' };
+      const input = { ...scope, sessionId: 'session-a', levels: ['explicit'], query: 'needle thread', limit: 1 };
+      const options = { preferApproved: true };
+      const evidence = await observations.create({ ...scope, content: 'needle approved', confidence: 0.1 });
+      const higherConfidence = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+        observations.create({ ...scope, content: `needle candidate${i}`, confidence: 0.95 - i / 10 })));
+      const ordinary = higherConfidence[0].observationId;
+      const conflict = await observations.create({
+        ...scope, sessionId: 'session-a', content: 'conflicting evidence', level: 'contradiction',
+        sourceObservationIds: [evidence.observationId]
+      });
+      const decide = (decision: 'approved' | 'pending' | 'dismissed', expectedRevision: string) =>
+        reviewConflict(db, {
+          projectHash: scope.projectHash, conflictId: conflict.observationId, decision, expectedRevision, apply: true,
+          sourceId: decision === 'approved' ? evidence.observationId : undefined
+        });
+      if (path === 'fallback') db.exec(`
+        DROP TRIGGER perspective_observations_fts_delete;
+        DROP TRIGGER perspective_observations_fts_insert;
+        DROP TRIGGER perspective_observations_fts_update;
+        DROP TABLE perspective_observations_fts;
+      `);
+
+      const top = async (overrides = {}) => (await observations.query({ ...input, ...overrides }, options))[0]?.observationId;
+      expect(await top()).toBe(ordinary);
+      const approval = decide('approved', 'initial');
+      expect(await top()).toBe(evidence.observationId);
+      expect(await top({ query: 'need' })).toBe(evidence.observationId);
+      expect((await observations.query(input))[0]?.observationId).toBe(ordinary);
+      expect(await top({ observerActorId: undefined })).toBe(ordinary);
+      expect(await top({ observedActorId: undefined })).toBe(ordinary);
+      expect(await top({ includeDeleted: true })).toBe(ordinary);
+      expect(await top({ query: undefined })).toBe(ordinary);
+      expect(await top({ sessionId: 'session-b' })).toBe(ordinary);
+      expect(await top({ query: 'missing' })).toBe(path === 'FTS' ? undefined : ordinary);
+
+      db.prepare('UPDATE perspective_observations SET project_hash = ?, observed_actor_id = ? WHERE observation_id = ?')
+        .run('another-project', scope.observedActorId, conflict.observationId);
+      expect(await top()).toBe(ordinary);
+      db.prepare('UPDATE perspective_observations SET project_hash = ?, observed_actor_id = ? WHERE observation_id = ?')
+        .run(scope.projectHash, 'another-actor', conflict.observationId);
+      expect(await top()).toBe(ordinary);
+      db.prepare('UPDATE perspective_observations SET observed_actor_id = ?, session_id = NULL WHERE observation_id = ?')
+        .run(scope.observedActorId, conflict.observationId);
+      expect(await top()).toBe(evidence.observationId);
+
+      db.prepare('UPDATE perspective_observations SET session_id = ? WHERE observation_id = ?')
+        .run('session-b', evidence.observationId);
+      expect(await top()).toBe(ordinary);
+      db.prepare('UPDATE perspective_observations SET session_id = NULL WHERE observation_id = ?')
+        .run(evidence.observationId);
+      db.prepare('UPDATE perspective_observations SET source_observation_ids_json = ? WHERE observation_id = ?')
+        .run(JSON.stringify({ id: evidence.observationId }), conflict.observationId);
+      expect(await top()).toBe(ordinary);
+      db.prepare('UPDATE perspective_observations SET source_observation_ids_json = ? WHERE observation_id = ?')
+        .run(JSON.stringify([evidence.observationId]), conflict.observationId);
+      for (const id of [conflict.observationId, evidence.observationId]) {
+        db.prepare('UPDATE perspective_observations SET deleted_at = ? WHERE observation_id = ?')
+          .run('2026-01-01', id);
+        expect(await top()).toBe(ordinary);
+        db.prepare('UPDATE perspective_observations SET deleted_at = NULL WHERE observation_id = ?').run(id);
+        expect(await top()).toBe(evidence.observationId);
+      }
+
+      const pending = decide('pending', approval.revision);
+      expect(await top()).toBe(ordinary);
+      const dismissed = decide('dismissed', pending.revision);
+      expect(await top()).toBe(ordinary);
+      decide('approved', decide('pending', dismissed.revision).revision);
+
+      const stronger = higherConfidence[1].observationId;
+      db.prepare('UPDATE perspective_observations SET content = ? WHERE observation_id = ?').run('needle thread', stronger);
+      expect(await top()).toBe(stronger);
+      db.exec('DROP TABLE memory_governance_audit');
+      expect(await top({ query: 'needle' })).toBe(ordinary);
+    } finally {
+      await cleanup();
+    }
   });
 });

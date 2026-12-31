@@ -5,6 +5,7 @@ import {
   sqliteAll,
   sqliteGet,
   sqliteRun,
+  sqliteTransaction,
   toDateFromSQLite,
   type SQLiteDatabase
 } from '../sqlite-wrapper.js';
@@ -20,6 +21,7 @@ import {
   sanitizeGovernanceAuditValue,
   writeGovernanceAuditEntry
 } from './governance-audit.js';
+import { listApprovedSourceIds } from './conflict-review.js';
 import { VectorOutbox, type OutboxConfig } from '../vector-outbox.js';
 
 export interface PerspectiveObservationRepositoryOptions {
@@ -312,21 +314,36 @@ export class PerspectiveObservationRepository {
     return savedObservation;
   }
 
-  async query(input: unknown): Promise<PerspectiveObservation[]> {
+  async query(input: unknown, options: { preferApproved?: boolean } = {}): Promise<PerspectiveObservation[]> {
     const parsed = QueryPerspectiveObservationsInputSchema.parse(input);
+    const { projectHash, observerActorId, observedActorId, sessionId } = parsed;
+    if (options.preferApproved && parsed.query && !parsed.includeDeleted && projectHash && observerActorId && observedActorId) {
+      // Keep decision validity and search results on the same read snapshot.
+      return sqliteTransaction(this.db, () => {
+        const approvedIds = listApprovedSourceIds(this.db, { projectHash, observerActorId, observedActorId, sessionId });
+        return this.queryParsed(parsed, approvedIds);
+      });
+    }
+    return this.queryParsed(parsed, []);
+  }
+
+  private queryParsed(parsed: ParsedObservationQuery, approvedIds: string[]): PerspectiveObservation[] {
     if (parsed.query) {
       const ftsQuery = buildObservationFtsQuery(parsed.query);
       if (ftsQuery) {
-        const ftsResult = this.queryWithFts(parsed, ftsQuery);
+        const ftsResult = this.queryWithFts(parsed, ftsQuery, approvedIds);
         if (ftsResult) return ftsResult;
       }
     }
 
-    return this.queryWithPrefetch(parsed);
+    return this.queryWithPrefetch(parsed, approvedIds);
   }
 
-  private queryWithFts(parsed: ParsedObservationQuery, ftsQuery: string): PerspectiveObservation[] | null {
+  private queryWithFts(parsed: ParsedObservationQuery, ftsQuery: string, approvedIds: string[]): PerspectiveObservation[] | null {
     const filter = buildObservationFilter(parsed, 'po');
+    const approvedOrder = approvedIds.length
+      ? '(po.observation_id IN (SELECT value FROM json_each(?))) DESC, '
+      : '';
     try {
       const rows = sqliteAll<PerspectiveObservationRow>(
         this.db,
@@ -335,9 +352,9 @@ export class PerspectiveObservationRepository {
          JOIN perspective_observations po ON po.rowid = fts.rowid
          WHERE perspective_observations_fts MATCH ?
            AND ${filter.clauses.join(' AND ')}
-         ORDER BY fts.rank, po.confidence DESC, po.updated_at DESC
+         ORDER BY fts.rank, ${approvedOrder}po.confidence DESC, po.updated_at DESC
          LIMIT ?`,
-        [ftsQuery, ...filter.params, parsed.limit]
+        [ftsQuery, ...filter.params, ...(approvedIds.length ? [JSON.stringify(approvedIds)] : []), parsed.limit]
       );
       return rows.map(rowToObservation);
     } catch (error) {
@@ -346,7 +363,7 @@ export class PerspectiveObservationRepository {
     }
   }
 
-  private queryWithPrefetch(parsed: ParsedObservationQuery): PerspectiveObservation[] {
+  private queryWithPrefetch(parsed: ParsedObservationQuery, approvedIds: string[]): PerspectiveObservation[] {
     const filter = buildObservationFilter(parsed);
     const rowLimit = parsed.query ? Math.min(parsed.limit * 5, 500) : parsed.limit;
     const rows = sqliteAll<PerspectiveObservationRow>(
@@ -357,13 +374,38 @@ export class PerspectiveObservationRepository {
        LIMIT ?`,
       [...filter.params, rowLimit]
     );
-    const observations = rows.map(rowToObservation);
     const terms = parsed.query
       ? parsed.query.toLowerCase().split(/\s+/).map((term) => term.trim()).filter(Boolean)
       : [];
-    return observations
-      .map((observation) => ({ observation, score: queryScore(observation, terms) }))
-      .sort((a, b) => b.score - a.score || b.observation.confidence - a.observation.confidence || b.observation.updatedAt.getTime() - a.observation.updatedAt.getTime())
+    const approved = new Set(approvedIds);
+    const scoreRow = (row: PerspectiveObservationRow) => {
+      const observation = rowToObservation(row);
+      const score = queryScore(observation, terms);
+      return { observation, score, preferred: score > 0 && approved.has(row.observation_id) ? 1 : 0 };
+    };
+    const candidates = rows.map(scoreRow);
+    if (approved.size) {
+      // Preserve the confidence window and recover only approved rows it missed.
+      const prefetched = new Set(rows.map(row => row.observation_id));
+      const missingIds = approvedIds.filter(id => !prefetched.has(id));
+      if (missingIds.length) {
+        const extraRows = sqliteAll<PerspectiveObservationRow>(
+          this.db,
+          `SELECT po.* FROM json_each(?) AS ids
+           CROSS JOIN perspective_observations AS po ON po.observation_id = ids.value
+           WHERE ${filter.clauses.join(' AND ')}`,
+          [JSON.stringify(missingIds), ...filter.params]
+        );
+        for (const row of extraRows) {
+          const item = scoreRow(row);
+          if (item.score > 0) candidates.push(item);
+        }
+      }
+    }
+    return candidates
+      .sort((a, b) => b.score - a.score || b.preferred - a.preferred
+        || b.observation.confidence - a.observation.confidence
+        || b.observation.updatedAt.getTime() - a.observation.updatedAt.getTime())
       .slice(0, parsed.limit)
       .map((item) => item.observation);
   }
