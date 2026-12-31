@@ -20,8 +20,9 @@ import {
 import { createReadOnlyDiagnosticsService } from '../../services/read-only-diagnostics-service.js';
 import { CanonicalMemoryAccessService } from '../../core/operations/canonical-memory-access-service.js';
 import { resolveCanonicalMemoryActorId } from '../../core/operations/canonical-memory-injection-service.js';
+import { applyLessonMove, countLessons, planLessonMove } from '../../core/operations/lesson-move.js';
 import { applyRunbookConsolidation, parseConsolidationDrafts, planRunbookConsolidation, planRunbookRevert, revertRunbookConsolidation } from '../../services/lesson-consolidation-service.js';
-import { getProjectStoragePath, resolveProjectStoragePath, hashProjectPath, resolveProjectAnchorPath } from '../../core/registry/project-path.js';
+import { getProjectStoragePath, resolveProjectStoragePath, hashLessonProjectPath, hashProjectPath, resolveProjectAnchorPath } from '../../core/registry/project-path.js';
 import { resolveCanonicalRepoIdentity } from '../../core/registry/repo-identity.js';
 import { resolveExistingStore } from '../../core/registry/existing-store.js';
 import { createSessionHistoryImporter, type ProgressEvent } from '../../services/session-history-importer.js';
@@ -740,6 +741,12 @@ function resolveOperationProject(project: string | undefined): OperationProjectC
     storagePath,
     dbPath: path.join(storagePath, 'events.sqlite')
   };
+}
+
+/** Lesson commands key rows by the lesson project; events and permissions stay on the memory store's hash. */
+function resolveLessonProject(project: string | undefined): OperationProjectContext & { memoryProjectHash: string } {
+  const context = resolveOperationProject(project);
+  return { ...context, projectHash: hashLessonProjectPath(context.projectPath), memoryProjectHash: context.projectHash };
 }
 
 function openOperationReadDatabase(context: OperationProjectContext): SQLiteDatabase | null {
@@ -2607,7 +2614,7 @@ lessonCommand
   .option('--apply', 'Persist the curated lesson; omitted means dry-run')
   .option('--json', 'Print machine-readable JSON')
   .action((options) => runOperationCli(async () => {
-    const context = resolveOperationProject(options.project);
+    const context = resolveLessonProject(options.project);
     const input = {
       projectHash: context.projectHash,
       actor: requiredOperationOption(options.actor, 'actor'),
@@ -2625,7 +2632,7 @@ lessonCommand
       writeOperationOutput({ operation: 'mem-lesson-save', projectHash: context.projectHash, dryRun: true, wouldSave: input }, options);
       return;
     }
-    const lesson = await withOperationWriteDatabase(context, async (db) => new LessonService(db).saveCurated(input));
+    const lesson = await withOperationWriteDatabase(context, async (db) => new LessonService(db, { memoryProjectHash: context.memoryProjectHash }).saveCurated(input));
     writeOperationOutput({
       operation: 'mem-lesson-save',
       projectHash: context.projectHash,
@@ -2642,7 +2649,7 @@ lessonCommand
   .option('--limit <count>', 'Maximum lessons to return', '50')
   .option('--json', 'Print machine-readable JSON')
   .action((options) => runOperationCli(async () => {
-    const context = resolveOperationProject(options.project);
+    const context = resolveLessonProject(options.project);
     const emptyPayload = { operation: 'mem-lesson-list', projectHash: context.projectHash, count: 0, lessons: [] as unknown[] };
     const payload = await withOperationExistingDatabase(context, emptyPayload, ['memory_lessons'], async (db) => {
       const lessons = await new LessonRepository(db).list({
@@ -2654,6 +2661,7 @@ lessonCommand
         operation: 'mem-lesson-list',
         projectHash: context.projectHash,
         count: filtered.length,
+        ...describeUnassignedLessons(db, context),
         lessons: filtered.map(formatOperationLesson)
       };
     });
@@ -2665,7 +2673,7 @@ lessonCommand
   .description('Print one lesson with its steps, by name or lesson id')
   .option('-p, --project <path>', 'Project path (default: current directory)')
   .action((selector: string, options) => runOperationCli(async () => {
-    const context = resolveOperationProject(options.project);
+    const context = resolveLessonProject(options.project);
     const base = { operation: 'mem-lesson-get', projectHash: context.projectHash };
     const payload = await withOperationExistingDatabase(context, { ...base, found: false }, ['memory_lessons'], async (db) => {
       const repository = new LessonRepository(db);
@@ -2674,7 +2682,7 @@ lessonCommand
       // The same read permission mem-lesson-get asks for.
       const access = new CanonicalMemoryAccessService(db);
       if (access.mode !== 'legacy' && !access.check({
-        projectHash: context.projectHash, canonicalType: 'lesson', canonicalId: lesson.lessonId,
+        projectHash: context.memoryProjectHash, canonicalType: 'lesson', canonicalId: lesson.lessonId,
         requesterActorId: resolveCanonicalMemoryActorId(undefined), permission: 'read'
       }).allowed) return { ...base, found: false };
       const { lessonId, revision, name, trigger, steps, failureModes, validation, scope, reconsiderWhen, validVersions, recallEnabled } = lesson;
@@ -2698,7 +2706,7 @@ lessonCommand
   .option('--apply', 'Apply all drafts in one transaction; omitted means dry-run')
   .option('--json', 'Print machine-readable JSON')
   .action((options) => runOperationCli(async () => {
-    const context = resolveOperationProject(options.project);
+    const context = resolveLessonProject(options.project);
     const drafts = parseConsolidationDrafts(JSON.parse(fs.readFileSync(options.drafts, 'utf-8')));
     const actor = requiredOperationOption(options.actor, 'actor');
     const base = { operation: 'lesson-consolidate', projectHash: context.projectHash };
@@ -2719,7 +2727,7 @@ lessonCommand
   .option('--apply', 'Apply the revert; omitted means dry-run')
   .option('--json', 'Print machine-readable JSON')
   .action((options) => runOperationCli(async () => {
-    const context = resolveOperationProject(options.project);
+    const context = resolveLessonProject(options.project);
     const runbookId = requiredOperationOption(options.runbook, 'runbook');
     const actor = requiredOperationOption(options.actor, 'actor');
     const base = { operation: 'lesson-revert-consolidation', projectHash: context.projectHash };
@@ -2729,6 +2737,53 @@ lessonCommand
     if (!payload) throw new Error(`lesson ${runbookId} is not a runbook in this project`);
     writeOperationOutput(payload, options);
   }, 'Lesson revert consolidation'));
+
+/** Says so when the marker directory still holds lessons that this project no longer receives. */
+function describeUnassignedLessons(db: SQLiteDatabase, context: { projectHash: string; memoryProjectHash: string }) {
+  if (context.projectHash === context.memoryProjectHash) return {};
+  const count = countLessons(db, context.memoryProjectHash);
+  return count === 0 ? {} : {
+    unassignedLessons: {
+      count,
+      note: 'The .claude-memory-root directory holds these lessons and no project below it receives them. '
+        + 'List them with `lesson list -p <that directory>`, then move the ones of this project with `lesson move`.'
+    }
+  };
+}
+
+lessonCommand
+  .command('move')
+  .description('Move lessons held by the .claude-memory-root directory to the project below it that they belong to; dry-run unless --apply')
+  .requiredOption('-p, --project <path>', 'Project that receives the lessons')
+  .requiredOption('--lesson <selector...>', 'Lesson id or exact name to move (repeatable)')
+  .option('--actor <actor>', 'Actor for governance audit', 'cml-cli')
+  .option('--apply', 'Move the lessons in one transaction; omitted means dry-run')
+  .option('--json', 'Print machine-readable JSON')
+  .action((options) => runOperationCli(async () => {
+    const context = resolveLessonProject(options.project);
+    if (context.projectHash === context.memoryProjectHash) {
+      throw new Error('this project is not below a .claude-memory-root directory, so there are no lessons to move to it');
+    }
+    const actor = requiredOperationOption(options.actor, 'actor');
+    const scope = { from: context.memoryProjectHash, to: context.projectHash };
+    // The preview reads the store as it is; only --apply opens it for writing (and migrates it).
+    const plan = options.apply
+      ? await withOperationWriteDatabase(context, async (db) => {
+        const planned = planLessonMove(db, scope, options.lesson);
+        applyLessonMove(db, scope, planned, actor);
+        return planned;
+      })
+      : await withOperationExistingDatabase(context, null, ['memory_lessons'], async (db) => planLessonMove(db, scope, options.lesson));
+    if (!plan) throw new Error('this project has no lesson store');
+    if (plan.entries.some(({ action }) => action !== 'move')) process.exitCode = LESSON_SHARE_INCOMPLETE_EXIT_CODE;
+    writeOperationOutput({
+      operation: 'lesson-move',
+      projectHash: context.projectHash,
+      dryRun: !options.apply,
+      counts: countActions(plan.entries),
+      entries: plan.entries
+    }, options);
+  }, 'Lesson move'));
 
 function resolveLessonShareDir(context: OperationProjectContext, dir: string | undefined): { dir: string; displayDir: string } {
   const resolved = path.resolve(context.projectPath, dir ?? DEFAULT_LESSON_SHARE_DIR);
@@ -2755,7 +2810,7 @@ lessonCommand
   .option('--apply', 'Write the files; omitted means dry-run')
   .option('--json', 'Print machine-readable JSON')
   .action((options) => runOperationCli(async () => {
-    const context = resolveOperationProject(options.project);
+    const context = resolveLessonProject(options.project);
     const selectors: string[] = Array.isArray(options.lesson) ? options.lesson : [];
     if (selectors.length === 0 && !options.allCurated) throw new Error('select lessons with --lesson or --all-curated');
     const { dir, displayDir } = resolveLessonShareDir(context, options.dir);
@@ -2783,7 +2838,7 @@ lessonCommand
   .option('--apply', 'Write adds and updates in one transaction; omitted means dry-run')
   .option('--json', 'Print machine-readable JSON')
   .action((options) => runOperationCli(async () => {
-    const context = resolveOperationProject(options.project);
+    const context = resolveLessonProject(options.project);
     const actor = requiredOperationOption(options.actor, 'actor');
     const { dir, displayDir } = resolveLessonShareDir(context, options.dir);
     // The preview reads the store as it is; only --apply opens it for writing (and migrates it).
@@ -3246,7 +3301,7 @@ const mongoSyncCommand = program
       intervalMs,
       localProject: { hash: hashProjectPath(projectPath), path: projectPath },
       pushLockPath: path.join(storagePath, 'mongo-sync-push.lock'),
-      lessons: mongoLessonSyncOptions(options, sqliteStore, hashProjectPath(projectPath))
+      lessons: mongoLessonSyncOptions(options, sqliteStore, hashLessonProjectPath(projectPath), hashProjectPath(projectPath))
     });
 
     const runOnce = async () => {

@@ -44,6 +44,7 @@ import type {
   UsefulnessHistoryEntry,
   UsefulnessHistoryOptions
 } from '../core/engine/retrieval-analytics-service.js';
+import { isSharedMemoryStore } from '../core/registry/session-registry.js';
 
 export interface DiagnosticsStats {
   totalEvents: number;
@@ -130,8 +131,9 @@ export class ReadOnlyDiagnosticsService {
   async getDerivationLiveness(): Promise<DerivationLiveness> {
     const store = await this.store();
     if (!store) return emptyDerivationLiveness();
+    const { projectHash } = this.resolution;
     return tolerateMissingTable(
-      () => store.getDerivationLiveness(this.resolution.projectHash),
+      () => store.getDerivationLiveness(projectHash && !isSharedMemoryStore(projectHash) ? projectHash : undefined),
       emptyDerivationLiveness()
     );
   }

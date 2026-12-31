@@ -16,7 +16,7 @@ import { writeGovernanceAuditEntrySync } from '../core/operations/governance-aud
 import type { MemoryEvent, MemoryLesson } from '../core/types.js';
 import { sqliteAll, sqliteGet, sqliteRun, type SQLiteDatabase } from '../core/sqlite-wrapper.js';
 import { SQLiteEventStore } from '../core/sqlite-event-store.js';
-import { getProjectStoragePath, hashProjectPath, normalizeProjectPath } from '../core/registry/project-path.js';
+import { getProjectStoragePath, hashLessonProjectPath, hashProjectPath, normalizeProjectPath } from '../core/registry/project-path.js';
 
 // Hosts must check this installed-artifact capability before suppressing native lessons.
 // sessionStartRunbookIndex: under a host owner, SessionStart still lists lessons, runbooks first.
@@ -68,6 +68,12 @@ export interface LessonHostServiceOptions {
   db: SQLiteDatabase;
   /** Host lookup line uses this exact path, including any worktree suffix. */
   projectPath?: string;
+  /**
+   * Project hash of the memory store: evidence events and permission assets
+   * are keyed by it. Differs from the binding's (the lesson project) only below
+   * a .claude-memory-root marker; default: the binding's.
+   */
+  memoryProjectHash?: string;
   verifyBinding(binding: unknown): Promise<VerifiedLessonHostBinding> | VerifiedLessonHostBinding;
   /** Existing canonical ingestion boundary, supplied by openLessonHostService. */
   eventStore?: Pick<SQLiteEventStore, 'importEvents' | 'getSessionEvents'>;
@@ -86,6 +92,7 @@ export interface OpenLessonHostServiceOptions {
 }
 
 export interface OpenLessonHostServiceResult {
+  /** The lesson project: a verified binding carries this hash. */
   projectHash: string;
   service: LessonHostService;
   close(): Promise<void>;
@@ -232,7 +239,7 @@ export class LessonHostService {
       const page = await repo.list({ projectHash: binding.projectHash, limit: 100, offset });
       if (!page.length) break;
       // The host response has no origin field to carry `[low-trust: imported]`, so imported lessons stay out of host recall.
-      const allowed = new CanonicalMemoryInjectionService(this.options.db).select({ projectHash: binding.projectHash, actorId: binding.actorId, lane: 'prompt', candidates: page.filter((lesson) => lesson.recallEnabled && lesson.sourceClass !== 'imported').map((value) => ({ canonicalType: 'lesson' as const, canonicalId: value.lessonId, value })) }).items;
+      const allowed = new CanonicalMemoryInjectionService(this.options.db).select({ projectHash: this.memoryHash(binding), actorId: binding.actorId, lane: 'prompt', candidates: page.filter((lesson) => lesson.recallEnabled && lesson.sourceClass !== 'imported').map((value) => ({ canonicalType: 'lesson' as const, canonicalId: value.lessonId, value })) }).items;
       for (const item of allowed) eligible.push({ lesson: item.value, injectionMode: item.injectionMode });
       if (this.now() >= deadline) return { outcome: 'timeout' as const, lessonIds: [], lessons: [] };
       if (page.length < 100) break;
@@ -369,7 +376,7 @@ export class LessonHostService {
     const request = MutationBase.extend({ evidenceKey: Identifier, payloadHash: Hash.optional(), candidate: CandidatePayload, expiresAt: z.string().datetime().optional() }).strict().parse(input);
     if (request.version !== 1) return { outcome: 'unsupported_version' as const };
     const binding = await this.writeBinding(request.binding, request.generation, 'lesson.review');
-    const candidate = CandidatePayload.parse(request.candidate); assertCandidateSafe(candidate); this.assertSourceEvents(binding.projectHash, candidate.sourceEventIds, candidate.sourceSessionIds);
+    const candidate = CandidatePayload.parse(request.candidate); assertCandidateSafe(candidate); this.assertSourceEvents(this.memoryHash(binding), candidate.sourceEventIds, candidate.sourceSessionIds);
     const computedHash = hashLessonCandidatePayload(candidate);
     if (request.payloadHash && request.payloadHash !== computedHash) throw new Error('payloadHash does not match canonical candidate payload');
     const fingerprint = requestFingerprint({ ...request, payloadHash: computedHash });
@@ -398,13 +405,13 @@ export class LessonHostService {
     const contentHash = createHash('sha256').update(filtered.content).digest('hex');
     const prior = (await this.options.eventStore.getSessionEvents(request.sessionId)).find((event) => (event.metadata as { evidenceKey?: string; contentHash?: string } | undefined)?.evidenceKey === request.evidenceKey);
     if (prior) {
-      if ((prior.metadata as { contentHash?: string } | undefined)?.contentHash !== contentHash || (prior.metadata as { scope?: { project?: { hash?: string } } } | undefined)?.scope?.project?.hash !== binding.projectHash) throw new Error('evidenceKey payload conflict');
+      if ((prior.metadata as { contentHash?: string } | undefined)?.contentHash !== contentHash || (prior.metadata as { scope?: { project?: { hash?: string } } } | undefined)?.scope?.project?.hash !== this.memoryHash(binding)) throw new Error('evidenceKey payload conflict');
       const response = { outcome: 'persisted' as const, eventId: prior.id, evidenceKey: request.evidenceKey, redacted: filtered.content !== request.content };
       this.options.db.transaction(() => this.remember(request.requestId, binding, 'append-normal-end-evidence', fingerprint, response))(); return response;
     }
     const finalBinding = await this.writeBinding(request.binding, request.generation, 'lesson.review');
     const eventId = randomUUID();
-    const event: MemoryEvent = { id: eventId, eventType: 'tool_observation', sessionId: request.sessionId, timestamp: request.occurredAt ? new Date(request.occurredAt) : new Date(), content: filtered.content, canonicalKey: `host-normal-end:${finalBinding.projectHash}:${request.evidenceKey}`, dedupeKey: `host-normal-end:${finalBinding.projectHash}:${request.evidenceKey}`, metadata: { scope: { project: { hash: finalBinding.projectHash } }, source: 'lesson-host-normal-end', evidenceKey: request.evidenceKey, contentHash } };
+    const event: MemoryEvent = { id: eventId, eventType: 'tool_observation', sessionId: request.sessionId, timestamp: request.occurredAt ? new Date(request.occurredAt) : new Date(), content: filtered.content, canonicalKey: `host-normal-end:${finalBinding.projectHash}:${request.evidenceKey}`, dedupeKey: `host-normal-end:${finalBinding.projectHash}:${request.evidenceKey}`, metadata: { scope: { project: { hash: this.memoryHash(finalBinding) } }, source: 'lesson-host-normal-end', evidenceKey: request.evidenceKey, contentHash } };
     const persisted = await this.options.eventStore.importEvents([event]);
     if (persisted.inserted !== 1) throw new Error('evidenceKey already exists without a recoverable host idempotency record');
     const response = { outcome: 'persisted' as const, eventId, evidenceKey: request.evidenceKey, redacted: filtered.content !== request.content };
@@ -425,7 +432,7 @@ export class LessonHostService {
     const transaction = this.options.db.transaction(() => {
       const replay = this.idempotent(request.requestId, finalBinding, 'approve', fingerprint); if (replay) return replay;
       const row = this.requireCandidate(request.candidateId, finalBinding, request.expectedRevision, request.payloadHash, 'reviewed', false);
-      const candidate = CandidatePayload.parse(parseJson(row.payload_json, {})); assertCandidateSafe(candidate); this.assertSourceEvents(finalBinding.projectHash, candidate.sourceEventIds, candidate.sourceSessionIds);
+      const candidate = CandidatePayload.parse(parseJson(row.payload_json, {})); assertCandidateSafe(candidate); this.assertSourceEvents(this.memoryHash(finalBinding), candidate.sourceEventIds, candidate.sourceSessionIds);
       const existing = sqliteGet<{ lesson_id: string; revision: number; recall_enabled: number }>(this.options.db, `SELECT lesson_id, revision, recall_enabled FROM memory_lessons WHERE project_hash = ? AND name = ?`, [finalBinding.projectHash, candidate.name]);
       if (existing && existing.lesson_id !== candidate.updatesLesson?.lessonId) throw codedError('existing lesson requires an explicit merge proposal and lesson revision CAS', 'merge_required');
       const now = new Date().toISOString();
@@ -571,14 +578,15 @@ export class LessonHostService {
     }
     return { ...entry, updateTarget: { available: true, lessonId: lesson.lessonId, currentRevision: lesson.revision, name: lesson.name, trigger: lesson.trigger, steps: lesson.steps, failureModes: lesson.failureModes, scope: lesson.scope ?? null, validation: lesson.validation, reconsiderWhen: lesson.reconsiderWhen ?? null, validVersions: lesson.validVersions, recallEnabled: lesson.recallEnabled } };
   }
-  private canWriteLesson(binding: VerifiedLessonHostBinding, lessonId: string): boolean { try { return new CanonicalMemoryAccessService(this.options.db).check({ projectHash: binding.projectHash, canonicalType: 'lesson', canonicalId: lessonId, requesterActorId: binding.actorId, permission: 'write' }).allowed; } catch { return false; } }
-  private canReadLesson(binding: VerifiedLessonHostBinding, lessonId: string): boolean { try { return new CanonicalMemoryAccessService(this.options.db).check({ projectHash: binding.projectHash, canonicalType: 'lesson', canonicalId: lessonId, requesterActorId: binding.actorId, permission: 'read' }).allowed; } catch { return false; } }
+  private canWriteLesson(binding: VerifiedLessonHostBinding, lessonId: string): boolean { try { return new CanonicalMemoryAccessService(this.options.db).check({ projectHash: this.memoryHash(binding), canonicalType: 'lesson', canonicalId: lessonId, requesterActorId: binding.actorId, permission: 'write' }).allowed; } catch { return false; } }
+  private canReadLesson(binding: VerifiedLessonHostBinding, lessonId: string): boolean { try { return new CanonicalMemoryAccessService(this.options.db).check({ projectHash: this.memoryHash(binding), canonicalType: 'lesson', canonicalId: lessonId, requesterActorId: binding.actorId, permission: 'read' }).allowed; } catch { return false; } }
   private assertSourceEvents(projectHash: string, ids: string[], sourceSessionIds?: string[]) { const rows = sqliteAll<{ id: string; session_id: string; metadata: string }>(this.options.db, `SELECT id, session_id, metadata FROM events WHERE id IN (${ids.map(() => '?').join(',')})`, ids); if (rows.length !== ids.length) throw new Error('source event refs are unavailable'); for (const row of rows) { const metadata = parseJson<Record<string, unknown>>(row.metadata, {}); if ((metadata.scope as { project?: { hash?: string } } | undefined)?.project?.hash !== projectHash) throw new Error('source event project mismatch'); } if (sourceSessionIds) { const expected = new Set(rows.map((row) => row.session_id)); if (sourceSessionIds.length !== expected.size || sourceSessionIds.some((id) => !expected.has(id))) throw new Error('source session refs do not match source events'); } }
   private insertCandidate(binding: VerifiedLessonHostBinding, evidenceKey: string, payloadHash: string, candidate: Candidate, expiresAt?: string) { return insertCandidateRow(this.options.db, { projectHash: binding.projectHash, evidenceKey, payloadHash, candidate, status: 'pending', generation: binding.generation, expiresAt }); }
   private requireCandidate(id: string, binding: VerifiedLessonHostBinding, revision: number, hash: string, status: CandidateStatus, requireGeneration: boolean) { const row = sqliteGet<CandidateRow>(this.options.db, `SELECT * FROM lesson_review_candidates WHERE candidate_id = ?`, [id]); if (!row || row.project_hash !== binding.projectHash || row.revision !== revision || row.payload_hash !== hash || row.status !== status || (requireGeneration && row.generation !== binding.generation)) throw new Error('candidate revision, generation, payload, or status conflict'); if (row.expires_at && row.expires_at <= new Date().toISOString()) { sqliteRun(this.options.db, `UPDATE lesson_review_candidates SET status='expired', revision=revision+1, updated_at=? WHERE candidate_id=?`, [new Date().toISOString(), id]); throw new Error('candidate has expired'); } return row; }
+  private memoryHash(binding: VerifiedLessonHostBinding): string { return this.options.memoryProjectHash ?? binding.projectHash; }
   private now(): number { return this.options.now?.() ?? Date.now(); }
   private validRecallReplay(replay: unknown, binding: VerifiedLessonHostBinding): boolean { const body = replay as { lessons?: Array<{ lessonId?: string; revision?: number; injectionMode?: 'direct' | 'summary' | 'reference' }> }; if (!Array.isArray(body.lessons)) return false; const current = body.lessons.map((item) => typeof item.lessonId === 'string' ? new LessonRepository(this.options.db).get(item.lessonId) : undefined); if (current.some((lesson, index) => !lesson || lesson.revision !== body.lessons![index]!.revision)) return false; return this.validRecallSelection(current.map((lesson, index) => ({ lesson: lesson!, injectionMode: body.lessons![index]!.injectionMode ?? 'direct' })), binding); }
-  private validRecallSelection(selection: Array<{ lesson: MemoryLesson; injectionMode: 'direct' | 'summary' | 'reference' }>, binding: VerifiedLessonHostBinding): boolean { const current = selection.map(({ lesson }) => new LessonRepository(this.options.db).get(lesson.lessonId)); if (current.some((lesson, index) => !lesson || lesson.projectHash !== binding.projectHash || lesson.revision !== selection[index]!.lesson.revision || !lesson.recallEnabled || !this.canReadLesson(binding, lesson.lessonId))) return false; const allowed = new CanonicalMemoryInjectionService(this.options.db).select({ projectHash: binding.projectHash, actorId: binding.actorId, lane: 'prompt', candidates: current.map((lesson) => ({ canonicalType: 'lesson' as const, canonicalId: lesson!.lessonId, value: lesson! })) }).items; return allowed.length === selection.length && selection.every(({ lesson, injectionMode }) => allowed.some((item) => item.value.lessonId === lesson.lessonId && item.injectionMode === injectionMode)); }
+  private validRecallSelection(selection: Array<{ lesson: MemoryLesson; injectionMode: 'direct' | 'summary' | 'reference' }>, binding: VerifiedLessonHostBinding): boolean { const current = selection.map(({ lesson }) => new LessonRepository(this.options.db).get(lesson.lessonId)); if (current.some((lesson, index) => !lesson || lesson.projectHash !== binding.projectHash || lesson.revision !== selection[index]!.lesson.revision || !lesson.recallEnabled || !this.canReadLesson(binding, lesson.lessonId))) return false; const allowed = new CanonicalMemoryInjectionService(this.options.db).select({ projectHash: this.memoryHash(binding), actorId: binding.actorId, lane: 'prompt', candidates: current.map((lesson) => ({ canonicalType: 'lesson' as const, canonicalId: lesson!.lessonId, value: lesson! })) }).items; return allowed.length === selection.length && selection.every(({ lesson, injectionMode }) => allowed.some((item) => item.value.lessonId === lesson.lessonId && item.injectionMode === injectionMode)); }
   /**
    * The lesson an update proposal names must be in this project, readable by
    * this actor (an unreadable lesson is reported as absent, not as forbidden),
@@ -621,9 +629,9 @@ export function createLessonHostService(options: LessonHostServiceOptions): Less
 export async function openLessonHostService(options: OpenLessonHostServiceOptions): Promise<OpenLessonHostServiceResult> {
   if (!isAbsolute(options.projectPath)) throw new Error('host projectPath must be absolute');
   const projectPath = normalizeProjectPath(options.projectPath);
-  const projectHash = hashProjectPath(projectPath);
+  const memoryProjectHash = hashProjectPath(projectPath);
   if (options.isolatedStorageRoot !== undefined && !isAbsolute(options.isolatedStorageRoot)) throw new Error('isolatedStorageRoot must be absolute');
-  const storagePath = options.isolatedStorageRoot ? join(options.isolatedStorageRoot, projectHash) : getProjectStoragePath(projectPath);
+  const storagePath = options.isolatedStorageRoot ? join(options.isolatedStorageRoot, memoryProjectHash) : getProjectStoragePath(projectPath);
   let store: SQLiteEventStore;
   try {
     store = await openHostStore(() => new SQLiteEventStore(join(storagePath, 'events.sqlite')), owned => owned.close());
@@ -632,5 +640,5 @@ export async function openLessonHostService(options: OpenLessonHostServiceOption
     throw error;
   }
   recordLessonHostStatus(storagePath);
-  return { projectHash, service: createLessonHostService({ db: store.getDatabase(), projectPath: options.projectPath, lessonBlockMaxBytes: options.lessonBlockMaxBytes, verifyBinding: options.verifyBinding, eventStore: store }), close: async () => store.close() };
+  return { projectHash: hashLessonProjectPath(projectPath), service: createLessonHostService({ db: store.getDatabase(), projectPath: options.projectPath, memoryProjectHash, lessonBlockMaxBytes: options.lessonBlockMaxBytes, verifyBinding: options.verifyBinding, eventStore: store }), close: async () => store.close() };
 }

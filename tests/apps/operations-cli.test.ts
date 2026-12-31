@@ -550,6 +550,37 @@ describe('memory operations CLI commands', () => {
     }
   }, SLOW_CLI_TEST_TIMEOUT_MS);
 
+  it('reports lessons the marker directory still holds, and moves the named ones to a project below it', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cml-operations-cli-lesson-move-'));
+    const fixture = { home: path.join(root, 'home'), projectDir: path.join(root, 'workspace') } as CliFixture;
+    const project = path.join(fixture.projectDir, 'project');
+    mkdirSync(fixture.home);
+    mkdirSync(project, { recursive: true });
+    try {
+      writeFileSync(path.join(fixture.projectDir, '.claude-memory-root'), '');
+      for (const name of ['mine', 'theirs']) {
+        expectJsonCommand(fixture, ['lesson', 'add', '--project', fixture.projectDir, '--name', name, '--trigger', 't', '--steps', 's', '--apply', '--json']);
+      }
+      const list = (dir: string) => expectJsonCommand(fixture, ['lesson', 'list', '--project', dir, '--json']);
+      expect(list(project)).toMatchObject({ count: 0, unassignedLessons: { count: 2 } });
+
+      const preview = expectJsonCommand(fixture, ['lesson', 'move', '--project', project, '--lesson', 'mine', '--json']);
+      expect(preview).toMatchObject({ dryRun: true, counts: { move: 1 } });
+      expect(list(project).count).toBe(0);
+
+      expectJsonCommand(fixture, ['lesson', 'move', '--project', project, '--lesson', 'mine', '--apply', '--json']);
+      expect(list(project)).toMatchObject({ lessons: [{ name: 'mine' }], unassignedLessons: { count: 1 } });
+      const marker = list(fixture.projectDir);
+      expect(marker).toMatchObject({ lessons: [{ name: 'theirs' }] });
+      expect(marker).not.toHaveProperty('unassignedLessons');
+
+      expect(runCli(fixture, ['lesson', 'move', '--project', project, '--lesson', 'absent', '--json']).status).toBe(2);
+      expectFailedCommand(fixture, ['lesson', 'move', '--project', fixture.projectDir, '--lesson', 'theirs', '--json']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, SLOW_CLI_TEST_TIMEOUT_MS);
+
   it('validates dry-run mutation input before reporting success or opening storage', () => {
     const fixture = createCliFixture('invalid-dry-run');
     rmSync(fixture.home, { recursive: true, force: true });

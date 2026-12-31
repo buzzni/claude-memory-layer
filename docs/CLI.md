@@ -33,6 +33,7 @@ After a global install, run `claude-memory-layer`. From a local checkout use `np
 | `project identity\|scope-audit\|bootstrap-health` | Inspect project storage identity and scope |
 | `facet`, `action`, `frontier`, `checkpoint`, `lesson`, `retention` | Memory operations |
 | `lesson export` / `lesson import` | Share curated lessons as reviewed files in git; dry-run unless `--apply` ([LESSON_SHARING.md](LESSON_SHARING.md)) |
+| `lesson move` | Assign lessons a `.claude-memory-root` directory still holds to a project below it; dry-run unless `--apply` ([CONFIGURATION.md](CONFIGURATION.md#lessons-saved-before-they-were-kept-per-project)) |
 | `actors repair` | Backfill perspective memory actors and session memberships |
 | `retrieval selections\|reevaluate` | Read-only retrieval ledger reports |
 | `repair …`, `cleanup …` | Repair legacy metadata, redact stored credentials, clean up CML-owned state (dry-run by default) |

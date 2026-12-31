@@ -118,6 +118,16 @@ function registerSessionState(
   });
 }
 
+/**
+ * Whether this store pools several projects below a .claude-memory-root marker.
+ * Its lessons are keyed by those projects, so a count over the whole store must
+ * not filter them by the store's own hash.
+ */
+export function isSharedMemoryStore(projectHash: string, options: SessionRegistryLocationOptions = {}): boolean {
+  return Object.values(loadSessionRegistry(options).sessions).some((entry) =>
+    entry?.projectHash === projectHash && entry.identityKind === 'memory-root-marker');
+}
+
 /** Remove a transient session mapping without disturbing other registrations. */
 export function unregisterSession(sessionId: string, options: SessionRegistryLocationOptions = {}): void {
   withRegistryLock(options, () => {

@@ -171,7 +171,7 @@ export class MemoryQueryService {
     projectHash: string,
     actorId: string | undefined,
     _limit = 25,
-    options: { versionConditional?: boolean } = {}
+    options: { versionConditional?: boolean; memoryProjectHash?: string } = {}
   ): Promise<CanonicalMemoryInjection<MemoryLesson>[]> {
     await this.initialize();
     const db = this.queryStore.getDatabase?.();
@@ -185,7 +185,7 @@ export class MemoryQueryService {
         if (page.length < 500) break;
       }
       return new CanonicalMemoryInjectionService(db).select({
-        projectHash,
+        projectHash: options.memoryProjectHash ?? projectHash,
         actorId,
         lane: 'prompt',
         versionConditional: options.versionConditional,

@@ -255,6 +255,7 @@ snapshots mask absolute paths and credential-looking values, so a version restor
 | `retention apply-lifecycle` | Writes retention scores; deletes no events | Yes | Yes |
 | `retention trim-tool-output --apply` | Shortens `tool_observation` content older than a cutoff (default 90 days) to the first and last 1000 characters of each long value and drops those rows' queued embedding jobs. Refused unless `retention.toolOutput.enabled` is set in `operations.json`. Without `--apply` it only previews ([below](#tool-output-retention)) | **No**: the removed text is gone from SQLite. The store's Markdown mirror still holds it (#276) | Yes, one `tool_output_trim` row per store and run (actor `cli`; cutoff, rows trimmed, bytes before and after, batches; no text or event ids) |
 | `lesson consolidate --apply` | Adds a runbook and switches the lessons it absorbs off | Yes: `lesson revert-consolidation --apply` | Yes |
+| `lesson move --apply` | Changes which project a lesson belongs to, inside one store | By hand: the audit row keeps the previous project hash | Yes, a `lesson_move` row per lesson |
 | `cleanup ephemeral --apply` | Stale runtime and adherence files | Not memory | No |
 | `cleanup stores` | Nothing; preview only | — | — |
 | `mongo-sync` (pull) | Only adds rows. With `--lessons`, also adds review candidates and one receipt event per candidate; never a lesson | — | — |

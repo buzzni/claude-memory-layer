@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
+  hashLessonProjectPath,
   hashProjectPath,
   hashProjectPathIgnoringMarker,
   MEMORY_ROOT_MARKER,
@@ -134,6 +135,40 @@ describe('hashProjectPath worktree convergence', () => {
     // Durable artifacts (markdown mirror) follow the same anchor.
     expect(resolveProjectAnchorPath(plainInstance)).toBe(workspaceRoot);
     expect(resolveProjectAnchorPath(gitInstance)).toBe(workspaceRoot);
+  });
+
+  it('keeps lessons per project below a marker', () => {
+    const ws = path.join(tmpRoot, 'lesson-ws');
+    const repo = path.join(ws, 'repo');
+    const plain = path.join(ws, 'plain');
+    for (const dir of [path.join(repo, 'src'), path.join(plain, 'docs'), path.join(ws, 'chats', 'one'), path.join(ws, 'chats', 'two')]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    git(repo, ['init', '-q']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['commit', '-q', '--allow-empty', '-m', 'init']);
+    const outsideWorktree = path.join(tmpRoot, 'lesson-ws-worktree');
+    git(repo, ['worktree', 'add', '-q', outsideWorktree, '-b', 'lesson-wt']);
+    fs.writeFileSync(path.join(ws, MEMORY_ROOT_MARKER), '');
+
+    // A repository is one project from any of its paths.
+    expect(hashLessonProjectPath(repo)).toBe(legacyPathHash(repo));
+    expect(hashLessonProjectPath(path.join(repo, 'src'))).toBe(hashLessonProjectPath(repo));
+    expect(hashLessonProjectPath(outsideWorktree)).toBe(hashLessonProjectPath(repo));
+    // Outside git, the project is the directory directly below the marker.
+    expect(hashLessonProjectPath(plain)).toBe(legacyPathHash(plain));
+    expect(hashLessonProjectPath(path.join(plain, 'docs'))).toBe(hashLessonProjectPath(plain));
+    expect(hashLessonProjectPath(path.join(ws, 'chats', 'one'))).toBe(hashLessonProjectPath(path.join(ws, 'chats', 'two')));
+    // The marker directory keeps its hash, so what it already holds stays readable there.
+    expect(hashLessonProjectPath(ws)).toBe(hashProjectPath(ws));
+    expect(new Set([ws, repo, plain, path.join(ws, 'chats')].map(hashLessonProjectPath)).size).toBe(4);
+  });
+
+  it('uses the memory hash for lessons when no marker applies', () => {
+    for (const dir of [mainRoot, mainSubdir, worktreeRoot, standaloneDir]) {
+      expect(hashLessonProjectPath(dir)).toBe(hashProjectPath(dir));
+    }
   });
 
   it('converges a worktree located outside the marker tree onto the marker root', () => {

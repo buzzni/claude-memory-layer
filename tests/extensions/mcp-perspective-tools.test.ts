@@ -87,6 +87,7 @@ vi.mock('../../src/services/memory-service.js', () => ({
 
 vi.mock('../../src/core/registry/project-path.js', () => ({
   hashProjectPath: mocks.hashProjectPath,
+  hashLessonProjectPath: mocks.hashProjectPath,
   getProjectStoragePath: mocks.getProjectStoragePath,
   resolveMemoryRootMarkerPath: () => null
 }));

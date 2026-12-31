@@ -9,7 +9,9 @@ const CatalogSyncInputSchema = z.object({
   projectHash: z.string().trim().min(1).max(240),
   requesterActorId: z.string().trim().min(1).max(240),
   apply: z.boolean().default(false),
-  limit: z.number().int().positive().max(500).default(100)
+  limit: z.number().int().positive().max(500).default(100),
+  /** Project whose lessons are registered; default: projectHash. */
+  lessonProjectHash: z.string().trim().min(1).max(240).optional()
 });
 
 export type CanonicalMemoryAssetType = 'lesson' | 'core_memory_block';
@@ -122,8 +124,9 @@ export class MemoryAssetCatalogService {
 
   async sync(input: unknown): Promise<MemoryAssetCatalogSyncResult> {
     const parsed = CatalogSyncInputSchema.parse(input);
-    const candidates = this.listCanonicalCandidates(parsed.projectHash, parsed.limit);
-    const totalCandidates = this.countCanonicalCandidates(parsed.projectHash);
+    const lessonProjectHash = parsed.lessonProjectHash ?? parsed.projectHash;
+    const candidates = this.listCanonicalCandidates(parsed.projectHash, lessonProjectHash, parsed.limit);
+    const totalCandidates = this.countCanonicalCandidates(parsed.projectHash, lessonProjectHash);
     const items = candidates.map((candidate) => classifyCandidate(this.repository, parsed.projectHash, candidate));
     const planned = items.filter((item) => item.action === 'create').length;
 
@@ -166,11 +169,11 @@ export class MemoryAssetCatalogService {
     return this.buildResult(parsed.apply, parsed.projectHash, totalCandidates, planned, items);
   }
 
-  private countCanonicalCandidates(projectHash: string): number {
+  private countCanonicalCandidates(projectHash: string, lessonProjectHash: string): number {
     const lessonCount = sqliteGet<CountRow>(
       this.db,
       `SELECT COUNT(*) AS count FROM memory_lessons WHERE project_hash = ?`,
-      [projectHash]
+      [lessonProjectHash]
     )?.count ?? 0;
     const blockCount = sqliteGet<CountRow>(
       this.db,
@@ -180,7 +183,7 @@ export class MemoryAssetCatalogService {
     return Number(lessonCount) + Number(blockCount);
   }
 
-  private listCanonicalCandidates(projectHash: string, limit: number): CanonicalMemoryAssetCandidate[] {
+  private listCanonicalCandidates(projectHash: string, lessonProjectHash: string, limit: number): CanonicalMemoryAssetCandidate[] {
     const rows = sqliteAll<CanonicalAssetRow>(
       this.db,
       `SELECT canonical_type, canonical_id, title, canonical_status
@@ -203,7 +206,7 @@ export class MemoryAssetCatalogService {
        )
        ORDER BY canonical_type ASC, canonical_id ASC
        LIMIT ?`,
-      [projectHash, projectHash, limit]
+      [lessonProjectHash, projectHash, limit]
     );
     return rows.map(rowToCandidate);
   }
