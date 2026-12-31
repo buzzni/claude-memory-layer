@@ -2040,7 +2040,7 @@ async function loadPerspectiveContextBundle(
       sessionId,
       query: options.query ? sanitizeOperationString(options.query, 500) : undefined,
       limit: options.defaultLimit
-    }), { preferApproved: true })
+    }), { preferApproved: !!optionalString(args.query) })
     : [];
 
   return { observerActorId, targetActorId, card, observations };

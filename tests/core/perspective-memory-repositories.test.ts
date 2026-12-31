@@ -13,6 +13,7 @@ import {
   SessionActorRepository
 } from '../../src/core/operations/index.js';
 import { MemoryEvent } from '../../src/core/types.js';
+import { PerspectiveConsolidator } from '../../src/core/operations/perspective-consolidator.js';
 import { reviewConflict } from '../../src/core/operations/conflict-review.js';
 
 const tempDirs: string[] = [];
@@ -532,7 +533,7 @@ describe('Perspective memory repositories', () => {
 
 describe('Approved perspective recall', () => {
   it.each(['FTS', 'fallback'])('prefers valid approved evidence at a relevance tie before limit 1 in %s', async (path) => {
-    const { store, observations, cleanup } = await createFixture();
+    const { store, observations, cards, cleanup } = await createFixture();
     const db = store.getDatabase();
     try {
       const scope = { projectHash: 'recall-project', observerActorId: 'observer', observedActorId: 'observed' };
@@ -540,7 +541,7 @@ describe('Approved perspective recall', () => {
       const options = { preferApproved: true };
       const evidence = await observations.create({ ...scope, content: 'needle approved', confidence: 0.1 });
       const higherConfidence = await Promise.all(Array.from({ length: 6 }, (_, i) =>
-        observations.create({ ...scope, content: `needle candidate${i}`, confidence: 0.95 - i / 10 })));
+        observations.create({ ...scope, content: `needle candidate${i}`, sourceEventIds: [`event-${i}`], confidence: 0.95 - i / 10 })));
       const ordinary = higherConfidence[0].observationId;
       const conflict = await observations.create({
         ...scope, sessionId: 'session-a', content: 'conflicting evidence', level: 'contradiction',
@@ -605,7 +606,23 @@ describe('Approved perspective recall', () => {
       expect(await top()).toBe(ordinary);
       decide('approved', decide('pending', dismissed.revision).revision);
 
-      const stronger = higherConfidence[1].observationId;
+      const second = await observations.create({
+        ...scope, content: 'second conflict', level: 'contradiction', sourceObservationIds: [evidence.observationId]
+      });
+      reviewConflict(db, { projectHash: scope.projectHash, conflictId: second.observationId, decision: 'approved',
+        sourceId: evidence.observationId, expectedRevision: 'initial', apply: true });
+      const ranked = await observations.query({ ...input, limit: 10 }, options);
+      expect(ranked.filter(row => row.observationId === evidence.observationId)).toHaveLength(1);
+      const consolidator = new PerspectiveConsolidator({
+        observations, actorCards: cards, config: { enabled: true, enabledProjectHashes: [scope.projectHash],
+          enabledKinds: ['deduction'], maxSourceObservations: 1 }
+      });
+      await consolidator.run(scope);
+      const deductions = await observations.query({ ...scope, levels: ['deductive'] });
+      expect(deductions.map(row => row.sourceObservationIds)).toEqual([[ordinary]]);
+
+      // Even below the old five-row confidence window, two matches beat one approved match.
+      const stronger = higherConfidence[5].observationId;
       db.prepare('UPDATE perspective_observations SET content = ? WHERE observation_id = ?').run('needle thread', stronger);
       expect(await top()).toBe(stronger);
       db.exec('DROP TABLE memory_governance_audit');

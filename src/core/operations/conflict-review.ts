@@ -56,28 +56,34 @@ export function conflictStatusSql(db: SQLiteDatabase): string {
     ELSE 'pending' END ${latest}), 'pending')`;
 }
 
-export function listApprovedSourceIds(db: SQLiteDatabase, scope: {
+export function approvedSourceQuery(db: SQLiteDatabase, scope: {
   projectHash: string;
   observerActorId: string;
   observedActorId: string;
   sessionId?: string;
-}): string[] {
-  if (!hasReviewAudit(db)) return [];
+}): { sql: string; params: string[] } | undefined {
+  if (!hasReviewAudit(db)) return undefined;
   const { projectHash, observerActorId, observedActorId, sessionId } = scope;
-  return sqliteAll<{ id: string }>(db,
-    `SELECT DISTINCT source.observation_id AS id
-     FROM perspective_observations
-     JOIN memory_governance_audit AS review ON review.rowid = (SELECT review.rowid ${latest})
-     JOIN perspective_observations AS source ON source.observation_id = (${approvedSourceId}) AND ${sourcePredicate}
-     WHERE perspective_observations.project_hash = ?
-       AND perspective_observations.observer_actor_id = ?
-       AND perspective_observations.observed_actor_id = ?
-       AND perspective_observations.level = 'contradiction'
-       AND perspective_observations.deleted_at IS NULL
-       ${sessionId ? `AND (perspective_observations.session_id = ? OR perspective_observations.session_id IS NULL)
-                      AND (source.session_id = ? OR source.session_id IS NULL)` : ''}`,
-    [projectHash, observerActorId, observedActorId, ...(sessionId ? [sessionId, sessionId] : [])]
-  ).map(row => row.id);
+  // Drive the query from reviewed conflicts only, using the project/operation index.
+  // Keep IDs in SQLite so a large review history never becomes a JSON parameter.
+  return {
+    sql: `SELECT source.observation_id
+      FROM memory_governance_audit AS review
+      JOIN perspective_observations ON perspective_observations.observation_id = review.target_id
+      JOIN perspective_observations AS source ON source.observation_id = (${approvedSourceId}) AND ${sourcePredicate}
+      WHERE review.rowid IN (
+        SELECT MAX(rowid) FROM memory_governance_audit
+        WHERE project_hash = ? AND operation = 'perspective_review' AND target_type = 'perspective_observation'
+        GROUP BY target_id
+      ) AND perspective_observations.project_hash = review.project_hash
+        AND perspective_observations.observer_actor_id = ?
+        AND perspective_observations.observed_actor_id = ?
+        AND perspective_observations.level = 'contradiction'
+        AND perspective_observations.deleted_at IS NULL
+        ${sessionId ? `AND (perspective_observations.session_id = ? OR perspective_observations.session_id IS NULL)
+                       AND (source.session_id = ? OR source.session_id IS NULL)` : ''}`,
+    params: [projectHash, observerActorId, observedActorId, ...(sessionId ? [sessionId, sessionId] : [])]
+  };
 }
 
 export function reviewConflict(db: SQLiteDatabase, input: ReviewInput) {

@@ -274,8 +274,8 @@ describe('sandboxed direct MCP reads', () => {
     const pair = { observerActorId: 'ranking-observer', observedActorId: 'ranking-target' };
     const base = { projectHash: f.projectHash, ...pair, createdBy: 'manual', actor: 'fixture',
       sourceEventIds: [f.firstId], level: 'explicit' };
-    const a = await repo.create({ ...base, content: 'cobalt amber', confidence: 0.95 });
-    const b = await repo.create({ ...base, content: 'cobalt violet', confidence: 0.3 });
+    const a = await repo.create({ ...base, content: 'cobalt amber context', confidence: 0.95 });
+    const b = await repo.create({ ...base, content: 'cobalt violet context', confidence: 0.3 });
     const conflict = await repo.create({ ...base, level: 'contradiction', content: 'inconsistent colors',
       confidence: 0.2, sourceObservationIds: [a.observationId, b.observationId] });
     reviewConflict(db, { projectHash: f.projectHash, conflictId: conflict.observationId, sourceId: b.observationId,
@@ -296,6 +296,9 @@ describe('sandboxed direct MCP reads', () => {
     const output = await expectReadable('mem-context-pack', args);
     expect(output).toContain('cobalt violet');
     expect(output.indexOf('cobalt violet')).toBeLessThan(output.indexOf('cobalt amber'));
+    const defaults = await expectReadable('mem-context-pack', { ...args, query: undefined });
+    expect(defaults).toContain('cobalt amber');
+    expect(defaults.indexOf('cobalt amber')).toBeLessThan(defaults.indexOf('cobalt violet'));
     expect(diffMemoryRootSnapshots(before, snapshotMemoryRoot(f.memoryRoot))).toEqual([]);
   });
 
