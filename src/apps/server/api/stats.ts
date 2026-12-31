@@ -25,6 +25,7 @@ import {
 import { hashProjectPath } from '../../../core/registry/project-path.js';
 import { isSharedMemoryStore } from '../../../core/registry/session-registry.js';
 import { emptyUsefulnessAggregateV2 } from '../../../core/retrieval-telemetry.js';
+import { conflictStatusSql } from '../../../core/operations/conflict-review.js';
 import { sanitizeGovernanceAuditValue } from '../../../core/operations/governance-audit.js';
 import {
   createSQLiteDatabase,
@@ -105,6 +106,7 @@ type PerspectiveActivityRow = {
 };
 
 type PerspectiveContradictionRow = {
+  reviewStatus: 'pending' | 'approved' | 'dismissed';
   observationId: string;
   observerActorId: string;
   observedActorId: string;
@@ -406,10 +408,12 @@ function buildPerspectiveContradictions(
   // References describe linkage only. Neither their contents nor their IDs leave the store.
   const eventCount = 'CASE WHEN json_valid(source_event_ids_json) THEN json_array_length(source_event_ids_json) ELSE 0 END';
   const observationCount = 'CASE WHEN json_valid(source_observation_ids_json) THEN json_array_length(source_observation_ids_json) ELSE 0 END';
-  const unlinked = review === 'unlinked';
-  const filter = unlinked ? activeObservationFilter(projectHash,
-    ['level = ?', `(${eventCount} + ${observationCount}) = 0`], ['contradiction']) : totalFilter;
-  const matching = unlinked
+  const status = conflictStatusSql(db);
+  const condition = review === 'unlinked' ? `(${eventCount} + ${observationCount}) = 0`
+    : review === 'pending' ? `${status} = 'pending'`
+    : review === 'resolved' ? `${status} IN ('approved', 'dismissed')` : undefined;
+  const filter = condition ? activeObservationFilter(projectHash, ['level = ?', condition], ['contradiction']) : totalFilter;
+  const matching = condition
     ? countRowValue(db, `SELECT COUNT(*) AS count FROM perspective_observations ${filter.clause}`, filter.params)
     : total;
   const currentPage = Math.max(1, Math.min(page, Math.ceil(matching / limit)));
@@ -417,6 +421,7 @@ function buildPerspectiveContradictions(
   const rows = sqliteAll<PerspectiveContradictionRow>(
     db,
     `SELECT
+       ${status} AS reviewStatus,
        observation_id AS observationId,
        observer_actor_id AS observerActorId,
        observed_actor_id AS observedActorId,
@@ -432,6 +437,7 @@ function buildPerspectiveContradictions(
     [...filter.params, limit, (currentPage - 1) * limit]
   );
   const items = rows.map((row) => ({
+    reviewStatus: row.reviewStatus,
     observationId: sanitizeAggregateLabel(row.observationId),
     observerActorId: sanitizeAggregateLabel(row.observerActorId),
     observedActorId: sanitizeAggregateLabel(row.observedActorId),

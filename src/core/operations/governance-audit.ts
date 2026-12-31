@@ -21,6 +21,7 @@ export const MEMORY_GOVERNANCE_AUDIT_OPERATIONS = [
   'actor_card_upsert',
   'perspective_observation_create',
   'perspective_observation_delete',
+  'perspective_review',
   'core_memory_block_update',
   'entity_supersede',
   'memory_asset_create',

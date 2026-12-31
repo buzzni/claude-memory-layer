@@ -212,6 +212,26 @@ describe('dashboard perspective memory panel', () => {
     expect(range.textContent).toContain('1–1 of 2');
   });
 
+  it('shows local preview commands for UUIDs only and never includes write flags', () => {
+    const list = new TestElement();
+    const hooks = loadOverviewWithElements({ 'perspective-contradictions-list': list });
+    const id = 'abadcafe-1234-4abc-a123-000000000000';
+    hooks.state.perspectiveStats = {
+      contradictions: { summary: { total: 3 }, items: [
+        { observationId: id, reviewStatus: 'approved' },
+        { observationId: 'invalid;<script>', reviewStatus: 'dismissed' },
+        { observationId: 'redacted' }
+      ] }
+    };
+    hooks.updatePerspectiveStatsUI();
+    expect(list.innerHTML).toContain('Approved source');
+    expect(list.innerHTML).toContain('Dismissed');
+    expect(list.innerHTML).toContain('Pending review');
+    expect(list.innerHTML).toContain(`repair review-conflict ${id}`);
+    expect(list.innerHTML.match(/repair review-conflict/g)).toHaveLength(1);
+    expect(list.innerHTML).not.toMatch(/--apply|<script>/);
+  });
+
   it('renders aggregate-only perspective cards and ignores raw/private fields', () => {
     const elements = {
       'perspective-stats-summary': new TestElement(),
