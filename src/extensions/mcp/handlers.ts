@@ -30,7 +30,7 @@ import { SQLiteEventStore } from '../../core/sqlite-event-store.js';
 import { createSharedEventStore } from '../../core/shared-event-store.js';
 import { createSharedStore, type SharedActorIdentity } from '../../core/shared-store.js';
 import { EntityRepo } from '../../core/entity-repo.js';
-import { createSQLiteDatabase, sqliteClose, sqliteGet, type SQLiteDatabase } from '../../core/sqlite-wrapper.js';
+import { createSQLiteDatabase, sqliteClose, sqliteGet, sqliteAll, type SQLiteDatabase } from '../../core/sqlite-wrapper.js';
 import { createSessionHistoryImporter, forceSkipReason, type ImportResult } from '../../services/session-history-importer.js';
 import { createCodexSessionHistoryImporter } from '../../services/codex-session-history-importer.js';
 import { createHermesSessionHistoryImporter } from '../../services/hermes-session-history-importer.js';
@@ -314,6 +314,8 @@ async function dispatchToolCall(
     if (name === 'external-market-context') {
       return await handleExternalMarketContext(rawArgs);
     }
+
+    if (name === 'mem-handoff') return await handleMemHandoff(rawArgs);
 
     // Every memory tool below shares one project, so resolve it once here.
     const args = withAutoProjectPath(rawArgs);
@@ -865,6 +867,61 @@ async function handleActionUpdate(context: MemoryOperationContext, args: Record<
     projectHash: context.projectHash,
     action: formatAction(action)
   };
+}
+
+async function handleMemHandoff(args: Record<string, unknown>): Promise<ToolResult> {
+  const projectPath = optionalString(args.projectPath);
+  if (!projectPath || !isAbsoluteProjectPath(projectPath)) {
+    throw new Error('mem-handoff requires an explicit absolute projectPath');
+  }
+  const projectHash = hashProjectPath(projectPath);
+  const empty = { operation: 'mem-handoff', projectHash, checkpoint: null, nextAction: null, unfinished: [] };
+  try {
+    const handoff = await withExistingStoreReadSnapshot(projectHash, async (db) => {
+      const tables = new Set(sqliteAll<{ name: string }>(db, "SELECT name FROM sqlite_master WHERE type = 'table'")
+        .map(({ name }) => name));
+      if (!tables.has('memory_checkpoints')) return empty;
+
+      const now = new Date();
+      const saved = new CheckpointRepository(db).latestForHandoff(projectHash, now);
+      if (!saved) return empty;
+
+      const preCompact = saved.stateJson.kind === 'pre_compact';
+      const frontierTables = ['memory_actions', 'memory_action_edges', 'memory_leases', 'memory_facets'];
+      const frontier = frontierTables.every((table) => tables.has(table))
+        ? await new FrontierService(db).rank({ projectHash, now, limit: 5 })
+        : [];
+      const unfinished = frontier.map(({ action, sourceRefs }) => ({
+        actionId: sanitizeOperationString(action.actionId, 120),
+        title: sanitizeOperationString(action.title, 160),
+        status: action.status,
+        sourceRefs: compactStringArray(sourceRefs, 3, 120)
+      }));
+      const nextIndex = frontier.findIndex(({ action, reasons }) =>
+        action.status !== 'blocked' && !reasons.some((reason) => /^active_lease:|^blocked_by:/.test(reason)));
+      return {
+        ...empty,
+        checkpoint: {
+          checkpointId: saved.checkpointId,
+          kind: preCompact ? 'pre_compact' : 'checkpoint',
+          sessionId: saved.sessionId && sanitizeOperationString(saved.sessionId, 120),
+          createdAt: isoDate(saved.createdAt),
+          title: sanitizeOperationString(saved.title, 160),
+          summary: sanitizeOperationString(saved.summary, 360),
+          sourceEventIds: compactStringArray(saved.sourceEventIds, 5, 120),
+          ...(preCompact && typeof saved.stateJson.lastResponse === 'string'
+            ? { lastResponse: sanitizeOperationString(saved.stateJson.lastResponse, 360) }
+            : {})
+        },
+        unfinished,
+        nextAction: unfinished[nextIndex] ?? null
+      };
+    });
+    return jsonResult(handoff);
+  } catch (error) {
+    if (error instanceof ExistingStoreReadError && error.storeStatus === 'missing') return jsonResult(empty);
+    throw error;
+  }
 }
 
 async function handleFrontier(context: MemoryOperationContext, args: Record<string, unknown>): Promise<Record<string, unknown>> {

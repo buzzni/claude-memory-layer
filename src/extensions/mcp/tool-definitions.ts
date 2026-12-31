@@ -551,6 +551,15 @@ export const toolDefinitions: Tool[] = [
     }
   },
   {
+    name: 'mem-handoff',
+    description: 'Read a compact project handoff from an existing snapshot, with checkpoint provenance and unfinished actions.',
+    inputSchema: {
+      type: 'object',
+      properties: { projectPath: requiredProjectPathProperty },
+      required: ['projectPath']
+    }
+  },
+  {
     name: 'mem-retention-audit',
     description: 'Run a dry-run retention governance audit for project-scoped memories and return policy explanations without hard deletion.',
     inputSchema: {
