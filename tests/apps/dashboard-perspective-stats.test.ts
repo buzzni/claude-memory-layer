@@ -248,6 +248,37 @@ describe('dashboard perspective stats API', () => {
     fixture = null;
   });
 
+  it('filters before paging and keeps active project conflicts in stable order', async () => {
+    fixture = createFixture('inbox');
+    await seedPerspectiveRows(fixture);
+    const db = new Database(fixture.dbPath);
+    try {
+      const insert = db.prepare(`INSERT INTO perspective_observations
+        (observation_id, project_hash, observer_actor_id, observed_actor_id, level, content, confidence,
+         created_by, content_hash, source_hash, created_at, updated_at, deleted_at)
+        VALUES (?, ?, 'observer', 'subject', 'contradiction', 'PRIVATE_TEXT', 0.99,
+                'rule', ?, 'hash', '2020-01-01', '2020-01-01', ?)`);
+      for (const id of ['second','first','deleted','foreign']) {
+        insert.run(id, id === 'foreign' ? 'other' : fixture.projectHash, id, id === 'deleted' ? '2020-01-02' : null);
+      }
+    } finally {
+      db.close();
+    }
+    const url = `/api/stats/perspective?project=${encodeURIComponent(fixture.projectDir)}&contradictionLimit=1`;
+    const read = async (review: string, page: number) => {
+      const res = await createApp().request(`${url}&contradictionReview=${review}&contradictionPage=${page}`);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(JSON.stringify(body)).not.toContain('PRIVATE_TEXT');
+      return body.contradictions;
+    };
+    expect(await read('unlinked', 99)).toMatchObject({
+      matching: 2, page: 2, summary: { total: 3 }, items: [{ observationId: 'second' }]
+    });
+    expect((await read('confidence', 1)).items[0].observationId).toBe('first');
+    expect((await read('recent', 1)).items[0].confidence).toBe(0.88);
+  });
+
   it('returns aggregate-only perspective memory stats and contradiction queue items', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-05-21T12:00:00.000Z'));

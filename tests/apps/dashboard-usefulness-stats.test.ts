@@ -425,6 +425,20 @@ describe('dashboard memory usefulness stats', () => {
     errorSpy.mockRestore();
   });
 
+  it('exposes only validated context pack counts, keeping missing measurements distinct from zero', async () => {
+    const cases = [0, 1, 2, 3, -1, 1.5, '1', undefined, 1];
+    mocks.service.getRecentRetrievalTraces.mockReset().mockResolvedValue(cases.map((returnedCount, i) => ({
+      traceId: String(i), createdAt: new Date(), selectedCount: 2,
+      triggerType: i === cases.length - 1 ? 'search' : 'context_pack',
+      outcomeDiagnostics: { contextPackDelivery: { returnedCount, secret: 'PRIVATE_EXTRA' }, raw: 'PRIVATE_EXTRA' }
+    })));
+    const response = await createApp().request('/api/stats/retrieval-traces');
+    const body = await response.json();
+    expect(body.traces.map((t: { returnedCount: unknown }) => t.returnedCount))
+      .toEqual([0, 1, 2, null, null, null, null, null, null]);
+    expect(JSON.stringify(body)).not.toContain('PRIVATE_EXTRA');
+  });
+
   it('does not serialize raw query text and normalizes rewrite kind in retrieval trace API', async () => {
     mocks.service.getRecentRetrievalTraces.mockReset().mockResolvedValue([
       {

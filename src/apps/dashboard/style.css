@@ -2968,3 +2968,25 @@ body {
   gap: 24px;
   align-items: start;
 }
+
+.delivery-quality, #conflict-range {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 8px 0 16px;
+}
+.delivery-quality { padding: 14px; background: var(--bg-panel); border-radius: 12px; }
+.delivery-totals, .delivery-gap, .review-controls {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+}
+.delivery-totals strong { font-size: 24px; color: var(--text-primary); }
+.delivery-quality progress { width: 100%; accent-color: var(--accent-secondary); height: 8px; }
+.delivery-quality summary { color: var(--warning); cursor: pointer; }
+.delivery-gap { justify-content: space-between; overflow-wrap: anywhere; }
+.review-controls { margin-top: 10px; }
+.review-controls :is(select, button) {
+  background: var(--bg-panel); color: var(--text-primary); padding: 7px 10px;
+  border: 1px solid var(--text-muted); border-radius: 8px; cursor: pointer;
+}
+.review-controls select { margin-right: auto; }
+.review-controls button:disabled { opacity: .45; cursor: default; }

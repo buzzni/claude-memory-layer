@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { statsRouter } from '../../src/apps/server/api/stats.js';
 import { generateCitationId } from '../../src/core/citation-generator.js';
 import { getProjectStoragePath, hashProjectPath } from '../../src/core/registry/project-path.js';
 import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
@@ -201,6 +202,13 @@ describe('MCP context-pack delivery on SQLite', () => {
       selectedCount: 2,
       outcomeDiagnostics: { contextPackDelivery: { returnedCount: 1 } }
     });
+
+    const response = await statsRouter.request(`/retrieval-traces?project=${encodeURIComponent(projectPath)}`);
+    expect(response.status).toBe(200);
+    const dashboard = await response.json();
+    expect(dashboard.traces).toMatchObject([{ triggerType: 'context_pack', selectedCount: 2, returnedCount: 1 }]);
+    expect(dashboard.traces[0]).not.toHaveProperty('outcomeDiagnostics');
+    expect(dashboard.traces[0]).not.toHaveProperty('queryText');
   });
 
   it('keeps the compressed preview and a resolvable source in a read-only result', async () => {
