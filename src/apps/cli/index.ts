@@ -39,6 +39,7 @@ import { startServer, stopServer, isServerRunning } from '../server/index.js';
 import { SQLiteEventStore } from '../../core/sqlite-event-store.js';
 import { createSQLiteDatabase, sqliteAll, sqliteClose, sqliteGet, type SQLiteDatabase } from '../../core/sqlite-wrapper.js';
 import { MongoSyncWorker, type MongoSyncDirection } from '../../core/mongo-sync-worker.js';
+import { reviewConflict } from '../../core/operations/conflict-review.js';
 import { sanitizeRecallText } from '../../core/recall-sanitizer.js';
 import { applyPrivacyFilterUntilSettled, maskSensitiveInput, maskUrlCredentials } from '../../core/privacy/filter.js';
 import { EventTypeSchema, type Config } from '../../core/types.js';
@@ -2128,6 +2129,49 @@ repairCommand
     } catch (error) {
       console.error(formatSupersedeSessionSummariesFailure(error));
       process.exit(1);
+    }
+  });
+
+repairCommand
+  .command('review-conflict <conflictId>')
+  .description('Compare project observations and record a reversible local review')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .option('--approve <sourceId>', 'Choose a linked observation')
+  .option('--dismiss', 'Mark the contradiction as not actionable')
+  .option('--reopen', 'Return a previously decided contradiction to the pending queue')
+  .option('--expect <revision>', 'Revision shown by preview, required for writes')
+  .option('--apply', 'Record the decision (default previews only)')
+  .action(async (conflictId, options) => {
+    const projectHash = hashProjectPath(path.resolve(options.project ?? process.cwd()));
+    const existing = resolveExistingStore(projectHash);
+    if (existing.status !== 'existing' || !existing.storagePath) {
+      console.error('No accessible project memory store');
+      process.exitCode = 1;
+      return;
+    }
+    const apply = options.apply === true;
+    const choices = [options.approve, options.dismiss, options.reopen].filter(value => value !== undefined);
+    if (choices.length > 1 || (apply && (choices.length !== 1 || !options.expect))) {
+      console.error('Choose one of --approve, --dismiss or --reopen. Writes require --expect from the preview.');
+      process.exitCode = 1;
+      return;
+    }
+    const store = openPreviewableStore(existing.storagePath, !apply);
+    try {
+      await store.initialize();
+      const { content, sources, ...result } = reviewConflict(store.getDatabase(), {
+        projectHash, conflictId, apply, sourceId: options.approve, expectedRevision: options.expect,
+        decision: options.approve !== undefined ? 'approved' : options.dismiss ? 'dismissed' : options.reopen ? 'pending' : undefined
+      });
+      const preview = (value: string) => sanitizeOperationString(maskUrlCredentials(sanitizeRecallText(value)), 480);
+      console.log(JSON.stringify({ ...result, preview: preview(content),
+        sources: sources.map(source => ({ id: source.id, preview: preview(source.content) }))
+      }, null, 2));
+    } catch (error) {
+      console.error(sanitizeOperationString(error instanceof Error ? error.message : 'Review failed', 300));
+      process.exitCode = 1;
+    } finally {
+      await store.close();
     }
   });
 

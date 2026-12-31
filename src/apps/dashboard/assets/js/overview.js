@@ -1126,13 +1126,24 @@ function updatePerspectiveStatsUI() {
 
   if (contradictionsEl) {
     const items = Array.isArray(payload.contradictions?.items) ? payload.contradictions.items : [];
+    const mode = document.getElementById('conflict-review')?.value;
     contradictionsEl.innerHTML = items.length === 0
-      ? operationEmpty(matching === 0 && queue?.summary?.total ? 'All active contradictions have source links' : 'No contradictions queued')
+      ? operationEmpty(mode === 'pending' ? 'No pending reviews' : mode === 'resolved' ? 'No decisions recorded'
+        : mode === 'unlinked' && queue?.summary?.total ? 'All active contradictions have source links' : 'No contradictions queued')
       : items.map(item => {
           const confidence = `${(Number(item?.confidence || 0) * 100).toFixed(0)}%`;
+          const label = item.reviewStatus === 'approved' ? 'Approved source'
+            : item.reviewStatus === 'dismissed' ? 'Dismissed' : 'Pending review';
+          const command = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(item.observationId)
+            ? `<details class="review-command"><summary>Compare sources locally</summary>
+                Run from this project directory. Preview only.
+                <code>claude-memory-layer repair review-conflict ${escapeHtml(item.observationId)}</code>
+              </details>` : '';
           return `
             <div class="shared-item">
               <div class="shared-info" style="flex-direction:column; align-items:flex-start; gap:2px; min-width:0;">
+                <strong>${label}</strong>
+                ${command}
                 <span style="font-size:12px; color:var(--text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:220px;">${escapeHtml(item?.observationId || 'unknown')}</span>
                 <span style="font-size:10px; color:var(--text-muted);">${escapeHtml(item?.observerActorId || 'unknown')} → ${escapeHtml(item?.observedActorId || 'unknown')}</span>
                 <span style="font-size:10px; color:var(--text-muted);">${item.updatedAt ? escapeHtml(new Date(item.updatedAt).toLocaleDateString()) + ' · ' : ''}sources: ${formatNumber(operationCount(item?.sourceEventCount))} events · ${formatNumber(operationCount(item?.sourceObservationCount))} observations</span>

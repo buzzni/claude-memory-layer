@@ -41,7 +41,9 @@ active contradictions across all dates. Sort by update time or confidence,
 or select **No source links** to find observations with neither event nor
 observation references. Counts describe recorded links, without checking
 whether the targets still exist. This queue is read-only and never shows
-the underlying claims or source IDs.
+the underlying claims or source IDs. Filter by **Pending review** or **Approved
+or dismissed**. Expand **Compare sources locally** to see the read-only command
+for [reviewing and reopening decisions](CLI.md#review-a-perspective-conflict).
 
 ## Security
 
@@ -57,7 +59,7 @@ Details (Host matching rules, cookie settings, Origin checks): [SECURITY.md](../
 - `GET /health`: server health
 - `GET /api/health`: detailed health including outbox pending/failed
 - `GET /api/stats/retrieval-traces`: search → context adoption traces. Each trace has a nullable `returnedCount` for complete context-pack blocks.
-- `GET /api/stats/perspective`: use `contradictionReview=recent|confidence|unlinked`, one-based `contradictionPage` and `contradictionLimit` (default 10, maximum 50). The active total is independent of the filtered `matching` count.
+- `GET /api/stats/perspective`: use `contradictionReview=recent|confidence|unlinked|pending|resolved`, one-based `contradictionPage` and `contradictionLimit` (default 10, maximum 50). The active total is independent of the filtered `matching` count.
 
 With a password set, everything except `/health` and `/api/auth/*` requires login.
 
