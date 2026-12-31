@@ -180,6 +180,7 @@ import {
 import { summarizeTypedSelections } from '../../core/retrieval-trace-ledger.js';
 import { buildEconomicsReport, formatEconomicsMarkdown } from './economics-report.js';
 import { buildRepeatedInstructionsReport, formatRepeatedInstructionsMarkdown } from './repeated-instructions.js';
+import { addRepeatedRules, askLocalClaude, DEFAULT_RULES_MODEL, findRepeatedRules, formatRepeatedRulesMarkdown, saveRepeatedRules } from './repeated-rules.js';
 import {
   buildMemoryAuditReport,
   formatMemoryAuditMarkdown,
@@ -2919,14 +2920,52 @@ auditCommand
 
 auditCommand
   .command('repeats')
-  .description('Read-only list of step instructions typed in several Claude Code conversations, with lines a work agreement could hold')
+  .description('Instructions typed in several conversations: identical step instructions, or with --ai rules repeated in different words')
   .option('--since <iso>', 'Window start (inclusive, ISO timestamp)')
   .option('--until <iso>', 'Window end (exclusive, ISO timestamp)')
-  .option('--min-conversations <n>', 'Conversations an instruction must appear in (default 3)')
+  .option('--min-conversations <n>', 'Conversations an instruction must appear in (default 3; not with --ai)')
   .option('--format <format>', 'json | markdown (default markdown)')
+  .option('--ai', 'Send what you typed in --project (default: this folder), secrets masked, to your local claude and list the rules it finds')
+  .option('--with-project <paths...>', 'More projects to read together with --ai')
+  .option('--instructions <files...>', 'Instructions kept outside CLAUDE.md and AGENTS.md, so --ai can tell which rules you already have')
+  .option('--model <model>', `Model for --ai (default ${DEFAULT_RULES_MODEL})`)
+  .option('--add <numbers>', 'Add these rules of the last --ai run, such as 1,3, to the file named by --to')
+  .option('--to <file>', 'Instruction file --add writes to')
   .action(async function (this: Command) {
     try {
-      const options = this.optsWithGlobals<MemoryAuditCommandOptions & { minConversations?: string }>();
+      const options = this.optsWithGlobals<MemoryAuditCommandOptions & {
+        minConversations?: string; ai?: boolean; withProject?: string[]; instructions?: string[]; model?: string; add?: string; to?: string;
+      }>();
+      if (options.add !== undefined) {
+        if (!options.to) throw new Error('--add needs --to <file>, the instruction file to add the rules to');
+        const numbers = options.add.split(',').map(Number);
+        if (!numbers.every((number) => Number.isInteger(number) && number > 0)) throw new Error('--add takes rule numbers such as 1,3');
+        const result = addRepeatedRules({ numbers, file: options.to.replace(/^~(?=\/)/, os.homedir()) });
+        for (const rule of result.added) console.log(`Added to ${options.to}: ${rule}`);
+        for (const rule of result.present) console.log(`Already in ${options.to}: ${rule}`);
+        return;
+      }
+      if (options.ai) {
+        if (options.minConversations !== undefined) throw new Error('--min-conversations does not apply to --ai, which lists what came back in two or more');
+        if (options.allProjects || options.classify) {
+          throw new Error('audit repeats --ai sends what you typed to a model, so name the projects with --project and --with-project');
+        }
+        const { since, until, format, projectPath } = resolveMemoryAuditOptions(options);
+        console.error(`Reading what you typed and asking ${options.model ?? DEFAULT_RULES_MODEL}; this takes a few minutes.`);
+        const report = await findRepeatedRules({
+          projects: [projectPath ?? process.cwd(), ...(options.withProject ?? [])],
+          since,
+          until,
+          instructionFiles: options.instructions,
+          ask: askLocalClaude(options.model)
+        });
+        saveRepeatedRules(report);
+        console.log(format === 'json' ? JSON.stringify(report, null, 2) : formatRepeatedRulesMarkdown(report));
+        return;
+      }
+      if (options.withProject || options.instructions || options.model || options.to) {
+        throw new Error('--with-project, --instructions and --model go with --ai, and --to goes with --add');
+      }
       if (options.project !== undefined || options.allProjects || options.classify) {
         throw new Error('audit repeats covers the whole machine; it takes no --project, --all-projects or --classify');
       }

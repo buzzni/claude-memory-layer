@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- feat(audit): find the rules people keep repeating in different words, and add the chosen ones to an instruction file (`audit repeats --ai`)
+
 ## [2.5.34] - 2026-12-31
 
 ### Fixed
