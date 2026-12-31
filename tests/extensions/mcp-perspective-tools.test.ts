@@ -361,7 +361,7 @@ describe('MCP perspective memory handlers', () => {
       levels: ['explicit', 'deductive'],
       query: 'concise Korean',
       limit: 3
-    });
+    }, { preferApproved: true });
     expect(mocks.sqliteInstances[0].close).toHaveBeenCalledTimes(1);
     expect(payload).toMatchObject({ operation: 'mem-perspective-query', projectHash: 'deadbeef', count: 2 });
     expect(JSON.stringify(payload)).toContain('mem-source-ref');
@@ -503,7 +503,7 @@ describe('MCP perspective memory handlers', () => {
       sessionId: 'session-1',
       query: 'perspective memory',
       limit: 12
-    });
+    }, { preferApproved: true });
     expect(text).toContain('### Perspective Context');
     expect(text).toContain('Continue the perspective memory work.');
     expect(text).toContain('Perspective Retrieval Lanes');
@@ -688,6 +688,6 @@ describe('MCP perspective memory handlers', () => {
       sessionId: 'session-empty',
       query: 'new actor',
       limit: 12
-    });
+    }, { preferApproved: true });
   });
 });

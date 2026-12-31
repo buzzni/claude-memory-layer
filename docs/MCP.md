@@ -160,3 +160,19 @@ Call `mem-handoff` with `{"projectPath":"/absolute/project"}` in the operations
 or all profile. It selects the newest valid checkpoint, preferring a pre-compaction
 checkpoint on a tie. A missing store or checkpoint gives an empty
 result. Use the returned source IDs to verify the context before resuming.
+
+## Approved perspective evidence
+
+With a project, observer, target and search text, `mem-perspective-query`,
+`mem-perspective-context` and the perspective section of `mem-context-pack`
+prefer a [locally approved observation](CLI.md#review-a-perspective-conflict)
+when relevance is tied. Full-text search uses equal FTS ranks. The fallback
+uses equal positive term counts. Confidence breaks remaining ties. A stronger
+match remains ahead of an approval. Context packs keep their existing level
+groups.
+
+The latest review of each active conflict controls eligibility. Reopening
+removes that conflict's preference. Dismissal does not demote a source.
+A session-scoped search requires both conflict and source to belong to that
+session or be session-independent. Lists without search text, incomplete actor
+pairs, history including deleted rows and ordinary event search are unchanged.

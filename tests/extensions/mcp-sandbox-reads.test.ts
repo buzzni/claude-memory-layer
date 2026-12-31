@@ -11,6 +11,8 @@ import { ActionRepository } from '../../src/core/operations/action-repository.js
 import { CheckpointRepository } from '../../src/core/operations/checkpoint-repository.js';
 import { LessonRepository } from '../../src/core/operations/lesson-repository.js';
 import { ActorRepository } from '../../src/core/operations/actor-repository.js';
+import { PerspectiveObservationRepository } from '../../src/core/operations/perspective-observation-repository.js';
+import { reviewConflict } from '../../src/core/operations/conflict-review.js';
 import { ActorCardRepository } from '../../src/core/operations/actor-card-repository.js';
 import { getProjectStoragePath, hashProjectPath } from '../../src/core/registry/project-path.js';
 import { MemoryService } from '../../src/services/memory-service.js';
@@ -263,6 +265,38 @@ describe('sandboxed direct MCP reads', () => {
     expectModelFree();
     expect(diffMemoryRootSnapshots(before, snapshotMemoryRoot(f.memoryRoot))).toEqual([]);
     expect(readdirSync(f.snapshots)).toEqual([]);
+  });
+
+  it('uses approved evidence for tied perspective queries and read-only packs without altering general lists', async () => {
+    const f = await fixture();
+    const db = f.store.getDatabase();
+    const repo = new PerspectiveObservationRepository(db, { vectorOutbox: false });
+    const pair = { observerActorId: 'ranking-observer', observedActorId: 'ranking-target' };
+    const base = { projectHash: f.projectHash, ...pair, createdBy: 'manual', actor: 'fixture',
+      sourceEventIds: [f.firstId], level: 'explicit' };
+    const a = await repo.create({ ...base, content: 'cobalt amber', confidence: 0.95 });
+    const b = await repo.create({ ...base, content: 'cobalt violet', confidence: 0.3 });
+    const conflict = await repo.create({ ...base, level: 'contradiction', content: 'inconsistent colors',
+      confidence: 0.2, sourceObservationIds: [a.observationId, b.observationId] });
+    reviewConflict(db, { projectHash: f.projectHash, conflictId: conflict.observationId, sourceId: b.observationId,
+      decision: 'approved', expectedRevision: 'initial', apply: true });
+    const args = { projectPath: f.projectPath, query: 'cobalt', limit: 1, ...pair };
+    const first = async (tool: string, overrides = {}) =>
+      JSON.parse(await expectReadable(tool, { ...args, ...overrides })).observations[0].observationId;
+    expect(await first('mem-perspective-query')).toBe(b.observationId);
+    expect(await first('mem-perspective-context')).toBe(b.observationId);
+    expect(await first('mem-perspective-query', { observedActorId: undefined })).toBe(a.observationId);
+    expect(await first('mem-perspective-query', { query: undefined })).toBe(a.observationId);
+    expect(await first('mem-perspective-query', { includeDeleted: true })).toBe(a.observationId);
+    expect((await repo.query({ ...pair, projectHash: f.projectHash, query: 'cobalt', limit: 1 }))[0].observationId)
+      .toBe(a.observationId);
+    await f.store.close();
+    vi.stubEnv('CLAUDE_MEMORY_MCP_READ_ONLY', '1');
+    const before = snapshotMemoryRoot(f.memoryRoot);
+    const output = await expectReadable('mem-context-pack', args);
+    expect(output).toContain('cobalt violet');
+    expect(output.indexOf('cobalt violet')).toBeLessThan(output.indexOf('cobalt amber'));
+    expect(diffMemoryRootSnapshots(before, snapshotMemoryRoot(f.memoryRoot))).toEqual([]);
   });
 
   it('reads optional perspective context from a snapshot rather than migrating canonical storage', async () => {

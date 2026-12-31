@@ -140,9 +140,8 @@ claude-memory-layer repair review-conflict <conflictId> --approve <sourceId> --e
 Choose `--dismiss` instead of `--approve <sourceId>` when the conflict requires
 no action. To change a decision, preview again and use `--reopen --expect
 <revision> --apply` first. A stale revision rejects the write. Every decision
-appends a local governance audit entry without claim text. Approval records
-the preferred source for review only. It leaves the original observations,
-their retrieval ranking and other projects untouched. If the approved source
+appends a local governance audit entry without claim text. An approved source wins relevance ties in [scoped MCP perspective searches](MCP.md#approved-perspective-evidence).
+The decision leaves original observations and other projects untouched. If the approved source
 becomes unavailable, the conflict appears pending while that source is missing.
 
 ## Supersede an event
