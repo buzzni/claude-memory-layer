@@ -1,0 +1,151 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { generateCitationId } from '../../src/core/citation-generator.js';
+import { getProjectStoragePath, hashProjectPath } from '../../src/core/registry/project-path.js';
+import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
+import { handleToolCall } from '../../src/extensions/mcp/handlers.js';
+import { shutdownMemoryServices } from '../../src/services/memory-service.js';
+
+// Keep retrieval and persistence real while isolating the external model/socket.
+vi.mock('../../src/adapters/claude/hooks/semantic-daemon-client.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/adapters/claude/hooks/semantic-daemon-client.js')>(),
+  embedQueryWithDaemon: async () => { throw new Error('Fixture has no semantic daemon'); },
+  retrieveSemanticMemories: async () => []
+}));
+
+describe('MCP context-pack delivery on SQLite', () => {
+  let home: string;
+  let projectPath: string;
+  let store: SQLiteEventStore;
+  let primaryRef: string;
+  let secondaryRef: string;
+  let foreignRef: string;
+  const signal = 'ERROR cobalt routing 복구 결정: restore the standby route.';
+  const privateText = 'synthetic-private-orchid';
+
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), 'cml-delivery-'));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('CLAUDE_MEMORY_ASSET_PERMISSION_MODE', 'legacy');
+    vi.stubEnv('CLAUDE_MEMORY_MCP_LOCAL_MODEL', 'false');
+    vi.stubEnv('CLAUDE_MEMORY_MCP_READ_ONLY', '0');
+    projectPath = join(home, 'routing');
+    const dbPath = join(getProjectStoragePath(projectPath), 'events.sqlite');
+    expect(dirname(dbPath)).toContain(home);
+    store = new SQLiteEventStore(dbPath);
+
+    async function seed(content: string, scopedPath: string, minute: number) {
+      const result = await store.append({
+        eventType: 'agent_response',
+        sessionId: 'fixture-routing',
+        timestamp: new Date(Date.UTC(2026, 11, 31, 2, minute)),
+        content,
+        metadata: {
+          projectPath: scopedPath,
+          scope: { project: { hash: hashProjectPath(scopedPath) } },
+          source: 'hermes',
+          contentType: 'text/x-log'
+        }
+      });
+      expect(result.success, result.error).toBe(true);
+      return generateCitationId(result.eventId!);
+    }
+
+    primaryRef = await seed([
+      signal,
+      ...Array.from({ length: 40 }, (_, index) => `routine probe ${index}: healthy`),
+      `<private>${privateText}</private>`
+    ].join('\n'), projectPath, 2);
+    secondaryRef = await seed(
+      'cobalt routing 복구 rehearsal: verify the second gateway and record the recovery result.',
+      projectPath, 1
+    );
+    // Deliberately place a matching, foreign event in the same store.
+    foreignRef = await seed('cobalt routing 복구 foreign-raven: use the other project gateway.', join(home, 'other'), 3);
+  });
+
+  afterEach(async () => {
+    await shutdownMemoryServices();
+    store?.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  async function pack(args: Record<string, unknown> = {}) {
+    const startedAt = performance.now();
+    const result = await handleToolCall('mem-context-pack', {
+      projectPath,
+      query: 'cobalt routing 복구',
+      sessionId: 'fixture-routing',
+      retrievalMode: 'event',
+      topK: 3,
+      ...args
+    });
+    // Observe latency without gating on runner speed.
+    console.info(`context-pack fixture latency: ${Math.round(performance.now() - startedAt)} ms`);
+    const text = result.content[0]?.text ?? '';
+    expect(result.isError, text).not.toBe(true);
+    return text;
+  }
+
+  function expectNoScopeLeak(text: string) {
+    expect(text, 'foreign project content leaked').not.toContain('foreign-raven');
+    expect(text, 'foreign project citation leaked').not.toContain(foreignRef);
+  }
+
+  it('returns both scoped memories for a mixed-language query without an output limit', async () => {
+    const text = await pack({ requestId: 'fixture-unbounded' });
+    expectNoScopeLeak(text);
+    expect(text, 'expected memory preview missing').toContain(signal);
+    expect(text).toContain(`[mem:${primaryRef}]`);
+    expect(text).toContain(`[mem:${secondaryRef}]`);
+    expect(text).not.toContain(privateText);
+
+    const traces = await store.getRecentRetrievalTraces();
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toMatchObject({
+      selectedCount: 2,
+      triggerType: 'context_pack',
+      outcomeDiagnostics: { outcomeReason: 'selected', contextPackDelivery: { returnedCount: 2 } }
+    });
+  });
+
+  it('keeps follow-up refs but counts only complete blocks under a small budget', async () => {
+    const args = { requestId: 'fixture-budgeted', maxChars: 1000, compression: 'off' };
+    await pack(args);
+    const text = await pack(args);
+    expectNoScopeLeak(text);
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expect(text).toContain('context-pack truncated');
+    const [body, followUp] = text.split('### Follow-up Lookups');
+    expect(body).toContain('verify the second gateway and record the recovery result.');
+    expect(body).not.toContain(signal);
+    expect(followUp).toContain(primaryRef);
+
+    const traces = await store.getRecentRetrievalTraces();
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toMatchObject({
+      selectedCount: 2,
+      outcomeDiagnostics: { contextPackDelivery: { returnedCount: 1 } }
+    });
+  });
+
+  it('keeps the compressed preview and a resolvable source in a read-only result', async () => {
+    vi.stubEnv('CLAUDE_MEMORY_MCP_READ_ONLY', '1');
+    const text = await pack({ compression: 'safe', maxChars: 2400 });
+    expectNoScopeLeak(text);
+    expect(text).toContain(signal);
+    expect(text).toContain('source=hermes');
+    expect(text).toContain(`sourceRef=mem:${primaryRef}`);
+    expect(text).not.toContain('routine probe 20');
+    expect(text).not.toContain(privateText);
+    const source = await handleToolCall('mem-source-ref', { projectPath, ids: [primaryRef] });
+    expect(source.isError, source.content[0]?.text).not.toBe(true);
+    expect(source.content[0]?.text).toContain(signal);
+    expect(await store.getRecentRetrievalTraces()).toHaveLength(0);
+  });
+});

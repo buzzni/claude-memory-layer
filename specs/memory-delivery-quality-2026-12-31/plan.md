@@ -29,3 +29,7 @@
 
 - 완료. `retrieval_traces.retrieval_diagnostics_json`에 `contextPackDelivery.returnedCount`를 저장한다. 기존 `selected_count`, 선택 ID와 결과 사유는 선택 지표로 유지한다. 스키마 변경 없이 기존 `requestId` 중복 제거와 읽기 전용 가드를 그대로 사용한다.
 - 관련 메모리의 헤더, 출처, 미리보기가 끝나는 위치를 예산 처리 후 남은 원래 접두부와 비교한다. 절단 표시와 후속 조회 안내는 집계에서 제외한다. 새 진단에는 정수만 기록한다.
+
+## 2단계 통합 검증
+
+- 완료. 기존 CI의 Vitest `unit` 프로젝트가 임시 SQLite와 실제 `handleToolCall`을 사용하는 고정 사례를 실행한다. 무제한과 1,000자 예산, 한영 혼합, 다른 프로젝트 격리, 압축, 출처 조회와 읽기 전용 trace 미기록을 검증한다. 예산으로 인한 전달 누락과 범위 유출은 별도 단언으로 검사하며 지연은 기록만 한다.
