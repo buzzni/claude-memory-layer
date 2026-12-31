@@ -10,5 +10,5 @@ export function isReadOnlyMcpRuntime(env: NodeJS.ProcessEnv = process.env): bool
 export const READ_ONLY_MCP_TOOL_NAMES = new Set([
   'mem-context-pack', 'mem-search', 'mem-timeline', 'mem-details',
   'mem-project-timeline', 'mem-source-ref', 'mem-stats',
-  'mem-lesson-get', 'mem-lesson-list', 'external-market-context'
+  'mem-lesson-get', 'mem-lesson-list', 'mem-handoff', 'external-market-context'
 ]);

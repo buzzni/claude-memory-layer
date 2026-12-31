@@ -1,3 +1,4 @@
+import { normalizeRetrievalOutcomeDiagnostics } from '../../src/core/retrieval-telemetry.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -287,4 +288,13 @@ describe('retrieval presentation and navigation telemetry', () => {
     });
     expect(JSON.stringify(trace)).not.toContain('/private/path');
   });
+});
+
+it('accepts only nonnegative safe integer delivery counts', () => {
+  for (const returnedCount of [-1, 0.5, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(normalizeRetrievalOutcomeDiagnostics({ contextPackDelivery: { returnedCount } }))
+      .not.toHaveProperty('contextPackDelivery');
+  }
+  expect(normalizeRetrievalOutcomeDiagnostics({ contextPackDelivery: { returnedCount: 0 } }))
+    .toMatchObject({ contextPackDelivery: { returnedCount: 0 } });
 });

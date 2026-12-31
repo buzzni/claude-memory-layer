@@ -8,5 +8,6 @@ export const operationsDomain = createMcpHandlerDomain('operations', [
   'mem-frontier',
   'mem-checkpoint-create',
   'mem-checkpoint-list',
+  'mem-handoff',
   'mem-retention-audit'
 ]);

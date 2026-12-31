@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import { readProjectSearchAliases } from './project-search-aliases.js';
 import { recordReferenceNavigationOnDb } from '../../core/retrieval-navigation.js';
 import { evaluateDerivedEvidenceShadow } from '../../core/operations/derived-evidence-candidates.js';
 import type { RecordReferenceNavigationResult } from '../../core/retrieval-telemetry.js';
@@ -25,11 +26,11 @@ import {
   MemoryStoreResolutionError,
   type ReadOnlyDiagnosticsService
 } from '../../services/read-only-diagnostics-service.js';
-import { SQLiteEventStore } from '../../core/sqlite-event-store.js';
+import { SQLiteEventStore, notActiveQuarantinedSql } from '../../core/sqlite-event-store.js';
 import { createSharedEventStore } from '../../core/shared-event-store.js';
 import { createSharedStore, type SharedActorIdentity } from '../../core/shared-store.js';
 import { EntityRepo } from '../../core/entity-repo.js';
-import { createSQLiteDatabase, sqliteClose, sqliteGet, type SQLiteDatabase } from '../../core/sqlite-wrapper.js';
+import { createSQLiteDatabase, sqliteClose, sqliteGet, sqliteAll, type SQLiteDatabase } from '../../core/sqlite-wrapper.js';
 import { createSessionHistoryImporter, forceSkipReason, type ImportResult } from '../../services/session-history-importer.js';
 import { createCodexSessionHistoryImporter } from '../../services/codex-session-history-importer.js';
 import { createHermesSessionHistoryImporter } from '../../services/hermes-session-history-importer.js';
@@ -88,6 +89,8 @@ import { SharedMemoryActorAdapter } from '../shared-memory/shared-memory-actor-a
 import { resolveSharedMemoryStoragePath } from '../../services/memory-service-config.js';
 import { DEFAULT_EMBEDDING_MODEL } from '../../extensions/vector/embedder.js';
 import {
+  expandKeywordQuery,
+  keywordConcepts,
   isGenericContinuationQuery,
   isLowSignalContextContent
 } from '../../core/retrieval-quality.js';
@@ -313,6 +316,8 @@ async function dispatchToolCall(
     if (name === 'external-market-context') {
       return await handleExternalMarketContext(rawArgs);
     }
+
+    if (name === 'mem-handoff') return await handleMemHandoff(rawArgs);
 
     // Every memory tool below shares one project, so resolve it once here.
     const args = withAutoProjectPath(rawArgs);
@@ -864,6 +869,74 @@ async function handleActionUpdate(context: MemoryOperationContext, args: Record<
     projectHash: context.projectHash,
     action: formatAction(action)
   };
+}
+
+async function handleMemHandoff(args: Record<string, unknown>): Promise<ToolResult> {
+  const projectPath = optionalString(args.projectPath);
+  if (!projectPath || !isAbsoluteProjectPath(projectPath)) {
+    throw new Error('mem-handoff requires an explicit absolute projectPath');
+  }
+  const projectHash = hashProjectPath(projectPath);
+  const empty = { operation: 'mem-handoff', projectHash, checkpoint: null, nextAction: null, unfinished: [] };
+  try {
+    const handoff = await withExistingStoreReadSnapshot(projectHash, async (db) => {
+      const tables = new Set(sqliteAll<{ name: string }>(db, "SELECT name FROM sqlite_master WHERE type = 'table'")
+        .map(({ name }) => name));
+      if (!tables.has('memory_checkpoints')) return empty;
+
+      const now = new Date();
+      const saved = new CheckpointRepository(db).latestForHandoff(projectHash, now);
+      if (!saved) return empty;
+
+      const preCompact = saved.stateJson.kind === 'pre_compact';
+      const frontierTables = ['memory_actions', 'memory_action_edges', 'memory_leases', 'memory_facets'];
+      const frontier = frontierTables.every((table) => tables.has(table))
+        ? new FrontierService(db).rankForHandoff(projectHash, now)
+        : { unfinished: [], nextAction: null };
+      const formatAction = ({ action, sourceRefs }: (typeof frontier.unfinished)[number]) => ({
+        actionId: sanitizeOperationString(action.actionId, 120),
+        title: sanitizeOperationString(action.title, 160),
+        status: action.status,
+        sourceRefs: compactStringArray(sourceRefs, 3, 120)
+      });
+      const sources = preCompact && saved.sourceEventIds.length && saved.sessionId && tables.has('events')
+        ? sqliteAll<{ id: string; event_type: string; metadata: string; content: string }>(db,
+          `SELECT id, event_type, metadata, content FROM events
+           WHERE session_id = ? AND id IN (SELECT value FROM json_each(?))
+             AND json_valid(metadata) AND ${notActiveQuarantinedSql()}`,
+          [saved.sessionId, JSON.stringify(saved.sourceEventIds)])
+        : [];
+      const visible = new Map(sources.filter(({ metadata, content }) => {
+        const parsed: unknown = JSON.parse(metadata);
+        return isPlainRecord(parsed) && !eventBelongsToDifferentProject({ metadata: parsed, content }, projectPath);
+      }).map(({ id, event_type }) => [id, event_type]));
+      // PreCompact stores the response ID after its prompt IDs.
+      const responseId = saved.sourceEventIds.at(-1);
+      const responseVisible = responseId !== undefined && visible.get(responseId) === 'agent_response'
+        && saved.sourceEventIds.every((id) => visible.has(id)) && saved.sourceEventIds.indexOf(responseId) < 5;
+      return {
+        ...empty,
+        checkpoint: {
+          checkpointId: saved.checkpointId,
+          kind: preCompact ? 'pre_compact' : 'checkpoint',
+          sessionId: saved.sessionId && sanitizeOperationString(saved.sessionId, 120),
+          createdAt: isoDate(saved.createdAt),
+          title: sanitizeOperationString(saved.title, 160),
+          summary: sanitizeOperationString(saved.summary, 360),
+          sourceEventIds: compactStringArray(saved.sourceEventIds, 5, 120),
+          ...(responseVisible && typeof saved.stateJson.lastResponse === 'string'
+            ? { lastResponse: sanitizeOperationString(saved.stateJson.lastResponse, 360) }
+            : {})
+        },
+        unfinished: frontier.unfinished.map(formatAction),
+        nextAction: frontier.nextAction ? formatAction(frontier.nextAction) : null
+      };
+    });
+    return jsonResult(handoff);
+  } catch (error) {
+    if (error instanceof ExistingStoreReadError && error.storeStatus === 'missing') return jsonResult(empty);
+    throw error;
+  }
 }
 
 async function handleFrontier(context: MemoryOperationContext, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -2312,14 +2385,21 @@ async function retrieveMcpMemories(
 ): Promise<McpMemoryRetrievalResult> {
   const fetchTopK = Math.max(options.topK, options.fetchTopK ?? options.topK);
 
+  const keywordAliases = readProjectSearchAliases(options.projectPath, query);
+  const keywordQuery = keywordAliases.length ? expandKeywordQuery(query, keywordAliases) : query;
+
+  const scopedKeywordCandidates = (candidates: ContextPackMemory[]) => keywordAliases.length
+    ? candidates.filter(({ event }) => !eventBelongsToDifferentProject(event, options.projectPath))
+    : candidates;
+
   // Explicit tool_observation queries need their own lane: those events are
   // excluded from both embedding (no semantic hits) and the default keyword
   // lane, so the hybrid path can no longer return them at all.
   if (options.eventType === 'tool_observation') {
     const candidates = options.sessionId
-      ? rankSessionKeywordMatches(query, await memoryService.getSessionHistory(options.sessionId), fetchTopK)
-      : await memoryService.keywordSearch(query, { topK: fetchTopK, includeToolObservations: true });
-    const memories = selectMcpMemoryResults(candidates, options.topK, options.eventType);
+      ? rankSessionKeywordMatches(query, await memoryService.getSessionHistory(options.sessionId), fetchTopK, keywordAliases)
+      : await memoryService.keywordSearch(keywordQuery, { topK: fetchTopK, includeToolObservations: true });
+    const memories = selectMcpMemoryResults(scopedKeywordCandidates(candidates), options.topK, options.eventType);
     return {
       memories,
       diagnostics: basicMcpRetrievalDiagnostics(memories.length > 0 ? 'selected' : 'no_keyword_candidates', memories, 0)
@@ -2328,6 +2408,7 @@ async function retrieveMcpMemories(
 
   const retrieveOptions = {
     topK: fetchTopK,
+    ...(keywordAliases.length ? { keywordAliases } : {}),
     sessionId: options.sessionId,
     recordTrace: false,
     ...(memoryService.capabilities?.canonicalWrites === false ? { strategy: 'fast' as const } : {}),
@@ -2372,10 +2453,11 @@ async function retrieveMcpMemories(
         ? rankSessionKeywordMatches(
           query,
           await memoryService.getSessionHistory(options.sessionId),
-          fetchTopK
+          fetchTopK,
+          keywordAliases
         )
-        : await memoryService.keywordSearch(query, { topK: fetchTopK });
-      const memories = selectMcpMemoryResults(candidates, options.topK, options.eventType);
+        : await memoryService.keywordSearch(keywordQuery, { topK: fetchTopK });
+      const memories = selectMcpMemoryResults(scopedKeywordCandidates(candidates), options.topK, options.eventType);
       return {
         memories,
         warning: SEMANTIC_VECTOR_FALLBACK_WARNING,
@@ -2520,13 +2602,14 @@ function isVectorSchemaMismatchError(error: unknown): boolean {
 function rankSessionKeywordMatches(
   query: string,
   events: MemoryEvent[],
-  topK: number
+  topK: number,
+  aliases: string[][]
 ): ContextPackMemory[] {
-  const queryTokens = tokenizeKeywordQuery(query);
-  if (queryTokens.length === 0) return [];
+  const concepts = keywordConcepts(tokenizeKeywordQuery(query), aliases);
+  if (concepts.length === 0) return [];
 
   return events
-    .map((event) => ({ event, score: scoreKeywordMatch(event.content, queryTokens) }))
+    .map((event) => ({ event, score: scoreKeywordMatch(event.content, concepts) }))
     .filter((match) => match.score > 0)
     .sort((a, b) => b.score - a.score || b.event.timestamp.getTime() - a.event.timestamp.getTime())
     .slice(0, topK);
@@ -2542,10 +2625,10 @@ function tokenizeKeywordQuery(value: string): string[] {
   ));
 }
 
-function scoreKeywordMatch(content: string, queryTokens: string[]): number {
+function scoreKeywordMatch(content: string, concepts: string[][]): number {
   const haystack = content.toLowerCase();
-  const hits = queryTokens.filter((token) => haystack.includes(token)).length;
-  return hits / queryTokens.length;
+  const hits = concepts.filter((group) => group.some((term) => haystack.includes(term))).length;
+  return hits / concepts.length;
 }
 
 async function handleMemTimeline(memoryService: MemoryService, args: Record<string, unknown>): Promise<ToolResult> {
@@ -2730,17 +2813,6 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     recentSessionIds,
     projectPath
   });
-  await recordMcpContextPackTrace(memoryService, {
-    query,
-    sessionId,
-    candidates: search.memories,
-    selected: relevantMemories,
-    diagnostics: contextPackOutcomeDiagnostics(search.diagnostics, search.memories, relevantMemories),
-    // One id per tool invocation: a caller-supplied id when present, otherwise
-    // a generated one, so this client's request volume is countable and a
-    // second trace for the same request cannot double-count it (specs R2).
-    requestId: optionalString(args.requestId) ?? `mcp-context-pack:${randomUUID()}`
-  });
   const hasPerspectiveContext = optionalString(args.observerActorId) !== undefined
     || optionalString(args.targetActorId) !== undefined
     || optionalString(args.observedActorId) !== undefined;
@@ -2821,12 +2893,13 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     lines.push('');
   }
 
+  let memoryBlockEnds: number[];
   if (genericContinuationQuery) {
     appendCuratedLessons(lines, curatedLessons);
     appendRecentTimeline(lines, sessions, formatOptions);
-    appendRelevantMemories(lines, relevantMemories, formatOptions);
+    memoryBlockEnds = appendRelevantMemories(lines, relevantMemories, formatOptions);
   } else {
-    appendRelevantMemories(lines, relevantMemories, formatOptions);
+    memoryBlockEnds = appendRelevantMemories(lines, relevantMemories, formatOptions);
     appendCuratedLessons(lines, curatedLessons);
     appendRecentTimeline(lines, sessions, formatOptions);
   }
@@ -2847,7 +2920,22 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     lines.push('');
   }
 
-  return textResult(applyContextPackBudget(lines.join('\n'), maxContextChars));
+  const { text, retainedPrefixLength } = applyContextPackBudget(lines.join('\n'), maxContextChars);
+  await recordMcpContextPackTrace(memoryService, {
+    query,
+    sessionId,
+    candidates: search.memories,
+    selected: relevantMemories,
+    diagnostics: {
+      ...contextPackOutcomeDiagnostics(search.diagnostics, search.memories, relevantMemories),
+      contextPackDelivery: { returnedCount: memoryBlockEnds.filter((end) => end <= retainedPrefixLength).length }
+    },
+    // One id per tool invocation: a caller-supplied id when present, otherwise
+    // a generated one, so this client's request volume is countable and a
+    // second trace for the same request cannot double-count it (specs R2).
+    requestId: optionalString(args.requestId) ?? `mcp-context-pack:${randomUUID()}`
+  });
+  return textResult(text);
 }
 
 /**
@@ -3379,7 +3467,7 @@ function shouldShowContextPackMemory(memory: ContextPackMemory, options: Context
   return memory.score >= GENERIC_STALE_MEMORY_MIN_SCORE;
 }
 
-function eventBelongsToDifferentProject(event: MemoryEvent, projectPath?: string): boolean {
+function eventBelongsToDifferentProject(event: Pick<MemoryEvent, 'metadata' | 'content'>, projectPath?: string): boolean {
   if (!projectPath) return false;
   const metadata = event.metadata || {};
   const metadataProjectRefs = metadataProjectReferenceValues(metadata);
@@ -3534,17 +3622,21 @@ function appendRelevantMemories(
   lines: string[],
   memories: ContextPackMemory[],
   formatOptions: ContextPackFormatOptions = DEFAULT_CONTEXT_PACK_FORMAT_OPTIONS
-): void {
+): number[] {
   lines.push('### Relevant Memories', '');
   if (memories.length === 0) {
     lines.push('No relevant memories found.', '');
-    return;
+    return [];
   }
 
-  for (let i = 0; i < memories.length; i++) {
-    const match = memories[i];
-    lines.push(formatRelevantMemoryLine(match.event, match.score, i + 1, formatOptions));
-  }
+  let offset = lines.join('\n').length + 1;
+  return memories.map((match, index) => {
+    const block = formatRelevantMemoryLine(match.event, match.score, index + 1, formatOptions);
+    lines.push(block);
+    const end = offset + block.trimEnd().length;
+    offset += block.length + 1;
+    return end;
+  });
 }
 
 /**
@@ -3909,8 +4001,11 @@ function optionalNumberArg(value: unknown, name: string, min: number, max: numbe
   return Math.floor(parsed);
 }
 
-function applyContextPackBudget(text: string, maxChars: number | undefined): string {
-  if (maxChars === undefined || text.length <= maxChars) return text;
+function applyContextPackBudget(
+  text: string,
+  maxChars: number | undefined
+): { text: string; retainedPrefixLength: number } {
+  if (maxChars === undefined || text.length <= maxChars) return { text, retainedPrefixLength: text.length };
 
   const followUpMarker = '\n### Follow-up Lookups';
   const followUpIndex = text.indexOf(followUpMarker);
@@ -3918,26 +4013,22 @@ function applyContextPackBudget(text: string, maxChars: number | undefined): str
   const prefix = followUpIndex >= 0 ? text.slice(0, followUpIndex) : text;
   const marker = '\n\n[context-pack truncated to fit maxChars; expand with source refs for full content]\n';
   const prefixBudget = Math.max(0, maxChars - suffix.length - marker.length);
-  let trimmedPrefix = truncateTextAtLineBoundary(prefix, prefixBudget);
-  let output = `${trimmedPrefix}${marker}${suffix}`;
-
-  if (output.length > maxChars) {
-    const excess = output.length - maxChars;
-    trimmedPrefix = truncateTextAtLineBoundary(trimmedPrefix, Math.max(0, trimmedPrefix.length - excess));
-    output = `${trimmedPrefix}${marker}${suffix}`;
+  if (prefix.length <= prefixBudget) {
+    return { text: `${prefix}${marker}${suffix}`, retainedPrefixLength: prefix.length };
   }
 
-  if (output.length > maxChars) return output.slice(0, maxChars);
-  return output;
-}
-
-function truncateTextAtLineBoundary(text: string, maxChars: number): string {
-  if (maxChars <= 0) return '';
-  if (text.length <= maxChars) return text;
-  const sliced = text.slice(0, Math.max(0, maxChars - 3));
+  // Track only the surviving original prefix. The ellipsis and follow-up
+  // suffix cannot complete a budget-cut memory block.
+  const sliced = prefix.slice(0, Math.max(0, prefixBudget - 3));
   const lastLineBreak = sliced.lastIndexOf('\n');
-  const candidate = lastLineBreak > maxChars * 0.6 ? sliced.slice(0, lastLineBreak) : sliced.replace(/\s+\S*$/g, '');
-  return `${candidate.trimEnd()}...`;
+  const retained = (lastLineBreak > prefixBudget * 0.6
+    ? sliced.slice(0, lastLineBreak)
+    : sliced.replace(/\s+\S*$/g, '')).trimEnd();
+  const ellipsis = prefixBudget >= 3 ? '...' : '';
+  return {
+    text: `${retained}${ellipsis}${marker}${suffix}`.slice(0, maxChars),
+    retainedPrefixLength: retained.length
+  };
 }
 
 // Until settled (#311): every value an operation tool stores ends here.

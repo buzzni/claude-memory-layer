@@ -2131,6 +2131,70 @@ repairCommand
   });
 
 repairCommand
+  .command('supersede-event <oldId> <replacementId>')
+  .description('Preview hiding explicitly replaced evidence in the local project store')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .option('--apply', 'Hide the old event and record the replacement (default is a dry run)')
+  .action(async (oldId, replacementId, options) => {
+    const projectPath = path.resolve(options.project ?? process.cwd());
+    const projectHash = hashProjectPath(projectPath);
+    const existing = resolveExistingStore(projectHash);
+    if (existing.status !== 'existing' || !existing.storagePath) {
+      console.error('No accessible project memory store');
+      process.exitCode = 1;
+      return;
+    }
+    const dryRun = options.apply !== true;
+    const store = openPreviewableStore(existing.storagePath, dryRun);
+    try {
+      await store.supersedeEvent(projectHash, oldId, replacementId, { dryRun });
+      console.log(dryRun
+        ? 'Dry run: both events are visible in this project. Use --apply to record the replacement.'
+        : 'Recorded event replacement.');
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    } finally {
+      await store.close();
+    }
+  });
+
+repairCommand
+  .command('superseded-event <id>')
+  .description('Show a processed content preview of a superseded event and its replacement ID')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .action(async (id, options) => {
+    const projectPath = path.resolve(options.project ?? process.cwd());
+    const projectHash = hashProjectPath(projectPath);
+    const storagePath = getProjectStoragePath(projectPath);
+    const dbPath = path.join(storagePath, 'events.sqlite');
+    if (!fs.existsSync(dbPath)) {
+      console.error('No accessible project memory store');
+      process.exitCode = 1;
+      return;
+    }
+    const store = openPreviewableStore(storagePath, true);
+    try {
+      const history = await store.getSupersededEvent(projectHash, id);
+      if (!history) {
+        console.error('Superseded event not found in this project');
+        process.exitCode = 1;
+        return;
+      }
+      console.log(JSON.stringify({
+        id: history.event.id,
+        supersededBy: history.supersededBy,
+        contentPreview: sanitizeOperationString(history.event.content, 4000)
+      }, null, 2));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    } finally {
+      await store.close();
+    }
+  });
+
+repairCommand
   .command('backfill-trace-items')
   .description('Backfill typed retrieval trace items (event/lesson/rule/core) for legacy traces (dry-run by default)')
   .option('-p, --project <path>', 'Project path (defaults to cwd)')

@@ -374,15 +374,25 @@ export function extractTechnicalQueryTerms(query: string): string[] {
   return Array.from(new Set(terms.map((term) => term.toLowerCase())));
 }
 
-export function hasTechnicalTermOverlap(query: string, content: string): boolean {
+export function expandKeywordQuery(query: string, aliases: readonly string[][]): string {
+  const terms = new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+  return [query, ...new Set(aliases.flat().filter((term) => !terms.has(term)))].join(' ');
+}
+
+export function keywordConcepts(terms: string[], aliases: readonly string[][]): string[][] {
+  return [...new Set(terms.map((term) => aliases.find((group) => group.includes(term)) ?? term))]
+    .map((concept) => typeof concept === 'string' ? [concept] : concept);
+}
+
+export function hasTechnicalTermOverlap(query: string, content: string, aliases: readonly string[][] = []): boolean {
   const terms = extractTechnicalQueryTerms(query);
   if (terms.length === 0) return true;
 
   const normalizedContent = content.toLowerCase();
-  return terms.some((term) => normalizedContent.includes(term));
+  return keywordConcepts(terms, aliases).some((group) => group.some((term) => normalizedContent.includes(term)));
 }
 
-export function hasDiscriminativeTermOverlap(query: string, content: string): boolean {
+export function hasDiscriminativeTermOverlap(query: string, content: string, aliases: readonly string[][] = []): boolean {
   const queryTerms = extractDiscriminativeQueryTerms(query);
   const contentTerms = new Set(tokenizeQualityText(content));
   if (isRetrievalPrivacyDecisionQuery(query) && hasRetrievalPrivacyDecisionContent(contentTerms)) {
@@ -391,17 +401,11 @@ export function hasDiscriminativeTermOverlap(query: string, content: string): bo
   if (shouldRequireDecisionTopicOverlap(query)) {
     const topicTerms = queryTerms.filter((term) => !DECISION_TOPIC_WEAK_TERMS.has(term));
     if (topicTerms.length > 0) {
-      return topicTerms.some((term) => contentTerms.has(term));
+      return keywordConcepts(topicTerms, aliases).some((group) => group.some((term) => contentTerms.has(term)));
     }
   }
-  if (queryTerms.length < 3) return true;
-  const requiredHits = queryTerms.length >= 3 ? 2 : 1;
-  let hits = 0;
-  for (const term of queryTerms) {
-    if (contentTerms.has(term)) hits += 1;
-    if (hits >= requiredHits) return true;
-  }
-  return false;
+  const concepts = keywordConcepts(queryTerms, aliases);
+  return concepts.length < 3 || concepts.filter((group) => group.some((term) => contentTerms.has(term))).length >= 2;
 }
 
 export function shouldApplyTechnicalGuard(query: string): boolean {

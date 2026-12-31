@@ -263,6 +263,8 @@ export interface RetrievalOutcomeDiagnostics {
   topScore: number | null;
   threshold: number;
   freshnessState: 'fresh' | 'stale' | 'unknown';
+  /** Complete relevant memory blocks in the budgeted MCP result, independent of selection or adoption. */
+  contextPackDelivery?: { returnedCount: number };
   /** Injected memories per origin class (src/core/memory-origin.ts); hook traces only. */
   injectedByOrigin?: Partial<Record<MemoryOrigin, number>>;
 }
@@ -284,7 +286,11 @@ export function normalizeRetrievalOutcomeDiagnostics(
   fallbackReason: RetrievalOutcomeReason = 'unknown'
 ): RetrievalOutcomeDiagnostics {
   const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const returnedCount = (raw.contextPackDelivery as { returnedCount?: unknown } | undefined)?.returnedCount;
   return {
+    ...(typeof returnedCount === 'number' && Number.isSafeInteger(returnedCount) && returnedCount >= 0
+      ? { contextPackDelivery: { returnedCount } }
+      : {}),
     outcomeReason: RETRIEVAL_OUTCOME_REASON_SET.has(String(raw.outcomeReason))
       ? raw.outcomeReason as RetrievalOutcomeReason
       : fallbackReason,
