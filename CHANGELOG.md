@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- fix(audit): miss fewer repeated rules, and count only words the person wrote (`audit repeats --ai`)
+
 ## [2.7.0] - 2026-12-31
 
 ### Added
