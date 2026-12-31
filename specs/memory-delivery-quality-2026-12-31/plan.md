@@ -33,3 +33,8 @@
 ## 2단계 통합 검증
 
 - 완료. 기존 CI의 Vitest `unit` 프로젝트가 임시 SQLite와 실제 `handleToolCall`을 사용하는 고정 사례를 실행한다. 무제한과 1,000자 예산, 한영 혼합, 다른 프로젝트 격리, 압축, 출처 조회와 읽기 전용 trace 미기록을 검증한다. 예산으로 인한 전달 누락과 범위 유출은 별도 단언으로 검사하며 지연은 기록만 한다.
+
+## 3단계 사용법
+
+- `claude-memory-layer repair supersede-event <이전-이벤트-ID> <대체-이벤트-ID> --project /abs/project`로 확인한 근거 쌍을 연결한다. 두 이벤트 모두 해당 프로젝트의 명시적 범위를 가져야 하며 조회 가능한 상태여야 한다. 이벤트 ID는 `mem-source-ref`의 `eventId`를 사용한다.
+- `claude-memory-layer repair superseded-event <이전-이벤트-ID> --project /abs/project`로 과거 본문과 대체 ID를 확인한다. 일반 검색은 기존 격리 필터를 적용한다.

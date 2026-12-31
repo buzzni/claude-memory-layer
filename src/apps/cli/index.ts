@@ -2131,6 +2131,68 @@ repairCommand
   });
 
 repairCommand
+  .command('supersede-event <oldId> <replacementId>')
+  .description('Hide explicitly replaced evidence while retaining it in project history')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .action(async (oldId, replacementId, options) => {
+    const projectPath = path.resolve(options.project ?? process.cwd());
+    const projectHash = hashProjectPath(projectPath);
+    const existing = resolveExistingStore(projectHash);
+    if (existing.status !== 'existing' || !existing.databasePath) {
+      console.error('No accessible project memory store');
+      process.exitCode = 1;
+      return;
+    }
+    const store = new SQLiteEventStore(existing.databasePath);
+    try {
+      await store.supersedeEvent(projectHash, oldId, replacementId);
+      console.log('Recorded event replacement.');
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    } finally {
+      await store.close();
+    }
+  });
+
+repairCommand
+  .command('superseded-event <id>')
+  .description('Read an explicitly superseded event and its replacement ID')
+  .option('-p, --project <path>', 'Project path (defaults to cwd)')
+  .action(async (id, options) => {
+    const projectPath = path.resolve(options.project ?? process.cwd());
+    const projectHash = hashProjectPath(projectPath);
+    const storagePath = getProjectStoragePath(projectPath);
+    const dbPath = path.join(storagePath, 'events.sqlite');
+    if (!fs.existsSync(dbPath)) {
+      console.error('No accessible project memory store');
+      process.exitCode = 1;
+      return;
+    }
+    const store = new SQLiteEventStore(dbPath, {
+      readonly: true, snapshot: true, canonicalMemoryRoot: path.dirname(path.dirname(storagePath))
+    });
+    try {
+      const history = await store.getSupersededEvent(projectHash, id);
+      if (!history) {
+        console.error('Superseded event not found in this project');
+        process.exitCode = 1;
+        return;
+      }
+      console.log(JSON.stringify({
+        id: history.event.id,
+        supersededBy: history.supersededBy,
+        content: sanitizeOperationString(history.event.content, 4000)
+      }, null, 2));
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    } finally {
+      await store.close();
+    }
+  });
+
+repairCommand
   .command('backfill-trace-items')
   .description('Backfill typed retrieval trace items (event/lesson/rule/core) for legacy traces (dry-run by default)')
   .option('-p, --project <path>', 'Project path (defaults to cwd)')

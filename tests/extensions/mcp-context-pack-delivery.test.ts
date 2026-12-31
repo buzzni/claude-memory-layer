@@ -20,6 +20,7 @@ describe('MCP context-pack delivery on SQLite', () => {
   let home: string;
   let projectPath: string;
   let store: SQLiteEventStore;
+  const eventIds = new Map<string, string>();
   let primaryRef: string;
   let secondaryRef: string;
   let foreignRef: string;
@@ -52,7 +53,9 @@ describe('MCP context-pack delivery on SQLite', () => {
         }
       });
       expect(result.success, result.error).toBe(true);
-      return generateCitationId(result.eventId!);
+      const ref = generateCitationId(result.eventId!);
+      eventIds.set(ref, result.eventId!);
+      return ref;
     }
 
     primaryRef = await seed([
@@ -112,6 +115,29 @@ describe('MCP context-pack delivery on SQLite', () => {
       triggerType: 'context_pack',
       outcomeDiagnostics: { outcomeReason: 'selected', contextPackDelivery: { returnedCount: 2 } }
     });
+  });
+
+  it('hides only explicitly superseded evidence and retains its historical link', async () => {
+    const older = eventIds.get(secondaryRef)!;
+    const replacement = eventIds.get(primaryRef)!;
+    const projectHash = hashProjectPath(projectPath);
+
+    expect(await pack()).toContain(secondaryRef);
+    for (const invalid of [older, 'missing-id', eventIds.get(foreignRef)!]) {
+      await expect(store.supersedeEvent(projectHash, older, invalid)).rejects.toThrow();
+    }
+    expect(await store.getEvent(older)).not.toBeNull();
+    await store.supersedeEvent(projectHash, older, replacement);
+    await expect(store.supersedeEvent(projectHash, replacement, older)).rejects.toThrow();
+
+    const current = await pack();
+    expect(current).toContain(primaryRef);
+    expect(current).not.toContain(secondaryRef);
+    expect(await store.getSupersededEvent(projectHash, older)).toMatchObject({
+      event: { content: expect.stringContaining('cobalt routing 복구 rehearsal') },
+      supersededBy: replacement
+    });
+    expect(await store.getSupersededEvent(hashProjectPath(join(home, 'other')), older)).toBeNull();
   });
 
   it('keeps follow-up refs but counts only complete blocks under a small budget', async () => {
