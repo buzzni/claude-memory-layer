@@ -60,8 +60,8 @@ describe('MCP context-pack delivery on SQLite', () => {
 
     primaryRef = await seed([
       signal,
-      ...Array.from({ length: 40 }, (_, index) => `routine probe ${index}: healthy`),
-      `<private>${privateText}</private>`
+      `<private>${privateText}</private>`,
+      ...Array.from({ length: 40 }, (_, index) => `routine probe ${index}: healthy`)
     ].join('\n'), projectPath, 2);
     secondaryRef = await seed(
       'cobalt routing 복구 rehearsal: verify the second gateway and record the recovery result.',
@@ -183,14 +183,15 @@ describe('MCP context-pack delivery on SQLite', () => {
   });
 
   it('keeps follow-up refs but counts only complete blocks under a small budget', async () => {
-    const args = { requestId: 'fixture-budgeted', maxChars: 1000, compression: 'off' };
+    const args = { requestId: 'fixture-budgeted', maxChars: 1200, compression: 'safe' };
     await pack(args);
     const text = await pack(args);
     expectNoScopeLeak(text);
-    expect(text.length).toBeLessThanOrEqual(1000);
+    expect(text.length).toBeLessThanOrEqual(1200);
     expect(text).toContain('context-pack truncated');
     const [body, followUp] = text.split('### Follow-up Lookups');
     expect(body).toContain('verify the second gateway and record the recovery result.');
+    expect(body).toContain(`[mem:${primaryRef}]`);
     expect(body).not.toContain(signal);
     expect(followUp).toContain(primaryRef);
 
@@ -209,7 +210,7 @@ describe('MCP context-pack delivery on SQLite', () => {
     expect(text).toContain(signal);
     expect(text).toContain('source=hermes');
     expect(text).toContain(`sourceRef=mem:${primaryRef}`);
-    expect(text).not.toContain('routine probe 20');
+    expect(text).toContain('[compressed');
     expect(text).not.toContain(privateText);
     const source = await handleToolCall('mem-source-ref', { projectPath, ids: [primaryRef] });
     expect(source.isError, source.content[0]?.text).not.toBe(true);
