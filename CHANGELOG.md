@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.5.34] - 2026-12-31
+
+### Fixed
+
+- fix(lessons): keep lessons per project below a .claude-memory-root marker ([#366](https://github.com/buzzni/claude-memory-layer/pull/366))
+
 ## [2.5.33] - 2026-12-28
 
 ### Added
