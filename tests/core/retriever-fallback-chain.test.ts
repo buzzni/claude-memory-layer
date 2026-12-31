@@ -57,6 +57,39 @@ describe('Retriever fallback chain', () => {
     });
   });
 
+  it('keeps direct and alias hits through deep fallback without expanding the embedding query', async () => {
+    const query = 'cobalt routing recovery';
+    const direct = ev('direct', 'cobalt routing diagnostic confirms the gateway');
+    const alias = ev('alias', '우회로 경로 diagnostic confirms the gateway');
+    const duplicateConcept = ev('duplicate', '우회로 failover diagnostic confirms the gateway');
+    const rows = [direct, alias, duplicateConcept];
+    const embedded: string[] = [];
+    const retriever = new Retriever({
+      async keywordSearch() { return rows.map(event => ({ event, rank: 0 })); },
+      async getRecentEvents() { return []; },
+      async getEvent(id: string) { return rows.find(event => event.id === id) ?? null; },
+      async getSessionEvents() { return []; }
+    } as any, { async search() { return []; } } as any, {
+      async embed(text: string) {
+        embedded.push(text);
+        return { vector: [0.1, 0.2] };
+      }
+    } as any, new Matcher({ suggestionThreshold: 1 }));
+
+    const result = await retriever.retrieve(query, {
+      strategy: 'auto',
+      keywordAliases: [['cobalt', '우회로', 'failover'], ['routing', '경로'], ['recovery', '복구']],
+      retrievalMode: 'event',
+      topK: 3,
+      includeSessionContext: false
+    });
+
+    expect(result.fallbackTrace).toContain('fallback:deep');
+    expect(embedded.length).toBeGreaterThan(0);
+    expect(embedded.every(text => text === query)).toBe(true);
+    expect(result.memories.map(({ event }) => event.id)).toEqual(['direct', 'alias']);
+  });
+
   it('classifies a fully exhausted zero-hit chain without forcing a result', async () => {
     const fakeEventStore = {
       async keywordSearch() { return []; },

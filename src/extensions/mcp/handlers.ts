@@ -89,6 +89,8 @@ import { SharedMemoryActorAdapter } from '../shared-memory/shared-memory-actor-a
 import { resolveSharedMemoryStoragePath } from '../../services/memory-service-config.js';
 import { DEFAULT_EMBEDDING_MODEL } from '../../extensions/vector/embedder.js';
 import {
+  expandKeywordQuery,
+  keywordConcepts,
   isGenericContinuationQuery,
   isLowSignalContextContent
 } from '../../core/retrieval-quality.js';
@@ -2371,7 +2373,7 @@ async function retrieveMcpMemories(
   const fetchTopK = Math.max(options.topK, options.fetchTopK ?? options.topK);
 
   const keywordAliases = readProjectSearchAliases(options.projectPath, query);
-  const keywordQuery = keywordAliases.length ? [query, ...keywordAliases].join(' ') : query;
+  const keywordQuery = keywordAliases.length ? expandKeywordQuery(query, keywordAliases) : query;
 
   const scopedKeywordCandidates = (candidates: ContextPackMemory[]) => keywordAliases.length
     ? candidates.filter(({ event }) => !eventBelongsToDifferentProject(event, options.projectPath))
@@ -2382,7 +2384,7 @@ async function retrieveMcpMemories(
   // lane, so the hybrid path can no longer return them at all.
   if (options.eventType === 'tool_observation') {
     const candidates = options.sessionId
-      ? rankSessionKeywordMatches(keywordQuery, await memoryService.getSessionHistory(options.sessionId), fetchTopK)
+      ? rankSessionKeywordMatches(query, await memoryService.getSessionHistory(options.sessionId), fetchTopK, keywordAliases)
       : await memoryService.keywordSearch(keywordQuery, { topK: fetchTopK, includeToolObservations: true });
     const memories = selectMcpMemoryResults(scopedKeywordCandidates(candidates), options.topK, options.eventType);
     return {
@@ -2436,9 +2438,10 @@ async function retrieveMcpMemories(
     try {
       const candidates = options.sessionId
         ? rankSessionKeywordMatches(
-          keywordQuery,
+          query,
           await memoryService.getSessionHistory(options.sessionId),
-          fetchTopK
+          fetchTopK,
+          keywordAliases
         )
         : await memoryService.keywordSearch(keywordQuery, { topK: fetchTopK });
       const memories = selectMcpMemoryResults(scopedKeywordCandidates(candidates), options.topK, options.eventType);
@@ -2586,13 +2589,14 @@ function isVectorSchemaMismatchError(error: unknown): boolean {
 function rankSessionKeywordMatches(
   query: string,
   events: MemoryEvent[],
-  topK: number
+  topK: number,
+  aliases: string[][]
 ): ContextPackMemory[] {
-  const queryTokens = tokenizeKeywordQuery(query);
-  if (queryTokens.length === 0) return [];
+  const concepts = keywordConcepts(tokenizeKeywordQuery(query), aliases);
+  if (concepts.length === 0) return [];
 
   return events
-    .map((event) => ({ event, score: scoreKeywordMatch(event.content, queryTokens) }))
+    .map((event) => ({ event, score: scoreKeywordMatch(event.content, concepts) }))
     .filter((match) => match.score > 0)
     .sort((a, b) => b.score - a.score || b.event.timestamp.getTime() - a.event.timestamp.getTime())
     .slice(0, topK);
@@ -2608,10 +2612,10 @@ function tokenizeKeywordQuery(value: string): string[] {
   ));
 }
 
-function scoreKeywordMatch(content: string, queryTokens: string[]): number {
+function scoreKeywordMatch(content: string, concepts: string[][]): number {
   const haystack = content.toLowerCase();
-  const hits = queryTokens.filter((token) => haystack.includes(token)).length;
-  return hits / queryTokens.length;
+  const hits = concepts.filter((group) => group.some((term) => haystack.includes(term))).length;
+  return hits / concepts.length;
 }
 
 async function handleMemTimeline(memoryService: MemoryService, args: Record<string, unknown>): Promise<ToolResult> {

@@ -171,6 +171,17 @@ describe('MCP context-pack delivery on SQLite', () => {
       .toMatchObject({ queryText: '우회로' });
   });
 
+  it('keeps direct and translated results when three alias groups match', async () => {
+    writeFileSync(join(getProjectStoragePath(projectPath), 'search-aliases.json'), JSON.stringify([
+      ['cobalt', '우회로', 'failover'], ['routing', '경로'], ['복구', 'recovery']
+    ]));
+    for (const query of ['cobalt', 'cobalt 경로 recovery', '우회로 경로 recovery']) {
+      const text = await pack({ query });
+      expectNoScopeLeak(text);
+      expect(text, query).toContain(primaryRef);
+    }
+  });
+
   it('keeps follow-up refs but counts only complete blocks under a small budget', async () => {
     const args = { requestId: 'fixture-budgeted', maxChars: 1000, compression: 'off' };
     await pack(args);

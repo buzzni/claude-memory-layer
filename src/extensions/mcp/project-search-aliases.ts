@@ -10,7 +10,7 @@ const MAX_EXPANSIONS = 8;
 const ALIAS = /^[\p{L}\p{N}]{2,40}$/u;
 
 /** Only the canonical local project storage directory can opt in. */
-export function readProjectSearchAliases(projectPath: string | undefined, query: string): string[] {
+export function readProjectSearchAliases(projectPath: string | undefined, query: string): string[][] {
   if (!projectPath) return [];
   const terms = new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu));
   if (terms.size === 0) return [];
@@ -34,16 +34,23 @@ export function readProjectSearchAliases(projectPath: string | undefined, query:
       if (!Array.isArray(groups) || groups.length > MAX_GROUPS) return [];
 
       const aliases = new Set<string>();
+      let concepts: string[][] = [];
       for (const group of groups) {
         if (!Array.isArray(group) || group.length < 2 || group.length > MAX_GROUP_SIZE
           || !group.every((term) => typeof term === 'string' && ALIAS.test(term))) return [];
         const normalized = group.map((term: string) => term.toLowerCase());
         if (!normalized.some((term: string) => terms.has(term))) continue;
-        for (const term of normalized) {
-          if (!terms.has(term) && aliases.size < MAX_EXPANSIONS) aliases.add(term);
-        }
+        const accepted = normalized.filter((term: string) => {
+          if (terms.has(term) || aliases.has(term)) return true;
+          if (aliases.size >= MAX_EXPANSIONS) return false;
+          aliases.add(term);
+          return true;
+        });
+        const overlapping = concepts.filter((concept) => concept.some((term) => accepted.includes(term)));
+        concepts = concepts.filter((concept) => !overlapping.includes(concept));
+        concepts.push([...new Set<string>([...accepted, ...overlapping.flat()])]);
       }
-      return [...aliases];
+      return concepts.filter((concept) => concept.length > 1);
     } finally {
       closeSync(fd);
     }

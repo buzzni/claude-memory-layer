@@ -26,6 +26,8 @@ import {
   isStaleOrSupersededContent,
   buildRetrievalQualityQuery,
   hasDiscriminativeTermOverlap,
+  expandKeywordQuery,
+  keywordConcepts,
   shouldApplyTechnicalGuard
 } from './retrieval-quality.js';
 import {
@@ -122,7 +124,7 @@ export interface RetrievalOptions {
     maxPenalty?: number;
   };
   intentRewrite?: boolean;
-  keywordAliases?: string[];
+  keywordAliases?: string[][];
   graphHop?: {
     enabled?: boolean;
     maxHops?: number;
@@ -293,6 +295,7 @@ export class Retriever {
       facets: opts.facets
     });
     fallbackTrace.push(`stage:primary:${primaryStrategy}`);
+    const aliasFastStage = primaryStrategy === 'fast' && opts.keywordAliases?.length ? current : undefined;
 
     // Stage 2: deep fallback
     if (fallbackEnabled && this.shouldFallback(current.matchResult, current.results) && primaryStrategy !== 'deep') {
@@ -389,6 +392,23 @@ export class Retriever {
       fallbackTrace.push('fallback:summary');
     }
 
+    if (aliasFastStage?.results.length && current !== aliasFastStage) {
+      const fastIds = new Set(aliasFastStage.results.map((result) => result.eventId));
+      const results = [...aliasFastStage.results, ...current.results.filter((result) => !fastIds.has(result.eventId))]
+        .slice(0, opts.topK);
+      current = {
+        ...current,
+        results,
+        candidateResults: this.mergeResults(aliasFastStage.candidateResults, current.candidateResults, Math.max(opts.topK * 3, 20)),
+        matchResult: this.matcher.matchSearchResults(results, () => 0),
+        diagnostics: {
+          ...current.diagnostics,
+          laneCandidateCounts: { ...current.diagnostics.laneCandidateCounts, keyword: aliasFastStage.diagnostics.laneCandidateCounts.keyword },
+          topScore: results[0]?.score ?? null
+        }
+      };
+    }
+
     const selectedResults = current.results.slice(0, opts.topK).filter((result) => {
       if (current.matchResult.confidence !== 'none') return true;
       if (isLowConfidenceContextFallbackQuery(query)) {
@@ -465,7 +485,7 @@ export class Retriever {
     query: string,
     input: {
       qualityQuery?: string;
-      keywordAliases?: string[];
+      keywordAliases?: string[][];
       strategy: RetrievalStrategy;
       topK: number;
       minScore: number;
@@ -496,10 +516,9 @@ export class Retriever {
     diagnostics: StageOutcomeDiagnostics;
   }> {
     const aliases = input.strategy === 'fast' ? input.keywordAliases : undefined;
-    const matchQuery = aliases?.length ? [query, ...aliases].join(' ') : query;
     const qualityQuery = input.qualityQuery ?? query;
-    const searchQuery = aliases?.length ? [qualityQuery, ...aliases].join(' ') : qualityQuery;
-    let rerankQuery = searchQuery;
+    const searchQuery = aliases?.length ? expandKeywordQuery(qualityQuery, aliases) : qualityQuery;
+    let rerankQuery = qualityQuery;
     let effectiveQueryText: string | undefined;
     let queryRewriteKind: string | undefined;
     let initialResults = await this.searchByStrategy(searchQuery, {
@@ -552,7 +571,7 @@ export class Retriever {
     const visibleResults = withoutSession(expandedResults, input.excludeSessionId);
 
     const rerankedResults = input.rerankWithKeyword
-      ? this.rerankByKeywordOverlap(visibleResults, rerankQuery, input.rerankWeights, input.decayPolicy)
+      ? this.rerankByKeywordOverlap(visibleResults, rerankQuery, input.rerankWeights, input.decayPolicy, aliases)
       : visibleResults;
 
     const filtered = await this.applyScopeFilters(rerankedResults, {
@@ -564,7 +583,7 @@ export class Retriever {
     });
     const qualityFiltered = this.applyQualityFilters(filtered, {
       query,
-      matchQuery,
+      keywordAliases: aliases,
       minScore: input.minScore
     });
     const top = qualityFiltered.slice(0, input.topK);
@@ -588,7 +607,7 @@ export class Retriever {
 
   private applyQualityFilters(
     results: DebuggableSearchResult[],
-    options: { query: string; matchQuery?: string; minScore: number }
+    options: { query: string; keywordAliases?: string[][]; minScore: number }
   ): DebuggableSearchResult[] {
     let filtered = [...results];
 
@@ -599,12 +618,12 @@ export class Retriever {
     filtered = filtered.filter((result) => !isLowSignalContextContent(result.content));
 
     filtered = filtered.filter((result) =>
-      this.isGraphPathResult(result) || hasDiscriminativeTermOverlap(options.matchQuery ?? options.query, result.content)
+      this.isGraphPathResult(result) || hasDiscriminativeTermOverlap(options.query, result.content, options.keywordAliases)
     );
 
     if (shouldApplyTechnicalGuard(options.query)) {
       filtered = filtered.filter((result) =>
-        this.isGraphPathResult(result) || hasTechnicalTermOverlap(options.matchQuery ?? options.query, result.content)
+        this.isGraphPathResult(result) || hasTechnicalTermOverlap(options.query, result.content, options.keywordAliases)
       );
     }
 
@@ -1025,9 +1044,11 @@ export class Retriever {
     results: SearchResult[],
     query: string,
     weights?: { semantic?: number; lexical?: number; recency?: number },
-    decayPolicy?: { enabled?: boolean; windowDays?: number; maxPenalty?: number }
+    decayPolicy?: { enabled?: boolean; windowDays?: number; maxPenalty?: number },
+    aliases?: string[][]
   ): SearchResult[] {
     const q = this.tokenize(query);
+    const concepts = aliases?.length ? keywordConcepts(q, aliases.map((group) => this.tokenize(group.join(' ')))) : undefined;
     const now = Date.now();
 
     const sw = Math.max(0, weights?.semantic ?? 0.7);
@@ -1041,7 +1062,10 @@ export class Retriever {
 
     return [...results]
       .map((r) => {
-        const overlap = this.keywordOverlap(q, this.tokenize(r.content));
+        const contentTokens = this.tokenize(r.content);
+        const overlap = concepts?.length
+          ? concepts.filter((group) => group.some((term) => contentTokens.includes(term))).length / concepts.length
+          : this.keywordOverlap(q, contentTokens);
         const recencyDays = Math.max(0, (now - new Date(r.timestamp).getTime()) / (1000 * 60 * 60 * 24));
         const recency = Math.max(0, 1 - recencyDays / decayWindow);
         let blended = (r.score * sw + overlap * lw + recency * rw) / total;
