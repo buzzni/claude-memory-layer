@@ -135,6 +135,21 @@ export class CheckpointRepository {
     return sqliteAll<MemoryCheckpointRow>(this.db, sql, params).map(rowToCheckpoint);
   }
 
+  latestForHandoff(projectHash: string, now: Date): MemoryCheckpoint | null {
+    const row = sqliteGet<MemoryCheckpointRow>(
+      this.db,
+      `SELECT * FROM memory_checkpoints
+       WHERE project_hash = ? AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY created_at DESC,
+         CASE WHEN json_extract(CASE WHEN json_valid(state_json) THEN state_json ELSE '{}' END, '$.kind')
+           = 'pre_compact' THEN 0 ELSE 1 END,
+         rowid DESC
+       LIMIT 1`,
+      [projectHash, now.toISOString()]
+    );
+    return row ? rowToCheckpoint(row) : null;
+  }
+
   get(checkpointId: string): MemoryCheckpoint | null {
     const row = sqliteGet<MemoryCheckpointRow>(this.db, `SELECT * FROM memory_checkpoints WHERE checkpoint_id = ?`, [checkpointId]);
     return row ? rowToCheckpoint(row) : null;

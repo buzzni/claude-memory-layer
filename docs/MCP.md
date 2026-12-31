@@ -77,7 +77,7 @@ Only `mem-import-latest` with `processEmbeddings=true` and `mem-context-pack` wi
 
 ## Read-only mode
 
-For lookups from a write-restricted sandbox, set `CLAUDE_MEMORY_MCP_READ_ONLY=1` in the `env` of the MCP server entry. It is also used when a host that owns automatic recall passes `CLAUDE_MEMORY_RECALL_OWNER=host`. From the selected profile it exposes only `mem-context-pack`, `mem-search`, `mem-timeline`, `mem-details`, `mem-project-timeline`, `mem-source-ref`, `mem-stats`, `mem-lesson-get`, `mem-lesson-list` and `external-market-context`. Other tools, and an explicit freshness refresh (`mem-context-pack` with `refreshLatest=true`), are rejected with a `read_only_runtime` error.
+For lookups from a write-restricted sandbox, set `CLAUDE_MEMORY_MCP_READ_ONLY=1` in the `env` of the MCP server entry. It is also used when a host that owns automatic recall passes `CLAUDE_MEMORY_RECALL_OWNER=host`. From the selected profile it exposes only `mem-context-pack`, `mem-handoff`, `mem-search`, `mem-timeline`, `mem-details`, `mem-project-timeline`, `mem-source-ref`, `mem-stats`, `mem-lesson-get`, `mem-lesson-list` and `external-market-context`. Other tools, and an explicit freshness refresh (`mem-context-pack` with `refreshLatest=true`), are rejected with a `read_only_runtime` error.
 
 Lookups in this mode use a temporary SQLite snapshot and lexical search. The server does not initialize the semantic model or vectors itself, does not import automatically and does not record lookup telemetry, so semantic search quality and usage counts differ. `mem-search` and `mem-context-pack` can still get semantic results from a semantic daemon that is **already running** (the one the hooks start): when the call has an absolute `projectPath` and no `sessionId` filter, the daemon's semantic hits are merged ahead of the lexical results. With a `sessionId` filter, without an absolute `projectPath`, or when no daemon is running, the lookup stays lexical; the server never starts a daemon. `mem-stats` reads counts from an existing vector index read-only. `mem-context-pack` with `refreshLatest=false` also works without model initialization. The process still needs permission to read the memory files and to write a temporary directory outside the canonical memory; this setting does not grant sandbox permissions. A snapshot taken during a concurrent checkpoint can miss the latest data; if freshness matters, repeat the lookup or import and query from a writable runtime.
 
@@ -96,6 +96,7 @@ Most project-scoped tools accept or require `projectPath`. Mutating tools requir
 | operations | `mem-import-latest` | Bounded import of the latest Claude Code/Codex/Hermes sessions before retrieving context (mutates memory) |
 | | `mem-facet-query` / `mem-facet-tag` | Query / tag project-scoped facets |
 | | `mem-action-list` / `mem-action-update` | List / update actions |
+| | `mem-handoff` | Read the latest usable checkpoint and up to five unfinished actions from a snapshot. Requires an absolute projectPath. |
 | | `mem-frontier` | Next and blocked actions, checkpoints and safe resume hints |
 | | `mem-checkpoint-create` / `mem-checkpoint-list` | Resumable checkpoints |
 | | `mem-retention-audit` | Dry-run retention governance audit |
@@ -136,3 +137,26 @@ This is most useful when Hermes, Codex and Claude Code share the same project-sc
 | `CLAUDE_MEMORY_LESSON_TIMEOUT_MS` | `120000` | Extraction timeout per group |
 
 Each call extracts at most 3 new (uncached) groups. The remaining groups are reported in the response's `extraction` stats and `note`; calling again skips the cached groups and continues.
+
+## Inspecting context delivery
+
+In a writable runtime, compare a context-pack trace's `selectedCount` with
+`outcomeDiagnostics.contextPackDelivery.returnedCount`. The latter counts complete
+rendered memory blocks after trimming. A follow-up link alone does not count.
+Older traces lack this field. Neither count proves the model used the memory.
+
+## Project search aliases
+
+To opt in, place `search-aliases.json` in the local
+`~/.claude-code/memory/projects/<project-hash>/` directory. For example,
+`[["우회로","failover"],["복구","recovery"]]` expands exact terms in either
+direction for MCP keyword retrieval. Include Korean particles explicitly if needed (e.g. 우회로를 does not match 우회로). Use 2–8 alphanumeric terms of 2–40
+characters per group, up to 64 groups and 16 KiB. At most eight terms are
+added. Invalid files, symlinks and group- or world-writable paths are ignored.
+
+## Resuming work
+
+Call `mem-handoff` with `{"projectPath":"/absolute/project"}` in the operations
+or all profile. It selects the newest valid checkpoint, preferring a pre-compaction
+checkpoint on a tie. A missing store or checkpoint gives an empty
+result. Use the returned source IDs to verify the context before resuming.

@@ -5814,6 +5814,56 @@ export class SQLiteEventStore {
     return (sqliteRun(this.db, `UPDATE events SET metadata = ? WHERE id = ?`, [JSON.stringify(metadata), eventId]).changes || 0) > 0;
   }
 
+  async getSupersededEvent(projectHash: string, id: string): Promise<{
+    event: MemoryEvent;
+    supersededBy: string;
+  } | null> {
+    const event = await this.getEvent(id, { includeQuarantined: true });
+    const quarantine = event?.metadata?.quarantine;
+    if (!event || metadataProjectHash(event.metadata) !== projectHash
+      || !isRecord(quarantine) || quarantine.status !== 'active'
+      || quarantine.category !== 'superseded' || typeof quarantine.supersededBy !== 'string') {
+      return null;
+    }
+    return { event, supersededBy: quarantine.supersededBy };
+  }
+
+  /** Validate an explicit replacement and, unless previewing, hide the old event. */
+  async supersedeEvent(
+    projectHash: string,
+    oldId: string,
+    replacementId: string,
+    { dryRun = false }: { dryRun?: boolean } = {}
+  ): Promise<void> {
+    if (!oldId || !replacementId || oldId === replacementId) {
+      throw new Error('Two distinct event IDs are required');
+    }
+    await this.initialize();
+    const validate = () => {
+      const metadataFor = (id: string) => {
+        const row = sqliteGet<{ metadata: unknown }>(this.db, 'SELECT metadata FROM events WHERE id = ?', [id]);
+        const metadata = safeParseMetadataValue(row?.metadata);
+        if (!metadata || metadataProjectHash(metadata) !== projectHash) {
+          throw new Error('Both events must have explicit scope in the selected project');
+        }
+        return metadata;
+      };
+      const older = metadataFor(oldId);
+      const replacement = metadataFor(replacementId);
+      if (isActiveQuarantinedMetadata(older) || isActiveQuarantinedMetadata(replacement)) {
+        throw new Error('Both events must be visible');
+      }
+    };
+    if (dryRun) {
+      validate();
+      return;
+    }
+    this.runInImmediateTransaction(() => {
+      validate();
+      this.supersedeEventsSync([oldId], replacementId, new Date().toISOString());
+    });
+  }
+
   /**
    * Transaction held: hides events a newer one replaces from every read path, by setting
    * the quarantine status those paths already filter on, under its own category. Not a

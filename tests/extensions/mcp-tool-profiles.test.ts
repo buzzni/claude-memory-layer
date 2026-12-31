@@ -82,11 +82,12 @@ function serializedStats(value: unknown) {
 }
 
 describe('MCP tool registry and profiles', () => {
-  it('preserves the exact pre-profile all schema baseline', () => {
+  it('preserves the schema baseline for existing tools', () => {
     expect(compatibilityTools).toBe(tools);
-    expect(tools.map((tool) => tool.name)).toEqual(ALL_BASELINE.names);
-    expect(tools).toHaveLength(ALL_BASELINE.count);
-    expect(serializedStats(tools)).toEqual({
+    const existing = tools.filter((tool) => tool.name !== 'mem-handoff');
+    expect(existing.map((tool) => tool.name)).toEqual(ALL_BASELINE.names);
+    expect(existing).toHaveLength(ALL_BASELINE.count);
+    expect(serializedStats(existing)).toEqual({
       bytes: ALL_BASELINE.bytes,
       sha256: ALL_BASELINE.sha256
     });
@@ -96,12 +97,20 @@ describe('MCP tool registry and profiles', () => {
   it('owns every definition with one bounded handler and no duplicate names', () => {
     const names = mcpToolRegistry.map((entry) => entry.tool.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toEqual(ALL_BASELINE.names);
+    expect(names).toEqual(tools.map((tool) => tool.name));
     for (const entry of mcpToolRegistry) {
       expect(entry.profiles).toContain('all');
       expect(entry.handler).toBeTypeOf('function');
       expect(getMcpToolRegistration(entry.tool.name)).toBe(entry);
     }
+  });
+
+  it('registers handoff as a read-only operation', () => {
+    expect(getMcpToolRegistration('mem-handoff')).toMatchObject({
+      profiles: ['operations', 'all'],
+      mutation: { kind: 'read_only' },
+      tool: { inputSchema: { required: ['projectPath'] } }
+    });
   });
 
   it('rejects cross-domain dispatch before reaching compatibility logic', async () => {

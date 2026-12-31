@@ -123,6 +123,28 @@ claude-memory-layer market-context --company 삼성전자 --dart-corp-code 00126
 
 Context injected by the hooks and MCP results cite memories as `[mem:…]`. The CLI `expand` and `source` commands take the `id:` from `search --disclosure` output; to resolve a `mem:` citation, use the MCP `mem-source-ref` or `mem-details` tool.
 
+## Supersede an event
+
+These commands operate on the local project memory store. Use the `eventId` from
+`mem-source-ref`. The default preview validates that both IDs are distinct,
+visible, and explicitly scoped to the selected project. It leaves the project
+store untouched.
+
+```bash
+claude-memory-layer repair supersede-event <oldId> <replacementId> --project /path/to/project
+claude-memory-layer repair supersede-event <oldId> <replacementId> --project /path/to/project --apply
+claude-memory-layer repair superseded-event <oldId> --project /path/to/project
+```
+
+With `--apply`, the CLI revalidates both events, hides the old event from
+normal retrieval, and records the replacement ID in the local governance audit.
+The original stored event content is preserved. Deleting the replacement does
+not automatically restore the old event.
+
+The history command prints the old event ID, the recorded replacement ID, and
+`contentPreview`. The preview masks sensitive values and local paths, normalizes
+whitespace, and is limited to 4,000 characters.
+
 ## Forget
 
 Pick exactly one of an event id, `--session <id>` or `--before <date>`; giving more than one exits 1. Without `--confirm` the command only previews what matches.
