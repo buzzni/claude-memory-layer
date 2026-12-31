@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-31
+
+### Added
+
+- Track context delivery and improve project memory recall and handoff ([#367](https://github.com/buzzni/claude-memory-layer/pull/367))
+
 ## [2.5.34] - 2026-12-31
 
 ### Fixed
@@ -249,7 +255,8 @@
 - refactor(core): unify harness boilerplate detection into one anchored marker list (T9) ([#129](https://github.com/buzzni/claude-memory-layer/pull/129))
 - chore(release): guard and auto-sync plugin manifest version ([#118](https://github.com/buzzni/claude-memory-layer/pull/118))
 
-[Unreleased]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.29...HEAD
+[Unreleased]: https://github.com/buzzni/claude-memory-layer/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.34...v2.6.0
 [2.5.29]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.28...v2.5.29
 [2.5.19]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.18...v2.5.19
 [2.5.12]: https://github.com/buzzni/claude-memory-layer/compare/v2.5.11...v2.5.12
