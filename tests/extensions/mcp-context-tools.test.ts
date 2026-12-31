@@ -1680,6 +1680,15 @@ describe('MCP project context tools', () => {
     expect(text).not.toContain('<command-name>');
     expect(text).not.toContain('Using model opus');
     expect(text).not.toContain('<environment_context>');
+
+    const limited = await handleToolCall('mem-context-pack', {
+      projectPath: '/repo/app', query: '다음 추천작업은 뭐야?', maxChars: 1000,
+      topK: 3, recentLimit: 10, sessionLimit: 2
+    });
+    expect(textOf(limited)).toContain('context-pack truncated');
+    expect(mocks.projectService.recordQueryTrace).toHaveBeenLastCalledWith(expect.objectContaining({
+      outcomeDiagnostics: expect.objectContaining({ contextPackDelivery: { returnedCount: 0 } })
+    }));
   });
 
   it('keeps generic continuation timeline scoped to the latest work block', async () => {
