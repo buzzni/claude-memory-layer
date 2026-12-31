@@ -150,13 +150,13 @@ Older traces lack this field. Neither count proves the model used the memory.
 To opt in, place `search-aliases.json` in the local
 `~/.claude-code/memory/projects/<project-hash>/` directory. For example,
 `[["우회로","failover"],["복구","recovery"]]` expands exact terms in either
-direction for MCP keyword retrieval. Use 2–8 alphanumeric terms of 2–40
+direction for MCP keyword retrieval. Include Korean particles explicitly if needed (e.g. 우회로를 does not match 우회로). Use 2–8 alphanumeric terms of 2–40
 characters per group, up to 64 groups and 16 KiB. At most eight terms are
 added. Invalid files, symlinks and group- or world-writable paths are ignored.
 
 ## Resuming work
 
 Call `mem-handoff` with `{"projectPath":"/absolute/project"}` in the operations
-or all profile. It prefers an unexpired pre-compaction checkpoint and falls
-back to another valid checkpoint. A missing store or checkpoint gives an empty
+or all profile. It selects the newest valid checkpoint, preferring a pre-compaction
+checkpoint on a tie. A missing store or checkpoint gives an empty
 result. Use the returned source IDs to verify the context before resuming.
