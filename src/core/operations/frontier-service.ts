@@ -102,6 +102,19 @@ export class FrontierService {
 
   async rank(input: unknown): Promise<FrontierItem[]> {
     const parsed = FrontierRankInputSchema.parse(input);
+    return this.rankCandidates(parsed).slice(0, parsed.limit);
+  }
+
+  rankForHandoff(projectHash: string, now: Date): { unfinished: FrontierItem[]; nextAction: FrontierItem | null } {
+    const ranked = this.rankCandidates({ projectHash, now, includeBlocked: false });
+    return {
+      unfinished: ranked.slice(0, 5),
+      nextAction: ranked.find(({ action, reasons }) =>
+        action.status !== 'blocked' && !reasons.some((reason) => /^active_lease:|^blocked_by:/.test(reason))) ?? null
+    };
+  }
+
+  private rankCandidates(parsed: Omit<FrontierRankInput, 'limit'>): FrontierItem[] {
     const now = parsed.now ?? new Date();
     const actions = this.listCandidateActions(parsed.projectHash);
     if (actions.length === 0) return [];
@@ -125,8 +138,7 @@ export class FrontierService {
       .sort((left, right) => {
         if (right.score !== left.score) return right.score - left.score;
         return right.action.updatedAt.getTime() - left.action.updatedAt.getTime();
-      })
-      .slice(0, parsed.limit);
+      });
   }
 
   private listCandidateActions(projectHash: string): MemoryAction[] {

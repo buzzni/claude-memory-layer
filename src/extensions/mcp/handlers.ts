@@ -26,7 +26,7 @@ import {
   MemoryStoreResolutionError,
   type ReadOnlyDiagnosticsService
 } from '../../services/read-only-diagnostics-service.js';
-import { SQLiteEventStore } from '../../core/sqlite-event-store.js';
+import { SQLiteEventStore, notActiveQuarantinedSql } from '../../core/sqlite-event-store.js';
 import { createSharedEventStore } from '../../core/shared-event-store.js';
 import { createSharedStore, type SharedActorIdentity } from '../../core/shared-store.js';
 import { EntityRepo } from '../../core/entity-repo.js';
@@ -891,16 +891,29 @@ async function handleMemHandoff(args: Record<string, unknown>): Promise<ToolResu
       const preCompact = saved.stateJson.kind === 'pre_compact';
       const frontierTables = ['memory_actions', 'memory_action_edges', 'memory_leases', 'memory_facets'];
       const frontier = frontierTables.every((table) => tables.has(table))
-        ? await new FrontierService(db).rank({ projectHash, now, limit: 5 })
-        : [];
-      const unfinished = frontier.map(({ action, sourceRefs }) => ({
+        ? new FrontierService(db).rankForHandoff(projectHash, now)
+        : { unfinished: [], nextAction: null };
+      const formatAction = ({ action, sourceRefs }: (typeof frontier.unfinished)[number]) => ({
         actionId: sanitizeOperationString(action.actionId, 120),
         title: sanitizeOperationString(action.title, 160),
         status: action.status,
         sourceRefs: compactStringArray(sourceRefs, 3, 120)
-      }));
-      const nextIndex = frontier.findIndex(({ action, reasons }) =>
-        action.status !== 'blocked' && !reasons.some((reason) => /^active_lease:|^blocked_by:/.test(reason)));
+      });
+      const sources = preCompact && saved.sourceEventIds.length && saved.sessionId && tables.has('events')
+        ? sqliteAll<{ id: string; event_type: string; metadata: string; content: string }>(db,
+          `SELECT id, event_type, metadata, content FROM events
+           WHERE session_id = ? AND id IN (SELECT value FROM json_each(?))
+             AND json_valid(metadata) AND ${notActiveQuarantinedSql()}`,
+          [saved.sessionId, JSON.stringify(saved.sourceEventIds)])
+        : [];
+      const visible = new Map(sources.filter(({ metadata, content }) => {
+        const parsed: unknown = JSON.parse(metadata);
+        return isPlainRecord(parsed) && !eventBelongsToDifferentProject({ metadata: parsed, content }, projectPath);
+      }).map(({ id, event_type }) => [id, event_type]));
+      // PreCompact stores the response ID after its prompt IDs.
+      const responseId = saved.sourceEventIds.at(-1);
+      const responseVisible = responseId !== undefined && visible.get(responseId) === 'agent_response'
+        && saved.sourceEventIds.every((id) => visible.has(id)) && saved.sourceEventIds.indexOf(responseId) < 5;
       return {
         ...empty,
         checkpoint: {
@@ -911,12 +924,12 @@ async function handleMemHandoff(args: Record<string, unknown>): Promise<ToolResu
           title: sanitizeOperationString(saved.title, 160),
           summary: sanitizeOperationString(saved.summary, 360),
           sourceEventIds: compactStringArray(saved.sourceEventIds, 5, 120),
-          ...(preCompact && typeof saved.stateJson.lastResponse === 'string'
+          ...(responseVisible && typeof saved.stateJson.lastResponse === 'string'
             ? { lastResponse: sanitizeOperationString(saved.stateJson.lastResponse, 360) }
             : {})
         },
-        unfinished,
-        nextAction: unfinished[nextIndex] ?? null
+        unfinished: frontier.unfinished.map(formatAction),
+        nextAction: frontier.nextAction ? formatAction(frontier.nextAction) : null
       };
     });
     return jsonResult(handoff);
@@ -3454,7 +3467,7 @@ function shouldShowContextPackMemory(memory: ContextPackMemory, options: Context
   return memory.score >= GENERIC_STALE_MEMORY_MIN_SCORE;
 }
 
-function eventBelongsToDifferentProject(event: MemoryEvent, projectPath?: string): boolean {
+function eventBelongsToDifferentProject(event: Pick<MemoryEvent, 'metadata' | 'content'>, projectPath?: string): boolean {
   if (!projectPath) return false;
   const metadata = event.metadata || {};
   const metadataProjectRefs = metadataProjectReferenceValues(metadata);

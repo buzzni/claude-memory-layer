@@ -140,10 +140,10 @@ export class CheckpointRepository {
       this.db,
       `SELECT * FROM memory_checkpoints
        WHERE project_hash = ? AND (expires_at IS NULL OR expires_at > ?)
-       ORDER BY
+       ORDER BY created_at DESC,
          CASE WHEN json_extract(CASE WHEN json_valid(state_json) THEN state_json ELSE '{}' END, '$.kind')
            = 'pre_compact' THEN 0 ELSE 1 END,
-         created_at DESC, rowid DESC
+         rowid DESC
        LIMIT 1`,
       [projectHash, now.toISOString()]
     );

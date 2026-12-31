@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Embedder } from '../../src/core/embedder.js';
 import { generateCitationId } from '../../src/core/citation-generator.js';
 import { VectorStore } from '../../src/core/vector-store.js';
+import { sqliteRun } from '../../src/core/sqlite-wrapper.js';
 import { SQLiteEventStore } from '../../src/core/sqlite-event-store.js';
 import { ActionRepository } from '../../src/core/operations/action-repository.js';
 import { CheckpointRepository } from '../../src/core/operations/checkpoint-repository.js';
@@ -153,7 +154,7 @@ describe('sandboxed direct MCP reads', () => {
     expect(readdirSync(f.snapshots)).toEqual([]);
   });
 
-  it('reads bounded handoff from the WAL, preferring pre-compaction and isolating project rows', async () => {
+  it('reads handoff from the WAL and finds the next action beyond the first five', async () => {
     const f = await fixture();
     const db = f.store.getDatabase();
     const checkpoints = new CheckpointRepository(db);
@@ -161,7 +162,12 @@ describe('sandboxed direct MCP reads', () => {
     const local = { projectHash: f.projectHash, sessionId: 'fixture-session' };
     const foreign = { projectHash: hashProjectPath(join(f.root, 'foreign')), sessionId: 'foreign-session' };
     const pending = await actions.upsert({ ...local, title: 'Verify gateway', status: 'pending', sourceEventIds: [f.firstId] });
-    const blocked = await actions.upsert({ ...local, title: 'Wait for a gateway', status: 'blocked', priority: 100 });
+    const waiting = [];
+    for (let index = 0; index < 5; index++) {
+      const action = await actions.upsert({ ...local, title: `Wait for gateway ${index}`, status: 'pending', priority: 100 });
+      await actions.addEdge({ srcActionId: action.actionId, relType: 'depends_on', dstType: 'event', dstId: f.firstId });
+      waiting.push(action.actionId);
+    }
     await actions.upsert({ ...local, title: 'Completed fixture', status: 'done' });
     await actions.upsert({ ...foreign, title: 'Foreign task', status: 'pending' });
     const beforeEmpty = snapshotMemoryRoot(f.memoryRoot);
@@ -175,7 +181,11 @@ describe('sandboxed direct MCP reads', () => {
       stateJson: { kind: 'pre_compact', lastResponse: 'Resume gateway recovery. '.repeat(80), transcriptPath: '/local/fixture.jsonl' },
       sourceEventIds: [f.secondId]
     });
-    await checkpoints.create({ ...local, title: 'Newer manual', summary: 'Manual checkpoint' });
+    const manual = await checkpoints.create({ ...local, title: 'Manual tie', summary: 'Manual checkpoint' });
+    const setTime = (id: string, time: string) =>
+      sqliteRun(db, 'UPDATE memory_checkpoints SET created_at = ? WHERE checkpoint_id = ?', [time, id]);
+    setTime(checkpoint.checkpointId, '2026-01-01T00:00:00.000Z');
+    setTime(manual.checkpointId, '2026-01-01T00:00:01.000Z');
     await checkpoints.create({
       ...local, title: 'Expired checkpoint', summary: 'Expired', expiresAt: new Date(0),
       stateJson: { kind: 'pre_compact' }
@@ -186,24 +196,50 @@ describe('sandboxed direct MCP reads', () => {
     });
 
     vi.stubEnv('CLAUDE_MEMORY_MCP_READ_ONLY', '1');
+    const latest = JSON.parse(await expectReadable('mem-handoff', { projectPath: f.projectPath }));
+    expect.soft(latest.nextAction?.actionId).toBe(pending.actionId);
+    expect(latest.checkpoint.checkpointId).toBe(manual.checkpointId);
+    setTime(manual.checkpointId, '2026-01-01T00:00:00.000Z');
+
     const before = snapshotMemoryRoot(f.memoryRoot);
     const output = await expectReadable('mem-handoff', { projectPath: f.projectPath });
     const handoff = JSON.parse(output);
     expect(handoff).toMatchObject({
       checkpoint: { checkpointId: checkpoint.checkpointId, kind: 'pre_compact', sourceEventIds: [f.secondId] },
-      nextAction: { actionId: pending.actionId },
-      unfinished: expect.arrayContaining([
-        expect.objectContaining({ actionId: pending.actionId, sourceRefs: [f.firstId] }),
-        expect.objectContaining({ actionId: blocked.actionId, status: 'blocked' })
-      ])
+      nextAction: { actionId: pending.actionId, sourceRefs: [f.firstId] }
     });
+    expect(handoff.unfinished.map(({ actionId }: { actionId: string }) => actionId).sort()).toEqual(waiting.sort());
     expect(handoff.checkpoint.lastResponse.length).toBeLessThanOrEqual(360);
-    for (const hidden of ['Foreign', 'Newer manual', 'Expired', 'Completed fixture', 'fixture.jsonl', 'transcriptPath']) {
+    for (const hidden of ['Foreign', 'Manual tie', 'Expired', 'Completed fixture', 'fixture.jsonl', 'transcriptPath']) {
       expect(output).not.toContain(hidden);
     }
     expect(diffMemoryRootSnapshots(before, snapshotMemoryRoot(f.memoryRoot))).toEqual([]);
     expect(readdirSync(f.snapshots)).toEqual([]);
     expectModelFree();
+  });
+
+  it.each(['quarantined', 'missing', 'foreign', 'no sources'])('omits lastResponse when checkpoint evidence is %s', async (kind) => {
+    const f = await fixture();
+    const db = f.store.getDatabase();
+    if (kind === 'quarantined') {
+      sqliteRun(db, "UPDATE events SET metadata = json_set(metadata, '$.quarantine.status', 'active') WHERE id = ?", [f.secondId]);
+    }
+    if (kind === 'foreign') {
+      sqliteRun(db, "UPDATE events SET metadata = json_set(metadata, '$.scope.project.hash', ?) WHERE id = ?",
+        [hashProjectPath(join(f.root, 'foreign')), f.secondId]);
+    }
+    const checkpoint = await new CheckpointRepository(db).create({
+      projectHash: f.projectHash,
+      sessionId: 'fixture-session',
+      title: 'Checkpoint with unavailable evidence',
+      summary: 'Fixture',
+      stateJson: { kind: 'pre_compact', lastResponse: 'A response whose source is unavailable' },
+      sourceEventIds: kind === 'no sources' ? [] : [f.firstId, kind === 'missing' ? 'missing-event' : f.secondId]
+    });
+
+    const handoff = JSON.parse(await expectReadable('mem-handoff', { projectPath: f.projectPath }));
+    expect(handoff.checkpoint.checkpointId).toBe(checkpoint.checkpointId);
+    expect(handoff.checkpoint).not.toHaveProperty('lastResponse');
   });
 
   it('disables implicit freshness imports for generic continuation queries', async () => {
