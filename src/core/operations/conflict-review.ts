@@ -33,18 +33,57 @@ const latest = `FROM memory_governance_audit AS review
     AND review.operation = 'perspective_review'
   ORDER BY review.rowid DESC LIMIT 1`;
 
+const approvedSourceId = `CASE WHEN json_valid(review.after_json) THEN
+  CASE WHEN json_extract(review.after_json, '$.decision') = 'approved'
+    THEN json_extract(review.after_json, '$.sourceId') END
+END`;
+
+function hasReviewAudit(db: SQLiteDatabase): boolean {
+  return !!sqliteGet(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_governance_audit'");
+}
+
 export function conflictStatusSql(db: SQLiteDatabase): string {
-  if (!sqliteGet(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_governance_audit'")) {
+  if (!hasReviewAudit(db)) {
     return "'pending'";
   }
   return `COALESCE((SELECT CASE
     WHEN NOT json_valid(review.after_json) THEN 'pending'
     WHEN json_extract(review.after_json, '$.decision') = 'dismissed' THEN 'dismissed'
-    WHEN json_extract(review.after_json, '$.decision') = 'approved' AND EXISTS (
+    WHEN EXISTS (
       SELECT 1 FROM perspective_observations AS source WHERE ${sourcePredicate}
-        AND source.observation_id = json_extract(review.after_json, '$.sourceId')
+        AND source.observation_id = (${approvedSourceId})
     ) THEN 'approved'
     ELSE 'pending' END ${latest}), 'pending')`;
+}
+
+export function approvedSourceQuery(db: SQLiteDatabase, scope: {
+  projectHash: string;
+  observerActorId: string;
+  observedActorId: string;
+  sessionId?: string;
+}): { sql: string; params: string[] } | undefined {
+  if (!hasReviewAudit(db)) return undefined;
+  const { projectHash, observerActorId, observedActorId, sessionId } = scope;
+  // Drive the query from reviewed conflicts only, using the project/operation index.
+  // Keep IDs in SQLite so a large review history never becomes a JSON parameter.
+  return {
+    sql: `SELECT source.observation_id
+      FROM memory_governance_audit AS review
+      JOIN perspective_observations ON perspective_observations.observation_id = review.target_id
+      JOIN perspective_observations AS source ON source.observation_id = (${approvedSourceId}) AND ${sourcePredicate}
+      WHERE review.rowid IN (
+        SELECT MAX(rowid) FROM memory_governance_audit
+        WHERE project_hash = ? AND operation = 'perspective_review' AND target_type = 'perspective_observation'
+        GROUP BY target_id
+      ) AND perspective_observations.project_hash = review.project_hash
+        AND perspective_observations.observer_actor_id = ?
+        AND perspective_observations.observed_actor_id = ?
+        AND perspective_observations.level = 'contradiction'
+        AND perspective_observations.deleted_at IS NULL
+        ${sessionId ? `AND (perspective_observations.session_id = ? OR perspective_observations.session_id IS NULL)
+                       AND (source.session_id = ? OR source.session_id IS NULL)` : ''}`,
+    params: [projectHash, observerActorId, observedActorId, ...(sessionId ? [sessionId, sessionId] : [])]
+  };
 }
 
 export function reviewConflict(db: SQLiteDatabase, input: ReviewInput) {

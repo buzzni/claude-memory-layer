@@ -5,6 +5,7 @@ import {
   sqliteAll,
   sqliteGet,
   sqliteRun,
+  sqliteTransaction,
   toDateFromSQLite,
   type SQLiteDatabase
 } from '../sqlite-wrapper.js';
@@ -20,6 +21,7 @@ import {
   sanitizeGovernanceAuditValue,
   writeGovernanceAuditEntry
 } from './governance-audit.js';
+import { approvedSourceQuery } from './conflict-review.js';
 import { VectorOutbox, type OutboxConfig } from '../vector-outbox.js';
 
 export interface PerspectiveObservationRepositoryOptions {
@@ -151,7 +153,7 @@ function sanitizedObservationSnapshot(observation: PerspectiveObservation): Reco
   }) as Record<string, unknown>;
 }
 
-function queryScore(observation: PerspectiveObservation, terms: string[]): number {
+function queryScore(observation: { content: string; level: string; sessionId?: string }, terms: string[]): number {
   if (terms.length === 0) return 0;
   const haystack = [observation.content, observation.level, observation.sessionId ?? ''].join(' ').toLowerCase();
   return terms.reduce((score, term) => score + (haystack.includes(term) ? 1 : 0), 0);
@@ -312,21 +314,36 @@ export class PerspectiveObservationRepository {
     return savedObservation;
   }
 
-  async query(input: unknown): Promise<PerspectiveObservation[]> {
+  async query(input: unknown, options: { preferApproved?: boolean } = {}): Promise<PerspectiveObservation[]> {
     const parsed = QueryPerspectiveObservationsInputSchema.parse(input);
+    const { projectHash, observerActorId, observedActorId, sessionId } = parsed;
+    if (options.preferApproved && parsed.query && !parsed.includeDeleted && projectHash && observerActorId && observedActorId) {
+      // Keep decision validity and search results on the same read snapshot.
+      return sqliteTransaction(this.db, () => {
+        const approval = approvedSourceQuery(this.db, { projectHash, observerActorId, observedActorId, sessionId });
+        return this.queryParsed(parsed, approval);
+      });
+    }
+    return this.queryParsed(parsed, undefined);
+  }
+
+  private queryParsed(parsed: ParsedObservationQuery, approval: ReturnType<typeof approvedSourceQuery>): PerspectiveObservation[] {
     if (parsed.query) {
       const ftsQuery = buildObservationFtsQuery(parsed.query);
       if (ftsQuery) {
-        const ftsResult = this.queryWithFts(parsed, ftsQuery);
+        const ftsResult = this.queryWithFts(parsed, ftsQuery, approval);
         if (ftsResult) return ftsResult;
       }
     }
 
-    return this.queryWithPrefetch(parsed);
+    return this.queryWithPrefetch(parsed, approval);
   }
 
-  private queryWithFts(parsed: ParsedObservationQuery, ftsQuery: string): PerspectiveObservation[] | null {
+  private queryWithFts(parsed: ParsedObservationQuery, ftsQuery: string, approval: ReturnType<typeof approvedSourceQuery>): PerspectiveObservation[] | null {
     const filter = buildObservationFilter(parsed, 'po');
+    const approvedOrder = approval
+      ? `(po.observation_id IN (${approval.sql})) DESC, `
+      : '';
     try {
       const rows = sqliteAll<PerspectiveObservationRow>(
         this.db,
@@ -335,9 +352,9 @@ export class PerspectiveObservationRepository {
          JOIN perspective_observations po ON po.rowid = fts.rowid
          WHERE perspective_observations_fts MATCH ?
            AND ${filter.clauses.join(' AND ')}
-         ORDER BY fts.rank, po.confidence DESC, po.updated_at DESC
+         ORDER BY fts.rank, ${approvedOrder}po.confidence DESC, po.updated_at DESC
          LIMIT ?`,
-        [ftsQuery, ...filter.params, parsed.limit]
+        [ftsQuery, ...filter.params, ...(approval?.params ?? []), parsed.limit]
       );
       return rows.map(rowToObservation);
     } catch (error) {
@@ -346,26 +363,30 @@ export class PerspectiveObservationRepository {
     }
   }
 
-  private queryWithPrefetch(parsed: ParsedObservationQuery): PerspectiveObservation[] {
+  private queryWithPrefetch(parsed: ParsedObservationQuery, approval: ReturnType<typeof approvedSourceQuery>): PerspectiveObservation[] {
     const filter = buildObservationFilter(parsed);
     const rowLimit = parsed.query ? Math.min(parsed.limit * 5, 500) : parsed.limit;
-    const rows = sqliteAll<PerspectiveObservationRow>(
-      this.db,
-      `SELECT * FROM perspective_observations
-       WHERE ${filter.clauses.join(' AND ')}
-       ORDER BY confidence DESC, updated_at DESC
-       LIMIT ?`,
-      [...filter.params, rowLimit]
-    );
-    const observations = rows.map(rowToObservation);
-    const terms = parsed.query
-      ? parsed.query.toLowerCase().split(/\s+/).map((term) => term.trim()).filter(Boolean)
-      : [];
-    return observations
-      .map((observation) => ({ observation, score: queryScore(observation, terms) }))
-      .sort((a, b) => b.score - a.score || b.observation.confidence - a.observation.confidence || b.observation.updatedAt.getTime() - a.observation.updatedAt.getTime())
-      .slice(0, parsed.limit)
-      .map((item) => item.observation);
+    const terms = parsed.query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+    // Only a live approval warrants scanning beyond the original confidence window.
+    // Otherwise retain the old result set, including zero-score fallback entries.
+    const active = approval && sqliteGet(this.db, `${approval.sql} LIMIT 1`, approval.params) ? approval : undefined;
+    const rows = this.db.prepare(
+      `SELECT *, ${active ? `observation_id IN (${active.sql})` : '0'} AS preferred
+       FROM perspective_observations WHERE ${filter.clauses.join(' AND ')}
+       ${active ? '' : 'ORDER BY confidence DESC, updated_at DESC LIMIT ?'}`
+    ).iterate(...(active?.params ?? []), ...filter.params, ...(active ? [] : [rowLimit]));
+    type Candidate = { row: PerspectiveObservationRow; score: number; preferred: number };
+    const compare = (a: Candidate, b: Candidate) => b.score - a.score || b.preferred - a.preferred
+      || b.row.confidence - a.row.confidence || b.row.updated_at.localeCompare(a.row.updated_at);
+    const candidates: Candidate[] = [];
+    for (const result of rows) {
+      const row = result as PerspectiveObservationRow & { preferred: number };
+      const score = queryScore({ content: row.content, level: row.level, sessionId: row.session_id ?? undefined }, terms);
+      candidates.push({ row, score, preferred: score > 0 ? row.preferred : 0 });
+      // Keep only the best candidates between batches, even for large scopes.
+      if (candidates.length >= parsed.limit + 256) candidates.sort(compare).length = parsed.limit;
+    }
+    return candidates.sort(compare).slice(0, parsed.limit).map(({ row }) => rowToObservation(row));
   }
 
   async listBySourceEvent(input: unknown): Promise<PerspectiveObservation[]> {

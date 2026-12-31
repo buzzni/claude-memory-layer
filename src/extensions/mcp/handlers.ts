@@ -1782,7 +1782,7 @@ async function handleCoreMemoryBlockUpdate(context: MemoryOperationContext, args
 
 async function handlePerspectiveQuery(context: MemoryOperationContext, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const repository = new PerspectiveObservationRepository(context.db);
-  const observations = await repository.query(buildPerspectiveObservationQuery(context, args));
+  const observations = await repository.query(buildPerspectiveObservationQuery(context, args), { preferApproved: true });
   return {
     operation: 'mem-perspective-query',
     projectHash: context.projectHash,
@@ -2040,7 +2040,7 @@ async function loadPerspectiveContextBundle(
       sessionId,
       query: options.query ? sanitizeOperationString(options.query, 500) : undefined,
       limit: options.defaultLimit
-    }))
+    }), { preferApproved: !!optionalString(args.query) })
     : [];
 
   return { observerActorId, targetActorId, card, observations };
