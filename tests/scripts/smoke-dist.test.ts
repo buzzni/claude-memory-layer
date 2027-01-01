@@ -48,6 +48,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 const args = process.argv.slice(2).join(' ');
 if (args === '--version') console.log(${JSON.stringify(version)});
+if (args === 'recover-install --verify-only') console.log(JSON.stringify({
+  applied: false, verified: true, version: ${JSON.stringify(version)}, nodeVersion: process.version
+}));
 const file = ${JSON.stringify(files)}[args];
 if (file) {
   mkdirSync(join(homedir(), file[0]), { recursive: true });
@@ -131,6 +134,7 @@ describe('dist smoke', () => {
     }, SMOKE_RUN_TIMEOUT_MS);
 
     it.each([
+      ['the CLI cannot verify the installation', 'FAIL recover-install --verify-only', 'exit=1'],
       ['the Claude Code install fails', 'FAIL dist/cli/index.js install exits 0', 'exit=1'],
       ['the Codex install fails', 'FAIL dist/cli/index.js codex hooks install exits 0', 'exit=1'],
       ['a hook has no registered command to run', 'FAIL dist/hooks/stop.js is registered by an install', 'no command']

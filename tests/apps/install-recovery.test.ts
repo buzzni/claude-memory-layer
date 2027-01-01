@@ -101,6 +101,56 @@ function deps(node: string, verify: (root: string) => void = () => {}) {
 }
 
 describe('recoverInstall', () => {
+  it('verifies the running managed copy without a writable npm prefix or a swap', () => {
+    const { installed } = setup(join(base, '.aplus', 'npm-global'));
+    const before = snapshot(base);
+    const verify = vi.fn();
+    const result = recoverInstall({ root: installed.root, verifyOnly: true }, deps(installed.node, verify));
+    expect(verify).toHaveBeenCalledWith(installed.root, '2.8.1');
+    expect(result).toMatchObject({ applied: false, verified: true, version: '2.8.1', nodeVersion: process.version });
+    expect(snapshot(base)).toEqual(before);
+  });
+
+  it('rejects verification mixed with any replacement option before executing checks', () => {
+    const { installed, candidate } = setup();
+    const verify = vi.fn();
+    for (const option of [{ apply: true }, { expect: EXPECT }, { from: candidate.root }]) {
+      expect(() => recoverInstall({ root: installed.root, verifyOnly: true, ...option },
+        deps(installed.node, verify))).toThrow(/--verify-only/);
+    }
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('reports a restricted install parent before creating a lock or checking the candidate', () => {
+    const { installed, candidate } = setup();
+    const parent = dirname(installed.root);
+    const verify = vi.fn();
+    chmodSync(parent, 0o555);
+    try {
+      expect(installAdvice(installed.root)).toContain('write access');
+      expect(() => recoverInstall({ root: installed.root, from: candidate.root, expect: EXPECT, apply: true },
+        deps(installed.node, verify))).toThrow(/write access/);
+      expectNoLeftovers(installed);
+      expect(verify).not.toHaveBeenCalled();
+    } finally {
+      chmodSync(parent, 0o755);
+    }
+  });
+
+  it('rechecks parent access after verification and preserves the reason if cleanup fails', () => {
+    const { installed, candidate } = setup();
+    const parent = dirname(installed.root);
+    const rename = vi.fn();
+    try {
+      expect(() => recoverInstall({ root: installed.root, from: candidate.root, expect: EXPECT, apply: true },
+        { ...deps(installed.node, () => chmodSync(parent, 0o555)), rename })).toThrow(/write access.*cleanup incomplete/);
+      expect(rename).not.toHaveBeenCalled();
+      expect(version(installed.root)).toBe('2.8.1');
+    } finally {
+      chmodSync(parent, 0o755);
+    }
+  });
+
   it('offers recovery only for supported installations', () => {
     const { installed } = setup();
     expect(installAdvice(installed.root)).toContain('recover-install');
@@ -195,7 +245,7 @@ describe('recoverInstall', () => {
     );
 
     expect(result.applied).toBe(false);
-    expect(result.backup).toBeUndefined();
+    expect(result).not.toHaveProperty('backup');
     expect(verify).not.toHaveBeenCalled();
     expect(snapshot(base)).toEqual(before);
   });
@@ -211,6 +261,7 @@ describe('recoverInstall', () => {
     );
 
     expect(result.applied).toBe(true);
+    if (!('backup' in result)) throw new Error('Missing backup');
     expect(result.backup).toEqual(expect.any(String));
     expect(version(installed.root)).toBe(EXPECT);
     for (const file of DIST_FILES) {
@@ -244,7 +295,7 @@ describe('recoverInstall', () => {
   it('keeps the install untouched when pre-verification of the staged candidate fails', () => {
     const { installed, candidate } = setup();
     const before = snapshot(installed.root);
-    const verify = vi.fn(() => { throw new Error('store/recall failed'); });
+    const verify = vi.fn<(root: string) => void>(() => { throw new Error('store/recall failed'); });
 
     expect(() => recoverInstall(
       { root: installed.root, from: candidate.root, expect: EXPECT, apply: true },

@@ -15,6 +15,7 @@ interface RecoveryInput {
   from?: string;
   expect?: string;
   apply?: boolean;
+  verifyOnly?: boolean;
 }
 
 interface Dependencies {
@@ -38,10 +39,22 @@ function installKind(root: string): 'managed' | 'npm' | 'other' {
   return 'other';
 }
 
+function checkParentAccess(root: string): void {
+  try {
+    fs.accessSync(path.dirname(root), fs.constants.W_OK | fs.constants.X_OK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const reason = code && ['EPERM', 'EACCES', 'EROFS'].includes(code) ? ' (' + code + ')' : '';
+    throw new Error('Cannot confirm write access to the npm package parent' + reason +
+      '. Use this prefix’s npm and matching Node in an authorized terminal.');
+  }
+}
+
 export function installAdvice(root: string): string {
   switch (installKind(root)) {
     case 'managed': return 'Update through Saycode';
     case 'npm': {
+      try { checkParentAccess(root); } catch (error) { return (error as Error).message; }
       try {
         const uid = process.getuid?.();
         if (uid) {
@@ -162,13 +175,25 @@ export function recoverInstall(input: RecoveryInput, deps: Dependencies = {}) {
   const parent = path.dirname(root);
   const prefix = path.resolve(parent, '../..');
   const bin = path.join(prefix, 'bin');
+  if (input.verifyOnly) {
+    if (input.apply || from !== undefined || expect !== undefined) {
+      throw new Error('Use --verify-only without --apply, --from or --expect');
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    const version = safeVersion(manifest.version);
+    if (manifest.name !== name || !version) throw new Error('Unexpected package or version');
+    verify(root, version);
+    return { applied: false, verified: true, version, nodeVersion: process.version };
+  }
   if (uid === undefined || uid === 0 || process.platform === 'win32' ||
       installKind(root) !== 'npm') {
     throw new Error(installAdvice(root) + '. Automatic replacement is unavailable.');
   }
+  checkParentAccess(root);
   const version = inspect(root, uid, false);
   const original = fs.statSync(root);
   function checkTarget() {
+    checkParentAccess(root);
     const current = fs.lstatSync(root);
     if (current.dev !== original.dev || current.ino !== original.ino || current.uid !== uid ||
         fs.realpathSync(root) !== root || inspect(root, uid!, false) !== version) throw new Error('Installation changed');
@@ -185,6 +210,7 @@ export function recoverInstall(input: RecoveryInput, deps: Dependencies = {}) {
 
   const lock = path.join(parent, lockName);
   fs.mkdirSync(lock, { mode: 0o700 });
+  let failure: unknown;
   let keepLock = false;
   let staged: string | undefined;
   try {
@@ -226,12 +252,20 @@ export function recoverInstall(input: RecoveryInput, deps: Dependencies = {}) {
     }
     keepLock = false;
     return { ...plan, applied: true, candidate: expect, backup };
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     if (!keepLock) {
-      fs.rmSync(lock, { recursive: true, force: true });
-      if (staged) {
-        fs.rmSync(staged, { recursive: true, force: true });
-        fs.rmdirSync(path.dirname(staged));
+      try {
+        fs.rmSync(lock, { recursive: true, force: true });
+        if (staged) {
+          fs.rmSync(staged, { recursive: true, force: true });
+          fs.rmdirSync(path.dirname(staged));
+        }
+      } catch (error) {
+        const status = failure instanceof Error ? failure.message : 'Replacement verified.';
+        throw new Error(status + ' Recovery cleanup incomplete. Check the npm package parent before retrying.', { cause: error });
       }
     }
   }
