@@ -2920,13 +2920,15 @@ async function handleMemContextPack(
   const prioritizeTimeline = maxContextChars !== undefined
     && (genericContinuationQuery || isShortRepairFollowUpQuery(query));
   const sessionBlockEnds: number[] = [];
-  let memoryBlockEnds: number[];
   if (genericContinuationQuery) {
     appendCuratedLessons(lines, curatedLessons);
     appendRecentTimeline(lines, sessions, formatOptions, prioritizeTimeline ? sessionBlockEnds : undefined);
-    memoryBlockEnds = appendRelevantMemories(lines, relevantMemories, formatOptions);
-  } else {
-    memoryBlockEnds = appendRelevantMemories(lines, relevantMemories, formatOptions);
+  }
+  const blocks = relevantMemories.map((match, index) =>
+    formatRelevantMemoryLine(match.event, match.score, index + 1, formatOptions));
+  const memoryBlockEnds = appendRelevantMemories(lines, blocks.map(block => block.full));
+  const afterMemories = lines.length;
+  if (!genericContinuationQuery) {
     appendCuratedLessons(lines, curatedLessons);
     appendRecentTimeline(lines, sessions, formatOptions, prioritizeTimeline ? sessionBlockEnds : undefined);
   }
@@ -2956,6 +2958,7 @@ async function handleMemContextPack(
   const fit = (value: string) => tokenBudget
     ? fitTokenBudget(value, suffix, maxContextChars ?? CONTEXT_PACK_MAX_CHARS_CAP, tokenBudget)
     : applyContextPackBudget(value, maxContextChars);
+  const trailingLines = lines.length - afterMemories;
   const full = lines.join('\n');
   const { text: originalText, retainedPrefixLength } = fit(full);
   let text = originalText;
@@ -2983,6 +2986,20 @@ async function handleMemContextPack(
     if (compactCount > returnedCount || (compactCount === returnedCount && gainsSession)) {
       text = candidate.text;
       returnedCount = compactCount;
+    }
+
+    // Only ordinary token-limited searches can trade detailed metadata for
+    // more complete evidence. Use the filtered previews from the first pass.
+    if (tokenBudget && !prioritizeTimeline && returnedCount < blocks.length) {
+      const tailStart = lines.length - trailingLines;
+      const reduced = lines.slice(0, tailStart - blocks.length);
+      const ends = appendMemoryBlocks(reduced, blocks.map(block => block.brief));
+      const brief = fit(reduced.concat(lines.slice(tailStart)).join('\n'));
+      const count = ends.filter(end => end <= brief.retainedPrefixLength).length;
+      if (count > returnedCount) {
+        text = brief.text;
+        returnedCount = count;
+      }
     }
   }
   await recordMcpContextPackTrace(memoryService, {
@@ -3682,20 +3699,18 @@ function contextPackMemoryPriority(memory: ContextPackMemory, options: ContextPa
   return recentBoost + typeBoost + Math.min(memory.score, 1) + memory.event.timestamp.getTime() / 1e15;
 }
 
-function appendRelevantMemories(
-  lines: string[],
-  memories: ContextPackMemory[],
-  formatOptions: ContextPackFormatOptions = DEFAULT_CONTEXT_PACK_FORMAT_OPTIONS
-): number[] {
+function appendRelevantMemories(lines: string[], blocks: string[]): number[] {
   lines.push('### Relevant Memories', '');
-  if (memories.length === 0) {
+  if (blocks.length === 0) {
     lines.push('No relevant memories found.', '');
     return [];
   }
+  return appendMemoryBlocks(lines, blocks);
+}
 
+function appendMemoryBlocks(lines: string[], blocks: string[]): number[] {
   let offset = lines.join('\n').length + 1;
-  return memories.map((match, index) => {
-    const block = formatRelevantMemoryLine(match.event, match.score, index + 1, formatOptions);
+  return blocks.map(block => {
     lines.push(block);
     const end = offset + block.trimEnd().length;
     offset += block.length + 1;
@@ -3892,15 +3907,17 @@ function formatRelevantMemoryLine(
   score: number,
   index: number,
   formatOptions: ContextPackFormatOptions = DEFAULT_CONTEXT_PACK_FORMAT_OPTIONS
-): string {
-  const citationId = generateCitationId(event.id);
+): { full: string; brief: string } {
+  const citation = `${index}. [mem:${generateCitationId(event.id)}]`;
+  const provenance = `type=${event.eventType} origin=${eventOrigin(event)}`;
+  const date = event.timestamp.toISOString();
   const previewBudget = formatOptions.compression === 'off' ? 260 : 180;
-  return [
-    `${index}. [mem:${citationId}] score=${score.toFixed(2)} type=${event.eventType} origin=${eventOrigin(event)} date=${event.timestamp.toISOString()} session=${event.sessionId}`,
-    `   source=${sourceForEvent(event)}`,
-    `   ${contextPackPreview(event, previewBudget, formatOptions)}`,
-    ''
-  ].join('\n');
+  const source = sourceForEvent(event);
+  const preview = contextPackPreview(event, previewBudget, formatOptions);
+  return {
+    full: `${citation} score=${score.toFixed(2)} ${provenance} date=${date} session=${event.sessionId}\n   source=${source}\n   ${preview}\n`,
+    brief: `${citation} ${provenance} date=${date.slice(0, 10)} source=${source}\n   ${preview}\n`
+  };
 }
 
 function formatSessionSummary(session: SessionSummary, compact = false): string {

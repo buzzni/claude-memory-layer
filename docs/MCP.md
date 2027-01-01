@@ -135,7 +135,7 @@ To count the returned text with a specific encoding, pass both `maxTokens` (250â
 
 Choose `o200k_base` or `cl100k_base` to match the consuming model. The server loads that tokenizer locally on demand. It counts ordinary text, including truncation markers and follow-up links. The limit excludes MCP framing, chat templates and any other instructions. It does not predict Claude's tokenizer. An unsupported encoding or missing token limit produces an error before a refresh can run.
 
-With an encoding, the token limit and `maxChars` apply independently, with a safety ceiling of 50,000 UTF-16 code units. When this fits more complete evidence, the server can omit diagnostic counts and repeated guidance while keeping source lookups. Trimming may leave some budget unused. Without an encoding, `maxTokens` retains the existing four-character estimate and the tighter character cap wins.
+With an encoding, the token limit and `maxChars` apply independently, with a safety ceiling of 50,000 UTF-16 code units. When this fits more complete evidence, the server can omit diagnostic counts and repeated guidance while keeping source lookups. For ordinary searches that still lose a preview, a shorter header can omit score and session ID and show the UTC day instead of a full timestamp. It keeps the citation, event type, origin, source and filtered preview. This format is used only when it delivers more complete results. A partially visible block before the truncation marker does not count as delivered. Trimming may leave some budget unused. Without an encoding, `maxTokens` retains the existing four-character estimate and the tighter character cap wins.
 
 ### Multi-session delivery benchmark
 
@@ -143,7 +143,7 @@ Run `npm run benchmark:multisession` in a development checkout. The Vitest outpu
 
 The four positive cases cover evidence split across sessions, a superseded decision, a Korean checklist and a competing policy note. Recall@3 and MRR use selected events. Delivery requires a complete cited preview with the expected answer in Relevant Memories. Follow-up links and duplicate timeline text do not count. Each positive query has equal weight. An unrelated query must return no search matches and contributes only to latency and token totals.
 
-Each budget gets one warm-up and two passes over five queries. Latency covers the handler call, including retrieval and rendering. The ten measured calls per budget are a smoke benchmark, so p95 is the slowest sample. Timing is informational. Generated citation IDs can change token counts between runs.
+The regression test requires all expected cited previews at 250 and 500 tokens for these short examples. Longer previews can still be cut off. Each budget gets one warm-up and two passes over five queries. Latency covers the handler call, including retrieval and rendering. The ten measured calls per budget are a smoke benchmark, so p95 is the slowest sample. Timing is informational. Generated citation IDs can change token counts between runs.
 
 ## LLM lesson extraction
 
