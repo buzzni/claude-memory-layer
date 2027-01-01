@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { verifyInstalledHooks } from '../src/apps/cli/install-recovery.js';
 import { checkHostRuntimes } from '../src/apps/cli/doctor.js';
 import { pluginHookCommands, PLUGIN_HOOKS, type ClaudeSettingsWithHooks } from '../src/apps/cli/claude-settings-hooks.js';
 import { codexMemoryHookCommands, getCodexMemoryHooks, parseCodexHooksConfig } from '../src/apps/cli/codex-hooks-config.js';
@@ -158,6 +159,13 @@ try {
 
   for (const check of checkHostRuntimes(path.join(dist, 'services', 'host-check.js'))) {
     report(check.name, check.status === 'pass', check.detail);
+  }
+
+  try {
+    verifyInstalledHooks(path.dirname(dist), version);
+    report('isolated recovery hooks', true, '');
+  } catch (error) {
+    report('isolated recovery hooks', false, error instanceof Error ? error.message : 'check failed');
   }
 
   const cli = run('cli/index.js', ['--version']);

@@ -292,6 +292,8 @@ function startDaemonInBackground(): void {
 }
 
 function spawnDaemon(): void {
+  // An isolated package verification must never leave a detached worker.
+  if (process.env.CML_RECOVERY_CHECK === '1') return;
   const daemonScriptPath = getDaemonScriptPath();
   if (!fs.existsSync(daemonScriptPath)) {
     throw new Error(`semantic daemon script not found: ${daemonScriptPath}`);
