@@ -629,13 +629,52 @@ claude-memory-layer repair supersede-session-summaries --project /path/to/projec
 - **Other machines**: summaries already pushed by `mongo-sync` stay visible on the other machines until the command
   runs there too.
 
+### Check delivery quality from a source checkout
+
+Run `npm run --silent audit:delivery -- /absolute/project/path` (default project is
+the working directory). This reads a temporary SQLite snapshot. It may lag concurrent
+writes. The output groups all available project traces by runtime, trigger, client and presentation mode
+with the first and last recorded UTC days. Tagged evaluation runs are excluded.
+Untagged automated sessions can still appear. Compare like groups only.
+
+Each trace contributes its strongest current evaluator signal (grounded, navigated,
+not observed, then unknown). Grounding rates apply only to evidence and
+navigation rates only to references. Their denominators exclude unknown outcomes
+and traces with any incomplete or unverifiable evaluation window (`pending`).
+A pending result needs reevaluation after its window closes. The audit itself
+never triggers evaluation.
+Selected traces without an outcome are unmeasured. A null rate means no observations.
+Delivery means at least one item was delivered. Context pack counts separately
+measure complete returned blocks. Neither signal establishes answer quality.
+
+With local tags `v2.8.1` and `v2.9.0`, git, tar and installed development dependencies,
+run `npm run benchmark:delivery-versions` to compare both source trees in temporary
+directories with the same dependencies. Only run this on trusted tags. The offline
+fixture measures both outputs with o200k_base (v2.8.1 approximated the budget
+using four characters per token). It reports historical overruns without changing the regression thresholds
+in `npm run benchmark:multisession`.
+
+### Verify an installation after an update
+
+On builds supporting `recover-install --verify-only`, run that command using the
+updated copy's own Node and CLI. This works for managed installations too. It checks
+the CLI version, host runtime and hook storage and recall in temporary homes. Exit
+status zero and JSON with `verified: true` indicate success. Compare the reported
+package and Node versions with the intended ones. This does not check live client
+configuration. Run `doctor` separately to check for version conflicts.
+Do not combine verification with replacement options.
+
 ### Recover a user-owned npm installation
 
 Run `recover-install` from the copy you intend to replace. It identifies that
-CLI from its own file. Without `--apply` it only prints a plan. It never takes
+CLI from its own file. By default it only prints a plan. It never takes
 a target directory from the command line. Keep Saycode-managed copies on the
 host's update path. For system packages, wrappers, Windows or a custom layout,
 use the original installer. Do not use sudo.
+
+A failed write/search access check on the package parent blocks recovery before
+staging. Check the prefix in a terminal authorized to update it. Even when access
+checks pass, filesystem policy can still prevent the eventual rename.
 
 For a user-owned POSIX npm global prefix, stop hooks, MCP clients and workers
 using that copy and avoid concurrent package management. Check the reported

@@ -171,6 +171,11 @@ try {
   const cli = run('cli/index.js', ['--version']);
   report(`dist/cli/index.js --version prints ${version}`, cli.status === 0 && cli.stdout.trim() === version, describeRun(cli));
 
+  const verify = run('cli/index.js', ['recover-install', '--verify-only']);
+  const status = parseJson(verify.stdout) as Record<string, unknown> | undefined;
+  report('recover-install --verify-only', verify.status === 0 && status?.verified === true &&
+    status.applied === false && status.version === version && status.nodeVersion === process.version, describeRun(verify));
+
   const mcp = await initializeMcp('mcp/index.js');
   const reply = parseJson(mcp.stdout.split('\n')[0]) as { id?: unknown; result?: { serverInfo?: { version?: unknown } } } | undefined;
   report(

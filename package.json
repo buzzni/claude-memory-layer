@@ -38,6 +38,8 @@
     "ops:heartbeat": "bash scripts/heartbeat-memory-orchestrator.sh",
     "ops:health": "npm run ops:sync-gap:report && npm run ops:sync-gap:heal && npm run ops:review:resolve",
     "ops:projects:clean-unknown": "node scripts/delete-unknown-projects.js",
+    "audit:delivery": "tsx scripts/audit-delivery-quality.ts",
+    "benchmark:delivery-versions": "tsx scripts/compare-delivery-versions.ts",
     "benchmark:multisession": "vitest run tests/extensions/mcp-multisession-benchmark.test.ts --disableConsoleIntercept",
     "benchmark:public": "tsx benchmarks/public/run.ts",
     "benchmark:replay": "tsx scripts/replay-retrieval-benchmark.ts --min-query-yield 1 --min-no-match-accuracy 1 --max-forbidden-hits 0 --max-failed-queries 0",

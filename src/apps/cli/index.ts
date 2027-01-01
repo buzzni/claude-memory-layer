@@ -1269,15 +1269,17 @@ program
 program
   .command('recover-install')
   .description('Preview recovery of this user-owned npm global installation from a trusted staged package')
+  .option('--verify-only', 'Check this CLI, runtime and hooks in temporary storage without replacing files')
   .option('--from <package>', 'Absolute path to a separately staged global claude-memory-layer package')
   .option('--expect <version>', 'Exact version of the staged package')
   .option('--apply', 'Back up and replace this installation after isolated validation')
-  .action((options: { from?: string; expect?: string; apply?: boolean }) => {
+  .action((options: { from?: string; expect?: string; apply?: boolean; verifyOnly?: boolean }) => {
     try {
       const root = findClaudeMemoryPackage(__filename, file => fs.readFileSync(file, 'utf8'))?.packageRoot;
       if (!root) throw new Error('Cannot identify this CLI package');
       const result = recoverInstall({ ...options, root });
       console.log(JSON.stringify(result, null, 2));
+      if (options.verifyOnly) return;
       console.log(result.applied
         ? 'Storage and recall verified. Restart clients and run doctor.'
         : 'Preview only. Stop clients before applying a trusted package with --from, --expect and --apply.');
