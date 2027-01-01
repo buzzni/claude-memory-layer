@@ -164,7 +164,10 @@ export class MemoryAssetPermissionService {
     const requesterActorId = ActorIdSchema.parse(input.requesterActorId);
     const parsed = UpdateMemoryAssetInputSchema.parse(input);
     return sqliteTransaction(this.db, () => {
-      const before = this.requireAllowed(input.projectHash, input.assetId, requesterActorId, 'write');
+      const before = this.requireAllowed(parsed.projectHash, parsed.assetId, requesterActorId, 'write');
+      if (parsed.visibility !== undefined || parsed.status !== undefined || parsed.sourceRefs !== undefined) {
+        this.requireAllowed(parsed.projectHash, parsed.assetId, requesterActorId, 'grant');
+      }
       const after = this.repository.update(parsed);
       writeGovernanceAuditEntrySync(this.db, {
         operation: 'memory_asset_update',

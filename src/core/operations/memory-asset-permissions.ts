@@ -10,7 +10,7 @@ export type MemoryAssetType = z.infer<typeof MemoryAssetTypeSchema>;
 export const MemoryAssetStatusSchema = z.enum(['candidate', 'active', 'deprecated', 'archived']);
 export type MemoryAssetStatus = z.infer<typeof MemoryAssetStatusSchema>;
 
-export const MemoryAssetVisibilitySchema = z.enum(['private', 'project', 'shared']);
+export const MemoryAssetVisibilitySchema = z.enum(['private', 'project', 'shared', 'team']);
 export type MemoryAssetVisibility = z.infer<typeof MemoryAssetVisibilitySchema>;
 
 export const MemoryAssetPermissionSchema = z.enum(['read', 'write', 'bind', 'grant']);
@@ -55,7 +55,7 @@ export const UpdateMemoryAssetInputSchema = z.object({
   title: NonEmptyStringSchema.optional(),
   status: MemoryAssetStatusSchema.optional(),
   visibility: MemoryAssetVisibilitySchema.optional(),
-  sourceRefs: StringArraySchema.optional(),
+  sourceRefs: StringArraySchema.removeDefault().optional(),
   metadata: z.record(z.string(), z.unknown()).optional()
 }).refine(
   (input) => input.title !== undefined
@@ -148,6 +148,7 @@ export function checkMemoryAssetPermission(input: CheckMemoryAssetPermissionInpu
     permission === 'read'
     && input.binding?.actorId === actorId
     && input.binding.assetId === input.asset.assetId
+    && input.binding.projectHash === input.asset.projectHash
     && input.binding.enabled
   ) {
     return { allowed: true, permission, source: 'binding', reason: 'active actor binding' };
@@ -156,6 +157,7 @@ export function checkMemoryAssetPermission(input: CheckMemoryAssetPermissionInpu
   if (
     input.grant?.actorId === actorId
     && input.grant.assetId === input.asset.assetId
+    && input.grant.projectHash === input.asset.projectHash
     && input.grant.permissions.includes(permission)
   ) {
     return { allowed: true, permission, source: 'grant', reason: 'explicit actor grant' };

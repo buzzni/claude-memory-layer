@@ -772,7 +772,7 @@ export const toolDefinitions: Tool[] = [
         assetType: memoryAssetTypeProperty,
         title: { type: 'string', maxLength: 240, description: 'Compact human-readable asset title.' },
         status: { type: 'string', enum: ['candidate', 'active', 'deprecated', 'archived'], description: 'Initial lifecycle status (default: active).' },
-        visibility: { type: 'string', enum: ['private', 'project', 'shared'], description: 'Read visibility (default: private). Visibility never grants mutation rights.' },
+        visibility: { type: 'string', enum: ['private', 'project', 'shared', 'team'], description: 'Read visibility (default: private). Visibility never grants mutation rights.' },
         sourceRefs: { type: 'array', items: { type: 'string' }, maxItems: 100, description: 'Bounded canonical source ids or references.' },
         metadata: { type: 'object', description: 'Optional compact asset metadata; secrets and local paths are sanitized from public output and audit snapshots.' }
       },
@@ -831,7 +831,7 @@ export const toolDefinitions: Tool[] = [
   },
   {
     name: 'mem-asset-update',
-    description: 'Update memory asset metadata after an owner or explicit write-grant check. Supports optimistic version checks.',
+    description: 'Update memory asset metadata after an owner or explicit write-grant check. Supports optimistic version checks. Visibility, status and sourceRefs also require grant permission.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -841,7 +841,7 @@ export const toolDefinitions: Tool[] = [
         expectedVersion: { type: 'number', minimum: 1, description: 'Optional current version; stale writes fail instead of overwriting.' },
         title: { type: 'string', maxLength: 240 },
         status: { type: 'string', enum: ['candidate', 'active', 'deprecated', 'archived'] },
-        visibility: { type: 'string', enum: ['private', 'project', 'shared'] },
+        visibility: { type: 'string', enum: ['private', 'project', 'shared', 'team'] },
         sourceRefs: { type: 'array', items: { type: 'string' }, maxItems: 100 },
         metadata: { type: 'object' }
       },
@@ -951,7 +951,7 @@ export const toolDefinitions: Tool[] = [
   },
   {
     name: 'mem-shared-asset-get',
-    description: 'Read one active canonical lesson or core-memory block from another project only after both named actors are explicitly linked to the same shared principal. The source asset must be registered, active, visibility=shared, and readable under the source project policy. This never auto-injects content.',
+    description: 'Read one active canonical lesson or core-memory block from another project only after both named actors are explicitly linked to the same shared principal. The source asset must be registered, active, either shared or team (source owner or explicit read grant only). This never auto-injects content.',
     inputSchema: {
       type: 'object',
       properties: {
