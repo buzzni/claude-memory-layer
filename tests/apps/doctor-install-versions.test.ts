@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -113,7 +113,13 @@ describe('checkInstallVersions', () => {
     const other = install('on-path', '2.7.0');
     const pathEnv = join(root, 'bin');
     mkdirSync(pathEnv);
-    symlinkSync(binary.endsWith('-mcp') ? other.mcp : other.cli, join(pathEnv, binary));
+    const target = binary.endsWith('-mcp') ? other.mcp : other.cli;
+    symlinkSync(target, join(pathEnv, binary));
+    if (process.platform !== 'win32') {
+      chmodSync(target, 0o644);
+      expect(checkInstallVersions({ packageRoot, hooks: [], mcp: [], pathEnv })).toBeUndefined();
+      chmodSync(target, 0o755);
+    }
     const result = checkInstallVersions({ packageRoot, hooks: [], mcp: [], pathEnv });
     expect(result?.status).toBe('warn');
     expect(result?.detail).toContain('2.7.0');
