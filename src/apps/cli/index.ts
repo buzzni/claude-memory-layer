@@ -150,6 +150,7 @@ import {
 } from './codex-hooks-config.js';
 import { resolveHookNodePath } from './hook-node-runtime.js';
 import { checkHookNodes, checkRecentCapture, gatherCaptureFacts, type HookClient, type HookNodeProbe } from './doctor-capture.js';
+import { recoverInstall } from './install-recovery.js';
 import { checkInstallVersions } from './doctor-install-versions.js';
 import { buildContextReport, contextChecks, DEFAULT_CONTEXT_DAYS, formatContextReport } from './doctor-context.js';
 import {
@@ -1261,6 +1262,27 @@ program
         : formatRuntimeResourceReport(report));
     } catch {
       console.error('Runtime status failed');
+      process.exitCode = 1;
+    }
+  });
+
+program
+  .command('recover-install')
+  .description('Preview recovery of this user-owned npm global installation from a trusted staged package')
+  .option('--from <package>', 'Absolute path to a separately staged global claude-memory-layer package')
+  .option('--expect <version>', 'Exact version of the staged package')
+  .option('--apply', 'Back up and replace this installation after isolated validation')
+  .action((options: { from?: string; expect?: string; apply?: boolean }) => {
+    try {
+      const root = findClaudeMemoryPackage(__filename, file => fs.readFileSync(file, 'utf8'))?.packageRoot;
+      if (!root) throw new Error('Cannot identify this CLI package');
+      const result = recoverInstall({ ...options, root });
+      console.log(JSON.stringify(result, null, 2));
+      console.log(result.applied
+        ? 'Storage and recall verified. Restart clients and run doctor.'
+        : 'Preview only. Stop clients before applying a trusted package with --from, --expect and --apply.');
+    } catch (error) {
+      console.error('Installation recovery failed:', error instanceof Error ? error.message : 'unknown error');
       process.exitCode = 1;
     }
   });

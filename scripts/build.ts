@@ -152,6 +152,12 @@ async function build() {
     outfile: 'dist/services/host-check.js'
   });
 
+  await esbuild.build({
+    ...commonOptions,
+    entryPoints: ['scripts/install-hook-check.ts'],
+    outfile: 'dist/services/install-hook-check.js'
+  });
+
   // Build server
   console.log('📦 Building server...');
   await esbuild.build({

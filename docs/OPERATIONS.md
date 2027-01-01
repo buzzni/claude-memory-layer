@@ -606,3 +606,56 @@ claude-memory-layer repair supersede-session-summaries --project /path/to/projec
   the kept one, as for any summary a refresh hid.
 - **Other machines**: summaries already pushed by `mongo-sync` stay visible on the other machines until the command
   runs there too.
+
+### Recover a user-owned npm installation
+
+Run `recover-install` from the copy you intend to replace. It identifies that
+CLI from its own file. Without `--apply` it only prints a plan. It never takes
+a target directory from the command line. Keep Saycode-managed copies on the
+host's update path. For system packages, wrappers, Windows or a custom layout,
+use the original installer. Do not use sudo.
+
+For a user-owned POSIX npm global prefix, stop hooks, MCP clients and workers
+using that copy and avoid concurrent package management. Check the reported
+prefix, Node and npm first. Choose a published version containing the recovery
+hook check and compatible with the data already stored. The example uses
+`PREFIX` for the absolute prefix and `VERSION` for an exact release you trust.
+Run each step only after the previous one succeeds.
+
+```sh
+node_bin="$PREFIX/bin/node"
+cli="$PREFIX/bin/claude-memory-layer"
+"$node_bin" "$cli" recover-install
+stage="$(mktemp -d)"
+stage="$(cd "$stage" && pwd -P)"
+(umask 022 && PATH="$PREFIX/bin:$PATH" "$PREFIX/bin/npm" install -g --prefix "$stage" "claude-memory-layer@$VERSION")
+candidate="$stage/lib/node_modules/claude-memory-layer"
+"$node_bin" "$cli" recover-install --from "$candidate" --expect "$VERSION"
+"$node_bin" "$cli" recover-install --from "$candidate" --expect "$VERSION" --apply
+"$node_bin" "$cli" doctor
+```
+
+Use a fresh stage and a trusted npm registry. npm checks download integrity.
+The command checks package identity and version but does not authenticate a
+local folder. Applying runs package code with your account's privileges.
+A temporary HOME isolates test data and the checks have a limited environment.
+This is not a security sandbox. Keep space for the stage, a second copy and
+the previous installation. The stage remains yours.
+
+The command copies the candidate to a private sibling directory, runs the
+lesson host check and a cross-session prompt/stop hook storage and recall
+check, moves the old package to `previous`, then moves the candidate into place
+and repeats the checks. There is a short gap between renames. A failed check
+after replacement restores the previous package and retains the rejected copy
+under `failed`. If another installer changes the target during verification,
+recovery leaves its files in place and keeps the backup for manual recovery. Keep the printed backup until all clients have restarted and
+`doctor` confirms the expected versions. Package recovery does not migrate or
+restore memory stores, re-register hooks, or rewrite MCP settings.
+
+If interrupted, stop all clients and confirm no updater is running. Inspect
+`$PREFIX/lib/node_modules/.cml-recovery-lock/recovery.json` for the target and
+backup paths. If the backup exists, verify its manifest and move any unverified
+replacement aside before renaming `previous` back to the exact target. If the
+backup does not exist, verify the original in place. If neither is available,
+use the original installer. Move the stale lock aside only after checking the
+installation. Run `doctor` again before restarting clients.

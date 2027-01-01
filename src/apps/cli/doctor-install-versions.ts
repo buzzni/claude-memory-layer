@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { installAdvice } from './install-recovery.js';
 import { parseNodeHookCommand } from './claude-settings-hooks.js';
 import type { HookClient, HookNodeProbe } from './doctor-capture.js';
 import { findClaudeMemoryPackage, findPathInstalls, safeVersion, type DoctorCheckResult } from './doctor.js';
@@ -72,7 +73,7 @@ export function checkInstallVersions(input: InstallInputs): DoctorCheckResult | 
   const rows = Array.from(copies, ([root, { version, clients }]) => {
     if (version) known.add(version);
     else unknown = true;
-    return `CML ${version ?? 'unknown'} at ${JSON.stringify(root)} [${[...clients].join(', ')}]`;
+    return `CML ${version ?? 'unknown'} at ${JSON.stringify(root)} [${[...clients].join(', ')}] (${installAdvice(root)})`;
   });
   const mismatch = known.size > 1;
   const summary = mismatch ? 'CML version mismatch' : unknown ? 'Unverified CML versions' : 'Matching CML versions';

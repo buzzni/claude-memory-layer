@@ -72,6 +72,7 @@ process.stdin.resume();
 `);
   for (const hook of HOOK_ENTRIES) writeBundle(root, `hooks/${hook}.js`, hookBody(SILENT_HOOKS.has(hook) ? '' : '{}\n'));
   writeBundle(root, 'services/host-check.js', "console.log('host-check-ok');\n");
+  writeBundle(root, 'services/install-hook-check.js', "console.log('recovery-hooks-ok');\n");
   writeBundle(root, 'core/index.js', 'export const ready = true;\n');
   return root;
 }
@@ -140,6 +141,14 @@ describe('dist smoke', () => {
       expect(report).toContain(detail);
     });
   });
+
+  it('rejects a zero-exit recovery check without a confirmed recall', () => {
+    const root = createFixture();
+    writeBundle(root, 'services/install-hook-check.js', 'process.exit(0);\n');
+    const result = runSmoke(root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('FAIL isolated recovery hooks');
+  }, SMOKE_RUN_TIMEOUT_MS);
 
   // The smoke reports every check on its own, so one run over a dist with one
   // broken entry point of each kind shows that each kind is caught.
