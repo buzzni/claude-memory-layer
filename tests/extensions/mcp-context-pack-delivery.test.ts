@@ -287,9 +287,11 @@ describe('MCP context-pack delivery on SQLite', () => {
     expect(text).not.toContain('maxChars=50000');
     expect(body).toContain('verify the second gateway and record the recovery result.');
     expect(body).toContain(`sourceRef=mem:${secondaryRef}`);
-    expect(body).not.toContain(signal);
+    const evidence = body.split('### Relevant Memories')[1].split('### ')[0];
+    expect(evidence).toContain(signal);
+    expect(evidence).toContain(`sourceRef=mem:${primaryRef}`);
     expect(await store.getRecentRetrievalTraces()).toMatchObject([{
-      selectedCount: 2, outcomeDiagnostics: { contextPackDelivery: { returnedCount: 1 } }
+      selectedCount: 2, outcomeDiagnostics: { contextPackDelivery: { returnedCount: 2 } }
     }]);
     const readOnly = await pack({ ...args, maxChars: 1000, refreshLatest: false });
     expect(readOnly.length).toBeLessThanOrEqual(1000);
@@ -355,5 +357,60 @@ describe('MCP context-pack delivery on SQLite', () => {
     expect(source.isError, source.content[0]?.text).not.toBe(true);
     expect(source.content[0]?.text).toContain(signal);
     expect(await store.getRecentRetrievalTraces()).toHaveLength(0);
+  });
+
+  it.each(['cl100k_base', 'o200k_base'])('preserves two cited previews with long session IDs (%s)', async tokenEncoding => {
+    const longSession = `fixture-long-session-${'a1b2c3d4'.repeat(24)}`;
+    const query = 'vermilion-ledger-4417';
+    const evidence = ['결정: rotate the cache key nightly.', '확인: keep the audit mirror read-only.'];
+    const refs = [];
+    for (const [index, content] of evidence.entries()) {
+      const saved = await store.append({
+        eventType: 'agent_response', sessionId: longSession,
+        timestamp: new Date(Date.UTC(2026, 11, 31, 2, index)),
+        content: `${query} ${content} <private>${privateText}</private>`,
+        metadata: { projectPath, source: 'hermes', scope: { project: { hash: hashProjectPath(projectPath) } } }
+      });
+      if (!saved.success) throw new Error(saved.error);
+      refs.push(generateCitationId(saved.eventId));
+    }
+    const text = await pack({ query, sessionId: longSession, tokenEncoding, maxTokens: 250, compression: 'safe' });
+    const tokenizer = tokenEncoding === 'cl100k_base'
+      ? await import('gpt-tokenizer/encoding/cl100k_base')
+      : await import('gpt-tokenizer/encoding/o200k_base');
+    expect(tokenizer.encode(text).length).toBeLessThanOrEqual(250);
+    expect(text).not.toContain(privateText);
+    expectNoScopeLeak(text);
+    const [body, followUp] = text.split('### Follow-up Lookups');
+    const blocks = body.split('### Relevant Memories')[1].split('### ')[0].split(/^\d+\. \[mem:/m).slice(1);
+    expect(blocks).toHaveLength(2);
+    for (const [index, ref] of refs.entries()) {
+      const block = blocks.find(part => part.startsWith(ref + ']'));
+      expect(block).toContain('type=agent_response origin=assistant date=2026-12-31 source=hermes');
+      expect(block).toContain(`sourceRef=mem:${ref}`);
+      expect(block).toContain(evidence[index]);
+      expect(followUp).toContain(ref);
+    }
+    expect(await store.getRecentRetrievalTraces()).toMatchObject([{
+      selectedCount: 2, outcomeDiagnostics: { contextPackDelivery: { returnedCount: 2 } }
+    }]);
+  });
+
+  it.each(['cl100k_base', 'o200k_base'])('does not count a partial Korean preview (%s)', async tokenEncoding => {
+    const query = 'persimmonledger';
+    const saved = await store.append({
+      eventType: 'agent_response', sessionId: 'fixture-routing', timestamp: new Date(),
+      content: query + ' ' + '쌍둥이 ' + '뾰족뾰족 울퉁불퉁 흙빛 팥죽 곁들임 '.repeat(14),
+      metadata: { projectPath, source: 'hermes', scope: { project: { hash: hashProjectPath(projectPath) } } }
+    });
+    if (!saved.success) throw new Error(saved.error);
+    const text = await pack({ query, tokenEncoding, maxTokens: 250, compression: 'safe' });
+    const [body, followUp] = text.split('### Follow-up Lookups');
+    expect(body).toContain('context-pack truncated');
+    expect(body).toContain('쌍둥이');
+    expect(followUp).toContain(generateCitationId(saved.eventId));
+    expect(await store.getRecentRetrievalTraces()).toMatchObject([{
+      selectedCount: 1, outcomeDiagnostics: { contextPackDelivery: { returnedCount: 0 } }
+    }]);
   });
 });

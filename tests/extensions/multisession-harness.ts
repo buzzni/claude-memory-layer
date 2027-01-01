@@ -142,7 +142,7 @@ export const registerBenchmark = (mode: 'regression' | 'comparison') => describe
     const quality = score(item.expected.map(key => ids[key]), selected, text, returned);
     if (mode === 'regression') {
       expect(quality.recall, item.name).toBe(1);
-      expect(quality.delivery, item.name).toBeGreaterThanOrEqual(maxTokens === 500 ? 1 : 0.5);
+      expect(quality.delivery, item.name).toBe(1);
     }
     return { name: item.name, tokens, latencyMs, quality };
   }
