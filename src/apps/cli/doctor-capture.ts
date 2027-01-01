@@ -133,7 +133,11 @@ function judgeHookNode(
  */
 export function checkHookNodes(
   clients: readonly HookClient[],
-  deps: { probeImpl?: typeof probeHookNode; platform?: NodeJS.Platform } = {}
+  deps: {
+    probeImpl?: typeof probeHookNode;
+    platform?: NodeJS.Platform;
+    onProbe?: (command: string, result: HookNodeProbe) => void;
+  } = {}
 ): DoctorCheckResult {
   const name = 'hook-node';
   const probe = deps.probeImpl ?? probeHookNode;
@@ -141,15 +145,19 @@ export function checkHookNodes(
 
   const findings: HookNodeFinding[] = [];
   for (const client of clients) {
-    const probed = new Set<string>();
+    const probed = new Map<string, HookNodeProbe>();
     for (const command of client.commands) {
       const parsed = parseNodeHookCommand(command);
       if (!parsed) continue;
       const install = path.dirname(path.dirname(parsed.target));
       const key = `${parsed.runtime}\n${install}`;
-      if (probed.has(key)) continue;
-      probed.add(key);
-      findings.push(judgeHookNode(client, parsed.runtime, install, probe(parsed.runtime, parsed.target), platform));
+      let result = probed.get(key);
+      if (!result) {
+        result = probe(parsed.runtime, parsed.target);
+        probed.set(key, result);
+        findings.push(judgeHookNode(client, parsed.runtime, install, result, platform));
+      }
+      deps.onProbe?.(command, result);
     }
   }
   if (findings.length === 0) return { name, status: 'pass', detail: 'no registered hook command to check' };

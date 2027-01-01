@@ -149,7 +149,8 @@ import {
   type CodexHooksConfig
 } from './codex-hooks-config.js';
 import { resolveHookNodePath } from './hook-node-runtime.js';
-import { checkHookNodes, checkRecentCapture, gatherCaptureFacts, type HookClient } from './doctor-capture.js';
+import { checkHookNodes, checkRecentCapture, gatherCaptureFacts, type HookClient, type HookNodeProbe } from './doctor-capture.js';
+import { checkInstallVersions } from './doctor-install-versions.js';
 import { buildContextReport, contextChecks, DEFAULT_CONTEXT_DAYS, formatContextReport } from './doctor-context.js';
 import {
   formatCodexValidationReport,
@@ -1317,15 +1318,25 @@ program
 
     const embeddingBackendScript = await loadEmbeddingBackendScript(packageRoot);
 
+    const runningPackageRoot = findClaudeMemoryPackage(__filename, (p) => fs.readFileSync(p, 'utf-8'))?.packageRoot;
+    const hooks = registeredHookClients(settings, pluginPath, enabledPlugin);
+    const mcp = readMcpClientConfigs({ cwd: process.cwd() });
+    const cliSqlite = checkSqliteBinding();
+    const probes = new Map<string, HookNodeProbe>();
+    const hookNodes = checkHookNodes(hooks, { onProbe: (command, result) => probes.set(command, result) });
+    const versions = runningPackageRoot && checkInstallVersions({
+      packageRoot: runningPackageRoot, hooks, mcp, pathEnv: process.env.PATH ?? '', cliSqlite, probes
+    });
     const checks: DoctorCheckResult[] = [
       checkNodeVersion(process.version, readEnginesNodeRange(packageRoot)),
       checkPluginFiles(pluginPath),
       checkSessionEndHandlerLoads(pluginPath),
       checkPostToolUseHandlerLoads(pluginPath),
-      checkSqliteBinding(),
+      cliSqlite,
       await checkVectorStoreModule(),
       checkHooksInstalled(settings, pluginPath, {}, enabledPlugin),
-      checkHookNodes(registeredHookClients(settings, pluginPath, enabledPlugin)),
+      hookNodes,
+      ...(versions ? [versions] : []),
       checkSessionEndPendingJobs(listPendingSessionEndJobs()),
       checkEmbeddingBackend(packageRoot, embeddingBackendScript?.isEmbeddingBackendAvailable ?? null),
       checkSummaryProvider(gatherSummaryProviderFacts()),
@@ -1334,8 +1345,7 @@ program
       checkToolOutputRetention(loadToolOutputRetentionPolicy()),
       checkPathConsistency('claude-memory-layer', process.env.PATH ?? ''),
       checkPathConsistency('claude-memory-layer-mcp', process.env.PATH ?? ''),
-      ...readMcpClientConfigs({ cwd: process.cwd() })
-        .map((read) => checkMcpClientConfig(read, packageRoot, mcpServerEntry)),
+      ...mcp.map((read) => checkMcpClientConfig(read, packageRoot, mcpServerEntry)),
       checkProjectStoreAccess(projectStorePath),
       checkRecentCapture(gatherCaptureFacts({
         projectHash: hashProjectPath(process.cwd()),
@@ -1348,7 +1358,7 @@ program
       fix: options.fix === true,
       repairEmbeddingBackend: (check) => repairEmbeddingBackend(check, {
         packageRoot,
-        runningPackageRoot: findClaudeMemoryPackage(__filename, (p) => fs.readFileSync(p, 'utf-8'))?.packageRoot,
+        runningPackageRoot,
         script: embeddingBackendScript,
         memoryRoot,
         semanticSocketPath: process.env.CLAUDE_MEMORY_SEMANTIC_SOCKET || path.join(memoryRoot, 'semantic-daemon.sock')
