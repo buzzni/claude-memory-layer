@@ -30,6 +30,10 @@ claude-memory-layer: memory did not load for this session because its store coul
 
 The line carries the error's code and never its text, which names store paths. A host that runs the hook as its worker (`CLAUDE_MEMORY_RECALL_OWNER=host-worker`) still gets the empty envelope and reads the `[cml-recall]` diagnostic, where a Node that cannot load the module is `ERR_DLOPEN_FAILED`.
 
+**`doctor`, check `install-versions`.** When two or more CML package roots are identifiable, this line groups the CLI, registered Claude Code and Codex hooks, plugin hooks, absolute MCP targets and PATH candidates by their real package directory. It compares versions on disk. Aliases of one package count once. A mismatch or an unknown version produces a warning. Matching versions can still have different Node runtimes or broken bindings. Check `sqlite` and `hook-node` separately.
+
+The report reuses the CLI and hook SQLite checks. It does not launch additional MCP or PATH programs, infer a running server's version or scan hidden host installations. Relative scripts, wrappers, Node flags and broken targets may be absent. An absent line does not prove there is only one copy. Existing path and registration warnings still apply. Before using [team visibility](memory-asset-permissions.md#compatibility), align the copies through their respective package managers, restart clients and run `doctor` again. `doctor --fix` does not update these installations.
+
 **`doctor`, check `hook-node`.** A hook runs with the Node its command names, in the install its command points at; neither has to be the Node or the install that runs `doctor`. The check starts each registered Node (Claude Code `settings.json`, Codex `hooks.json`, the plugin) and has it open SQLite from that install.
 
 | Result | Meaning | What to do |

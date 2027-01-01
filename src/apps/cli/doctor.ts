@@ -1159,7 +1159,7 @@ export function checkLessonHost(storage: string): DoctorCheckResult {
   return { name, status: 'pass', detail: `Store opened at ${last.updatedAt}. This does not verify account grants or approval.` };
 }
 
-function safeVersion(value: unknown): string | undefined {
+export function safeVersion(value: unknown): string | undefined {
   return typeof value === 'string' && /^\d+\.\d+\.\d+(?:-aplus\.\d+)?$/.test(value) && value.length < 50 ? value : undefined;
 }
 
