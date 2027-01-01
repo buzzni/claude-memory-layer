@@ -44,8 +44,9 @@ export function installAdvice(root: string): string {
     case 'npm': {
       try {
         const uid = process.getuid?.();
-        if (uid && fs.lstatSync(root).uid === uid &&
-            fs.lstatSync(path.join(root, 'dist/services/install-hook-check.js')).isFile()) {
+        if (uid) {
+          inspect(root, uid, false);
+          checkPrefix(root, uid);
           return 'Preview recover-install with this prefix’s Node';
         }
       } catch { /* Older packages do not ship the recovery check. */ }
@@ -71,6 +72,7 @@ function inspect(root: string, uid: number, candidate: boolean, staged = false):
   if (candidate) {
     for (const target of Object.values(bins)) fs.accessSync(path.join(root, target), fs.constants.X_OK);
   }
+  if (fs.statSync(path.join(root, 'package.json')).size > 1024 * 1024) throw new Error('Oversized package manifest');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   if (manifest.name !== name || !safeVersion(manifest.version) ||
       Object.entries(bins).some(([bin, target]) => manifest.bin?.[bin] !== target)) {
@@ -78,6 +80,33 @@ function inspect(root: string, uid: number, candidate: boolean, staged = false):
   }
   if (candidate && !fs.lstatSync(path.join(root, 'node_modules')).isDirectory()) throw new Error('Missing dependencies');
   return manifest.version;
+}
+
+function checkPrefix(root: string, uid: number, node?: string): void {
+  const parent = path.dirname(root);
+  const prefix = path.resolve(parent, '../..');
+  const bin = path.join(prefix, 'bin');
+  for (const dir of [prefix, bin, path.dirname(parent), parent]) {
+    const stat = fs.lstatSync(dir);
+    const brew = prefix === '/opt/homebrew' && dir !== parent;
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & (brew ? 0o002 : 0o022))) throw new Error('Unsafe npm prefix');
+  }
+  const runtime = path.join(bin, 'node');
+  fs.accessSync(runtime, fs.constants.X_OK);
+  fs.accessSync(path.join(bin, 'npm'), fs.constants.X_OK);
+  if (!fs.statSync(runtime).isFile() || (node && fs.realpathSync(runtime) !== fs.realpathSync(node)) ||
+      !fs.statSync(path.join(bin, 'npm')).isFile()) throw new Error('Use the Node and npm of this prefix');
+  for (const [key, target] of Object.entries(bins)) {
+    const link = path.join(bin, key);
+    if (!fs.lstatSync(link).isSymbolicLink() || fs.realpathSync(link) !== path.join(root, target)) {
+      throw new Error('Unexpected npm bin link');
+    }
+  }
+}
+
+function sameDirectory(dir: string, expected: fs.Stats): boolean {
+  const current = fs.lstatSync(dir, { throwIfNoEntry: false });
+  return !!current && current.isDirectory() && current.dev === expected.dev && current.ino === expected.ino;
 }
 
 // npm creates relative .bin links. Preserve those verbatim, never external references.
@@ -143,19 +172,7 @@ export function recoverInstall(input: RecoveryInput, deps: Dependencies = {}) {
     const current = fs.lstatSync(root);
     if (current.dev !== original.dev || current.ino !== original.ino || current.uid !== uid ||
         fs.realpathSync(root) !== root || inspect(root, uid!, false) !== version) throw new Error('Installation changed');
-    for (const dir of [prefix, bin, path.dirname(parent), parent]) {
-      const stat = fs.lstatSync(dir);
-      const brew = prefix === '/opt/homebrew' && dir !== parent;
-      if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & (brew ? 0o002 : 0o022))) throw new Error('Unsafe npm prefix');
-    }
-    if (fs.realpathSync(path.join(bin, 'node')) !== fs.realpathSync(node) ||
-        !fs.statSync(path.join(bin, 'npm')).isFile()) throw new Error('Use the Node and npm of this prefix');
-    for (const [key, target] of Object.entries(bins)) {
-      const link = path.join(bin, key);
-      if (!fs.lstatSync(link).isSymbolicLink() || fs.realpathSync(link) !== path.join(root, target)) {
-        throw new Error('Unexpected npm bin link');
-      }
-    }
+    checkPrefix(root, uid!, node);
   }
   checkTarget();
   const plan = { root, version, node, npm: path.join(bin, 'npm') };
@@ -178,7 +195,9 @@ export function recoverInstall(input: RecoveryInput, deps: Dependencies = {}) {
     fs.writeFileSync(path.join(lock, 'recovery.json'), JSON.stringify({ root, backup, version, expect }), { flag: 'wx' });
     copyPackage(from, staged, uid);
     if (inspect(staged, uid, true, true) !== expect) throw new Error('Staged version changed');
+    const candidate = fs.lstatSync(staged);
     verify(staged, expect);
+    if (!sameDirectory(staged, candidate)) throw new Error('Staged directory changed');
     checkTarget();
     rename(root, backup);
     keepLock = true;
@@ -187,9 +206,17 @@ export function recoverInstall(input: RecoveryInput, deps: Dependencies = {}) {
       staged = undefined;
       if (inspect(root, uid, true) !== expect) throw new Error('Installed version changed');
       verify(root, expect);
+      if (!sameDirectory(root, candidate)) throw new Error('Installed directory changed');
     } catch (error) {
       try {
-        if (!staged) rename(root, path.join(work, 'failed'));
+        // A package manager may have replaced the directory while the checks ran.
+        // Never move its files aside or overwrite an unrelated directory on rollback.
+        if (!sameDirectory(backup, original)) throw new Error('Backup changed');
+        if (!staged && fs.lstatSync(root, { throwIfNoEntry: false })) {
+          if (!sameDirectory(root, candidate)) throw new Error('Installation changed');
+          rename(root, path.join(work, 'failed'));
+        }
+        if (fs.lstatSync(root, { throwIfNoEntry: false })) throw new Error('Target occupied');
         rename(backup, root);
       } catch {
         throw new Error('Manual recovery required. Previous package: ' + backup);

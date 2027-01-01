@@ -1,5 +1,5 @@
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
   realpathSync, renameSync, rmSync, symlinkSync, writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -108,6 +108,31 @@ describe('recoverInstall', () => {
     expect(installAdvice(installed.root)).toContain('npm');
     expect(installAdvice('/usr/lib/node_modules/claude-memory-layer')).toContain('original installer');
     expect(installAdvice('/home/user/.aplus/lib/node_modules/claude-memory-layer')).toContain('Saycode');
+  });
+
+  it('does not recommend recovery without prefix Node or with unsafe permissions', () => {
+    const { installed } = setup();
+    chmodSync(installed.root, 0o775);
+    expect(installAdvice(installed.root)).toContain('npm');
+    chmodSync(installed.root, 0o755);
+    rmSync(installed.node);
+    expect(installAdvice(installed.root)).toContain('npm');
+  });
+
+  it('leaves a concurrent replacement in place and retains the original backup', () => {
+    const { installed, candidate } = setup();
+    const displaced = join(base, 'displaced');
+    expect(() => recoverInstall({ root: installed.root, from: candidate.root, expect: EXPECT, apply: true },
+      deps(installed.node, root => {
+        if (root !== installed.root) return;
+        renameSync(root, displaced);
+        mkdirSync(root);
+        writeFileSync(join(root, 'unrelated'), 'preserve');
+        throw new Error('verification failed');
+      }))).toThrow(/Manual recovery/);
+    expect(readFileSync(join(installed.root, 'unrelated'), 'utf8')).toBe('preserve');
+    const journal = join(dirname(installed.root), '.cml-recovery-lock', 'recovery.json');
+    expect(version(JSON.parse(readFileSync(journal, 'utf8')).backup)).toBe('2.8.1');
   });
 
   it('does not take over a pending or interrupted recovery', () => {

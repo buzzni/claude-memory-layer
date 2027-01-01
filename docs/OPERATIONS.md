@@ -628,7 +628,7 @@ cli="$PREFIX/bin/claude-memory-layer"
 "$node_bin" "$cli" recover-install
 stage="$(mktemp -d)"
 stage="$(cd "$stage" && pwd -P)"
-PATH="$PREFIX/bin:$PATH" "$PREFIX/bin/npm" install -g --prefix "$stage" "claude-memory-layer@$VERSION"
+(umask 022 && PATH="$PREFIX/bin:$PATH" "$PREFIX/bin/npm" install -g --prefix "$stage" "claude-memory-layer@$VERSION")
 candidate="$stage/lib/node_modules/claude-memory-layer"
 "$node_bin" "$cli" recover-install --from "$candidate" --expect "$VERSION"
 "$node_bin" "$cli" recover-install --from "$candidate" --expect "$VERSION" --apply
@@ -647,7 +647,8 @@ lesson host check and a cross-session prompt/stop hook storage and recall
 check, moves the old package to `previous`, then moves the candidate into place
 and repeats the checks. There is a short gap between renames. A failed check
 after replacement restores the previous package and retains the rejected copy
-under `failed`. Keep the printed backup until all clients have restarted and
+under `failed`. If another installer changes the target during verification,
+recovery leaves its files in place and keeps the backup for manual recovery. Keep the printed backup until all clients have restarted and
 `doctor` confirms the expected versions. Package recovery does not migrate or
 restore memory stores, re-register hooks, or rewrite MCP settings.
 
