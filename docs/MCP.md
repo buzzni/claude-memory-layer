@@ -125,6 +125,18 @@ Example workflow:
 
 This is most useful when Hermes, Codex and Claude Code share the same project-scoped memory. `mem-source-ref` returns allowlisted metadata and privacy-filtered previews, not raw transcripts.
 
+## Context pack token limits
+
+To count the returned text with a specific encoding, pass both `maxTokens` (250–12,500) and `tokenEncoding` to `mem-context-pack`.
+
+```json
+{ "projectPath": "/repo/app", "query": "배포 복구", "maxTokens": 500, "tokenEncoding": "o200k_base" }
+```
+
+Choose `o200k_base` or `cl100k_base` to match the consuming model. The server loads that tokenizer locally on demand. It counts ordinary text, including truncation markers and follow-up links. The limit excludes MCP framing, chat templates and any other instructions. It does not predict Claude's tokenizer. An unsupported encoding or missing token limit produces an error before a refresh can run.
+
+With an encoding, the token limit and `maxChars` apply independently, with a safety ceiling of 50,000 UTF-16 code units. Trimming may leave some budget unused. Without an encoding, `maxTokens` retains the existing four-character estimate and the tighter character cap wins.
+
 ## LLM lesson extraction
 
 `mem-lesson-candidates` first mines groups of repeated successful patterns deterministically, then extracts the lesson text (name, trigger, steps, failure modes) through a subprocess of the locally logged-in `claude` (or `codex`) CLI. No separate API key is needed. Results are cached per candidate group, so later lookups and promotion return the same text. Transcripts are redacted (paths, credentials) before they are passed to the subprocess. The CLI sends that content to its provider; see [SECURITY.md](../SECURITY.md).

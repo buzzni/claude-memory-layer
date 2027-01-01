@@ -213,7 +213,12 @@ export const toolDefinitions: Tool[] = [
           type: 'number',
           minimum: 250,
           maximum: 12500,
-          description: 'Maximum final context-pack tokens, estimated at ~4 chars/token after the selected compression mode and final assembly trimming (default: no hard cap)'
+          description: 'Maximum final context-pack tokens, estimated at ~4 chars/token unless tokenEncoding is specified, after the selected compression mode and final assembly trimming (default: no hard cap)'
+        },
+        tokenEncoding: {
+          type: 'string',
+          enum: ['o200k_base', 'cl100k_base'],
+          description: 'Optional local BPE encoding for maxTokens. Counts the returned text including follow-up links, excluding protocol framing. Requires maxTokens. The 50000-character safety cap still applies.'
         },
         refreshLatest: {
           type: 'boolean',
