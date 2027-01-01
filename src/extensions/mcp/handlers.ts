@@ -2840,11 +2840,15 @@ async function handleMemContextPack(
   const lines: string[] = [
     '## Project Context Pack',
     '',
-    `- Query: ${safeInline(query, 160)}`,
+    `- Query: ${safeInline(query, 160)}`
+  ];
+  const countsStart = lines.length;
+  lines.push(
     `- Relevant memories: ${relevantMemories.length}`,
     `- Recent events inspected: ${recentEvents.length}`,
     `- Recent sessions shown: ${Math.min(sessionLimit, sessions.length)}`
-  ];
+  );
+  const countsEnd = lines.length;
 
   if (freshnessRun) {
     const refreshMode = autoFreshnessRefresh ? 'auto' : 'attempted';
@@ -2954,7 +2958,14 @@ async function handleMemContextPack(
   const canRecoverSearch = returnedCount < memoryBlockEnds.length;
   if (maxContextChars !== undefined && (canRecoverSearch || nextSessionEnd !== undefined)) {
     const lookup = sourceIds.length ? 'mem-source-ref' : 'mem-project-timeline';
-    lines.splice(noticeStart, noticeEnd - noticeStart, `- Filtered previews. Expand via ${lookup}.`, '');
+    if (tokenBudget && sourceIds.length) {
+      // The footer already names the lookup tool. Reclaim only diagnostic
+      // counts and repeated guidance, never warnings or source metadata.
+      lines.splice(noticeStart, noticeEnd - noticeStart);
+      lines.splice(countsStart, countsEnd - countsStart);
+    } else {
+      lines.splice(noticeStart, noticeEnd - noticeStart, `- Filtered previews. Expand via ${lookup}.`, '');
+    }
     const compact = lines.join('\n');
     const candidate = fit(compact);
     // Both sets of offsets follow the notice. Compare in the original coordinates.

@@ -135,7 +135,15 @@ To count the returned text with a specific encoding, pass both `maxTokens` (250â
 
 Choose `o200k_base` or `cl100k_base` to match the consuming model. The server loads that tokenizer locally on demand. It counts ordinary text, including truncation markers and follow-up links. The limit excludes MCP framing, chat templates and any other instructions. It does not predict Claude's tokenizer. An unsupported encoding or missing token limit produces an error before a refresh can run.
 
-With an encoding, the token limit and `maxChars` apply independently, with a safety ceiling of 50,000 UTF-16 code units. Trimming may leave some budget unused. Without an encoding, `maxTokens` retains the existing four-character estimate and the tighter character cap wins.
+With an encoding, the token limit and `maxChars` apply independently, with a safety ceiling of 50,000 UTF-16 code units. When this fits more complete evidence, the server can omit diagnostic counts and repeated guidance while keeping source lookups. Trimming may leave some budget unused. Without an encoding, `maxTokens` retains the existing four-character estimate and the tighter character cap wins.
+
+### Multi-session delivery benchmark
+
+Run `npm run benchmark:multisession` in a development checkout. The Vitest output includes one JSON line per budget with `benchmark: "mcp-multisession/v1"`. The fixture uses isolated SQLite storage, the MCP handler and local o200k_base counting. It does not query the semantic daemon or read user conversations.
+
+The four positive cases cover evidence split across sessions, a superseded decision, a Korean checklist and a competing policy note. Recall@3 and MRR use selected events. Delivery requires a complete cited preview with the expected answer in Relevant Memories. Follow-up links and duplicate timeline text do not count. Each positive query has equal weight. An unrelated query must return no search matches and contributes only to latency and token totals.
+
+Each budget gets one warm-up and two passes over five queries. Latency covers the handler call, including retrieval and rendering. The ten measured calls per budget are a smoke benchmark, so p95 is the slowest sample. Timing is informational. Generated citation IDs can change token counts between runs.
 
 ## LLM lesson extraction
 
