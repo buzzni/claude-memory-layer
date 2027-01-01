@@ -92,6 +92,7 @@ import {
   expandKeywordQuery,
   keywordConcepts,
   isGenericContinuationQuery,
+  isShortRepairFollowUpQuery,
   isLowSignalContextContent
 } from '../../core/retrieval-quality.js';
 import type { RetrievalMode } from '../../core/retriever.js';
@@ -2896,15 +2897,20 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     lines.push('');
   }
 
+  // Follow-up repair is a rendering hint only. It must not opt into
+  // continuation retrieval, timeline filtering or automatic imports.
+  const prioritizeTimeline = maxContextChars !== undefined
+    && (genericContinuationQuery || isShortRepairFollowUpQuery(query));
+  const sessionBlockEnds: number[] = [];
   let memoryBlockEnds: number[];
   if (genericContinuationQuery) {
     appendCuratedLessons(lines, curatedLessons);
-    appendRecentTimeline(lines, sessions, formatOptions);
+    appendRecentTimeline(lines, sessions, formatOptions, prioritizeTimeline ? sessionBlockEnds : undefined);
     memoryBlockEnds = appendRelevantMemories(lines, relevantMemories, formatOptions);
   } else {
     memoryBlockEnds = appendRelevantMemories(lines, relevantMemories, formatOptions);
     appendCuratedLessons(lines, curatedLessons);
-    appendRecentTimeline(lines, sessions, formatOptions);
+    appendRecentTimeline(lines, sessions, formatOptions, prioritizeTimeline ? sessionBlockEnds : undefined);
   }
 
   if (perspectiveBundle) {
@@ -2927,16 +2933,20 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
   const { text: originalText, retainedPrefixLength } = applyContextPackBudget(full, maxContextChars);
   let text = originalText;
   let returnedCount = memoryBlockEnds.filter(end => end <= retainedPrefixLength).length;
-  // Shorten only the notice, and only for a gain in complete search results.
-  // Checking every cut avoids losing a second result when a larger budget
-  // happens to fit the first one with the full notice.
-  if (!genericContinuationQuery && maxContextChars !== undefined && returnedCount < memoryBlockEnds.length) {
-    lines.splice(noticeStart, noticeEnd - noticeStart, '- Filtered previews. Expand via mem-source-ref.', '');
+  // Compare only complete blocks. A follow-up link or the truncation
+  // marker cannot finish a session preview or a search result.
+  const nextSessionEnd = sessionBlockEnds.find(end => end > retainedPrefixLength);
+  const canRecoverSearch = returnedCount < memoryBlockEnds.length;
+  if (maxContextChars !== undefined && (canRecoverSearch || nextSessionEnd !== undefined)) {
+    const lookup = sourceIds.length ? 'mem-source-ref' : 'mem-project-timeline';
+    lines.splice(noticeStart, noticeEnd - noticeStart, `- Filtered previews. Expand via ${lookup}.`, '');
     const compact = lines.join('\n');
-    const saved = full.length - compact.length;
     const candidate = applyContextPackBudget(compact, maxContextChars);
-    const compactCount = memoryBlockEnds.filter(end => end - saved <= candidate.retainedPrefixLength).length;
-    if (compactCount > returnedCount) {
+    // Both sets of offsets follow the notice. Compare in the original coordinates.
+    const compactPrefix = candidate.retainedPrefixLength + (full.length - compact.length);
+    const compactCount = memoryBlockEnds.filter(end => end <= compactPrefix).length;
+    const gainsSession = nextSessionEnd !== undefined && nextSessionEnd <= compactPrefix;
+    if (compactCount > returnedCount || (compactCount === returnedCount && gainsSession)) {
       text = candidate.text;
       returnedCount = compactCount;
     }
@@ -3692,7 +3702,8 @@ export function appendCuratedLessons(lines: string[], lessons: CanonicalMemoryIn
 function appendRecentTimeline(
   lines: string[],
   sessions: SessionSummary[],
-  formatOptions: ContextPackFormatOptions = DEFAULT_CONTEXT_PACK_FORMAT_OPTIONS
+  formatOptions: ContextPackFormatOptions,
+  sessionBlockEnds?: number[]
 ): void {
   lines.push('### Recent Project Timeline', '');
   if (sessions.length === 0) {
@@ -3701,8 +3712,12 @@ function appendRecentTimeline(
   }
 
   const compact = formatOptions.compression !== 'off';
+  let offset = sessionBlockEnds ? lines.reduce((length, line) => length + line.length + 1, 0) : 0;
   for (const session of sessions) {
-    lines.push(formatSessionSummary(session, compact));
+    const block = formatSessionSummary(session, compact);
+    lines.push(block);
+    sessionBlockEnds?.push(offset + block.trimEnd().length);
+    offset += block.length + 1;
   }
 }
 

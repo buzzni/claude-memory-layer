@@ -168,7 +168,7 @@ describe('MCP context-pack delivery on SQLite', () => {
     expect(search.isError).not.toBe(true);
     expect(search.content[0]?.text).toContain(primaryRef);
     expectNoScopeLeak(search.content[0]?.text ?? '');
-    expect((await store.getRecentRetrievalTraces()).find((trace) => trace.selectedCount > 0))
+    expect((await store.getRecentRetrievalTraces()).find((trace) => trace.triggerType === 'context_pack' && trace.selectedCount > 0))
       .toMatchObject({ queryText: '우회로' });
   });
 
@@ -234,6 +234,40 @@ describe('MCP context-pack delivery on SQLite', () => {
         resume: { chars: resume.chars, latencyMs: resume.latencyMs, latestSignal: timeline.includes(signal) }
       }) + '\n');
     }
+  });
+
+  it.each([['이어서', 250], ['fix it', 325]] as const)('keeps two recent session previews for "%s" in a read-only snapshot', async (query, maxTokens) => {
+    const latest = 'Gateway rollback is complete. Next, verify the new routing table.';
+    const saved = await store.append({
+      eventType: 'agent_response',
+      sessionId: 'fixture-latest',
+      timestamp: new Date(Date.UTC(2026, 11, 31, 2, 4)),
+      content: latest,
+      metadata: { projectPath, source: 'hermes', scope: { project: { hash: hashProjectPath(projectPath) } } }
+    });
+    expect(saved.success).toBe(true);
+    const args = { query, refreshLatest: false, compression: 'safe' };
+    const wide = await pack({ ...args, maxChars: 2400 });
+    const limited = await pack({ ...args, maxTokens, maxChars: 1600 });
+    const timeline = (text: string) => text.split('### Recent Project Timeline')[1]?.split('### ')[0].split('- Compression telemetry:')[0].trim();
+    expect(wide).toContain('### Compression Notice');
+    expect(timeline(wide)).toContain(latest);
+    expect(timeline(wide)).toContain(signal);
+    expect(limited.length).toBeLessThanOrEqual(maxTokens * 4);
+    expect(limited).toContain('Read-only retrieval:');
+    expect(limited).not.toContain(privateText);
+    expectNoScopeLeak(limited);
+    expect(timeline(limited)).toContain(timeline(wide));
+    if (query === 'fix it') {
+      // The lexical match takes space before the timeline. Preserve it
+      // even when a smaller budget cannot fit both sessions.
+      for (const text of [limited, await pack({ ...args, maxChars: 1000 })]) {
+        const [body, refs] = text.split('### Follow-up Lookups');
+        expect(body.split('### Recent Project Timeline')[0]).toContain(signal);
+        expect(refs).toContain(primaryRef);
+      }
+    }
+    expect(await store.getRecentRetrievalTraces()).toHaveLength(0);
   });
 
   it('recovers the first source without losing the read-only warning at 250 tokens', async () => {
