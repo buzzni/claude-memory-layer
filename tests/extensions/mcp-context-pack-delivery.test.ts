@@ -391,6 +391,19 @@ describe('MCP context-pack delivery on SQLite', () => {
       expect(block).toContain(evidence[index]);
       expect(followUp).toContain(ref);
     }
+    const readOnly = await pack({
+      query, sessionId: longSession, tokenEncoding, maxTokens: 320, maxChars: 1000, compression: 'safe', refreshLatest: false
+    });
+    expect(readOnly).toContain('Read-only retrieval:');
+    expect(readOnly.length).toBeLessThanOrEqual(1000);
+    expect(tokenizer.encode(readOnly).length).toBeLessThanOrEqual(320);
+    const readOnlyEvidence = readOnly.split('### Relevant Memories')[1].split('### ')[0];
+    expect(readOnlyEvidence).not.toContain('score=');
+    for (const [index, ref] of refs.entries()) {
+      expect(readOnlyEvidence).toContain(`sourceRef=mem:${ref}`);
+      expect(readOnlyEvidence).toContain(evidence[index]);
+    }
+    expect(readOnly).not.toContain(privateText);
     expect(await store.getRecentRetrievalTraces()).toMatchObject([{
       selectedCount: 2, outcomeDiagnostics: { contextPackDelivery: { returnedCount: 2 } }
     }]);
@@ -407,6 +420,12 @@ describe('MCP context-pack delivery on SQLite', () => {
     const text = await pack({ query, tokenEncoding, maxTokens: 250, compression: 'safe' });
     const [body, followUp] = text.split('### Follow-up Lookups');
     expect(body).toContain('context-pack truncated');
+    const tokenizer = tokenEncoding === 'cl100k_base'
+      ? await import('gpt-tokenizer/encoding/cl100k_base')
+      : await import('gpt-tokenizer/encoding/o200k_base');
+    expect(tokenizer.encode(text).length).toBeLessThanOrEqual(250);
+    expect(body).toContain('score=');
+    expect(body).toContain('session=fixture-routing');
     expect(body).toContain('쌍둥이');
     expect(followUp).toContain(generateCitationId(saved.eventId));
     expect(await store.getRecentRetrievalTraces()).toMatchObject([{
