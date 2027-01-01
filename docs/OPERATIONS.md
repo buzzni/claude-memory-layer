@@ -32,7 +32,29 @@ The line carries the error's code and never its text, which names store paths. A
 
 **`doctor`, check `install-versions`.** When two or more CML package roots are identifiable, this line groups the CLI, registered Claude Code and Codex hooks, plugin hooks, absolute MCP targets and PATH candidates by their real package directory. It compares versions on disk. Aliases of one package count once. A mismatch or an unknown version produces a warning. Matching versions can still have different Node runtimes or broken bindings. Check `sqlite` and `hook-node` separately.
 
-The report reuses the CLI and hook SQLite checks. It does not launch additional MCP or PATH programs, infer a running server's version or scan hidden host installations. Relative scripts, wrappers, Node flags and broken targets may be absent. An absent line does not prove there is only one copy. Existing path and registration warnings still apply. Before using [team visibility](memory-asset-permissions.md#compatibility), align the copies through their respective package managers, restart clients and run `doctor` again. `doctor --fix` does not update these installations.
+The report reuses the CLI and hook SQLite checks. It does not launch additional MCP or PATH programs, infer a running server's version or scan hidden host installations. Relative scripts, wrappers, Node flags and broken targets may be absent. An absent line does not prove there is only one copy. Existing path and registration warnings still apply. Before using [team visibility](memory-asset-permissions.md#compatibility), align the copies sharing that store through their respective package managers, restart clients and run `doctor` again. `doctor --fix` does not update these installations.
+
+#### Which installation to check first
+
+The first message identifies the highest-priority difference. The same directory
+can serve the CLI and several registered clients. Finding it on PATH as well
+does not lower its priority. All differences and unknown versions remain
+warnings. Check each directory's version in the same report.
+
+1. If registered hooks or MCP clients differ, identify the ones sharing a store.
+   Align those copies before enabling new shared features and restart affected clients.
+2. If only the running CLI differs from registered clients, check whether you
+   launched a development checkout or a temporary CLI before changing any copy.
+3. Verify missing or invalid CLI and registered package versions with the installer.
+4. For PATH-only differences or unknown candidates, check which executable the
+   launcher selects, including relative commands and wrappers. An unused candidate can remain installed.
+
+Saycode manages its bundled copies. Use the host update process for those.
+The owner of a user-managed global npm prefix can use [installation recovery](#recover-a-user-owned-npm-installation)
+where supported. Use the original installer for other packages. After an update,
+rerun `doctor` and check `install-versions`, `hook-node`, `sqlite` and `capture`.
+Matching identified versions alone cannot confirm that every client is running
+the same code or that every client shares a store.
 
 **`doctor`, check `hook-node`.** A hook runs with the Node its command names, in the install its command points at; neither has to be the Node or the install that runs `doctor`. The check starts each registered Node (Claude Code `settings.json`, Codex `hooks.json`, the plugin) and has it open SQLite from that install.
 

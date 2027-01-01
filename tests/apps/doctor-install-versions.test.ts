@@ -136,3 +136,196 @@ describe('checkInstallVersions', () => {
     expect(JSON.stringify(result)).not.toContain('sensitive-value');
   });
 });
+
+describe('checkInstallVersions policy precedence', () => {
+  const SUMMARIES = [
+    'Registered clients differ',
+    'CLI differs from registered clients',
+    'Unverified CLI or registered version',
+    'PATH-only version difference',
+    'Unverified PATH candidate',
+    'Matching identified CML versions'
+  ] as const;
+
+  function onPath(entries: Array<[string, string]>): string {
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    for (const [binary, target] of entries) {
+      chmodSync(target, 0o755);
+      symlinkSync(target, join(bin, binary));
+    }
+    return bin;
+  }
+
+  function hook(client: string, target: string) {
+    return { client, commands: [`node '${target}'`] };
+  }
+
+  function mcp(target: string) {
+    return {
+      client: 'claude-desktop' as const, configPath: join(root, 'config.json'),
+      servers: [{ name: 'cml', command: 'node', args: [target] }]
+    };
+  }
+
+  function expectSummary(result: ReturnType<typeof checkInstallVersions>, summary: typeof SUMMARIES[number]) {
+    expect(result?.name).toBe('install-versions');
+    expect(result?.detail.startsWith(summary)).toBe(true);
+    for (const other of SUMMARIES.filter(s => s !== summary)) {
+      expect(result?.detail).not.toContain(other);
+    }
+    if (summary === 'Matching identified CML versions') {
+      expect(result?.status).toBe('pass');
+      expect(result?.fix).toBeUndefined();
+    } else {
+      expect(result?.status).toBe('warn');
+      expect(result?.fix?.trim()).toBeTruthy();
+    }
+  }
+
+  it('reports mixed registered hook and MCP versions first, even with unverified and PATH-only differences', () => {
+    const current = install('current', '2.8.1');
+    const hookCopy = install('hook copy', '2.7.0');
+    const broken = install('broken', '2.8.1\nsensitive-value');
+    const pathCopy = install('path copy', '2.6.0');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [hook('Claude Code', hookCopy.hook), hook('Codex', broken.hook)],
+      mcp: [mcp(current.mcp)],
+      pathEnv: onPath([['claude-memory-layer', pathCopy.cli]])
+    });
+    expectSummary(result, 'Registered clients differ');
+    for (const part of ['Claude Code', 'Codex', 'claude-desktop', '2.7.0', '2.8.1', '2.6.0']) {
+      expect(result?.detail).toContain(part);
+    }
+    expect(JSON.stringify(result)).not.toContain('sensitive-value');
+  });
+
+  it('reports a CLI that differs from matching registered clients before unverified or PATH findings', () => {
+    const current = install('current', '2.8.1');
+    const registered = install('registered', '2.7.0');
+    const pathCopy = install('path copy', '2.6.0');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [hook('Claude Code', registered.hook)],
+      mcp: [mcp(registered.mcp)],
+      pathEnv: onPath([['claude-memory-layer', pathCopy.cli]])
+    });
+    expectSummary(result, 'CLI differs from registered clients');
+    expect(result?.detail).toContain(current.packageRoot);
+    expect(result?.detail).toContain(registered.packageRoot);
+  });
+
+  it('treats a copy found both as registered and on PATH as registered', () => {
+    const current = install('current', '2.8.1');
+    const shared = install('shared', '2.7.0');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [hook('Codex', shared.hook)],
+      mcp: [],
+      pathEnv: onPath([['claude-memory-layer', shared.cli]])
+    });
+    expectSummary(result, 'CLI differs from registered clients');
+    expect(result?.detail).toContain('Codex');
+  });
+
+  it('reports an unverified registered version before PATH-only differences', () => {
+    const current = install('current', '2.8.1');
+    const broken = install('broken', { major: 2 });
+    const pathCopy = install('path copy', '2.6.0');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [hook('Codex', broken.hook)],
+      mcp: [mcp(current.mcp)],
+      pathEnv: onPath([['claude-memory-layer', pathCopy.cli]])
+    });
+    expectSummary(result, 'Unverified CLI or registered version');
+    expect(result?.detail).toContain('unknown');
+  });
+
+  it('reports an unverified CLI version', () => {
+    const current = install('current', 'not a version');
+    const registered = install('registered', '2.8.1');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [hook('Codex', registered.hook)],
+      mcp: [],
+      pathEnv: ''
+    });
+    expectSummary(result, 'Unverified CLI or registered version');
+  });
+
+  it('reports a PATH-only version difference when registered copies match, ahead of unverified PATH candidates', () => {
+    const current = install('current', '2.8.1');
+    const registered = install('registered', '2.8.1');
+    const pathCopy = install('path copy', '2.7.0');
+    const pathBroken = install('path broken', '2.8.1\nsensitive-value');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [hook('Claude Code', registered.hook)],
+      mcp: [mcp(current.mcp)],
+      pathEnv: onPath([['claude-memory-layer', pathCopy.cli], ['claude-memory-layer-mcp', pathBroken.mcp]])
+    });
+    expectSummary(result, 'PATH-only version difference');
+    expect(result?.detail).toContain('2.7.0');
+    expect(result?.detail).toContain(pathCopy.packageRoot);
+    expect(JSON.stringify(result)).not.toContain('sensitive-value');
+  });
+
+  it('reports a PATH-only difference against the CLI alone', () => {
+    const current = install('current', '2.8.1');
+    const pathCopy = install('path copy', '2.7.0');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot, hooks: [], mcp: [],
+      pathEnv: onPath([['claude-memory-layer', pathCopy.cli]])
+    });
+    expectSummary(result, 'PATH-only version difference');
+    expect(result?.fix).toContain('relative commands and wrappers');
+  });
+
+  it('reports an unverified PATH candidate when every identified version matches', () => {
+    const current = install('current', '2.8.1');
+    const pathBroken = install('path broken', 'v2.8.1; rm -rf');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [hook('Codex', current.hook)],
+      mcp: [],
+      pathEnv: onPath([['claude-memory-layer-mcp', pathBroken.mcp]])
+    });
+    expectSummary(result, 'Unverified PATH candidate');
+    expect(result?.detail).toContain(pathBroken.packageRoot);
+    expect(JSON.stringify(result)).not.toContain('rm -rf');
+  });
+
+  it('passes when CLI, registered and PATH copies all match, keeping both roles of a shared path', () => {
+    const current = install('current', '2.8.1');
+    const registered = install('registered', '2.8.1');
+    const pathCopy = install('path copy', '2.8.1');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [hook('Codex', current.hook), hook('Claude Code', registered.hook)],
+      mcp: [mcp(registered.mcp)],
+      pathEnv: onPath([['claude-memory-layer', pathCopy.cli]])
+    });
+    expectSummary(result, 'Matching identified CML versions');
+    expect(result?.detail).toMatch(/\[CLI \(Node [^\]]*Codex/);
+  });
+
+  it('still omits the check when fewer than two identified copies exist, ignoring missing and wrapped targets', () => {
+    const current = install('current', '2.8.1');
+    const other = install('other', '2.7.0');
+    const result = checkInstallVersions({
+      packageRoot: current.packageRoot,
+      hooks: [
+        hook('Codex', join(root, 'missing', 'dist', 'hooks', 'stop.js')),
+        { client: 'Claude Code', commands: [`sh -c 'node ${other.hook}'`] }
+      ],
+      mcp: [{
+        client: 'codex' as const, configPath: join(root, 'config.toml'),
+        servers: [{ name: 'cml', command: 'node', args: ['--no-warnings', other.mcp] }]
+      }],
+      pathEnv: ''
+    });
+    expect(result).toBeUndefined();
+  });
+});
