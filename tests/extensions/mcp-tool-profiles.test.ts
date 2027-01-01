@@ -20,10 +20,11 @@ import { tools as compatibilityTools } from '../../src/extensions/mcp/tools.js';
 // Re-pinned 2026-11-18: force/refreshForce descriptions say what a force
 // reimport keeps and that a session the message limit could cut short is
 // skipped (#227).
+// Re-pinned for the optional mem-context-pack tokenEncoding and maxTokens description.
 const ALL_BASELINE = {
   count: 45,
-  bytes: 49_347,
-  sha256: 'aa1faf79483b4000f4404c9c8f692cc82ea7de737784e0cab5c58cf4d5b1e2b3',
+  bytes: 49_657,
+  sha256: '12e22b9df47742e2bdea3ab53b9e39c0f2a002f674efb58b359f97c8147bc382',
   names: [
     'external-market-context',
     'mem-search',
