@@ -9,9 +9,8 @@ import {
 } from './memory-asset-catalog-service.js';
 import { CoreMemoryBlockRepository } from './core-memory-block-repository.js';
 import { LessonRepository } from './lesson-repository.js';
-import { MemoryAssetPermissionService } from './memory-asset-permission-service.js';
 import { MemoryAssetRepository } from './memory-asset-repository.js';
-import type { MemoryAsset } from './memory-asset-permissions.js';
+import { checkMemoryAssetPermission, type MemoryAsset } from './memory-asset-permissions.js';
 
 const InputSchema = z.object({
   projectHash: z.string().trim().min(1).max(240),
@@ -36,13 +35,11 @@ export interface SharedCanonicalMemoryAsset {
  */
 export class SharedCanonicalMemoryAssetReadService {
   private readonly assets: MemoryAssetRepository;
-  private readonly permissions: MemoryAssetPermissionService;
   private readonly lessons: LessonRepository;
   private readonly blocks: CoreMemoryBlockRepository;
 
   constructor(db: SQLiteDatabase) {
     this.assets = new MemoryAssetRepository(db);
-    this.permissions = new MemoryAssetPermissionService(db);
     this.lessons = new LessonRepository(db);
     this.blocks = new CoreMemoryBlockRepository(db);
   }
@@ -53,18 +50,19 @@ export class SharedCanonicalMemoryAssetReadService {
     const asset = this.assets.get(assetId, parsed.projectHash);
     if (!asset
       || asset.status !== 'active'
-      || asset.visibility !== 'shared'
+      || (asset.visibility !== 'shared' && asset.visibility !== 'team')
       || !isCanonicalMemoryAssetRegistration(asset, parsed.canonicalType, parsed.canonicalId)) {
       return null;
     }
 
-    const decision = this.permissions.check({
-      projectHash: parsed.projectHash,
-      assetId,
-      requesterActorId: parsed.actorId,
-      permission: 'read'
+    // A local injection binding never authorizes a cross-project read.
+    const decision = checkMemoryAssetPermission({
+      asset,
+      actorId: parsed.actorId,
+      permission: 'read',
+      grant: asset.visibility === 'team' ? this.assets.getGrant(assetId, parsed.actorId, parsed.projectHash) : null
     });
-    if (!decision.decision.allowed) return null;
+    if (!decision.allowed) return null;
 
     const value = await this.loadCanonicalValue(
       parsed.canonicalType === 'lesson' ? parsed.lessonProjectHash ?? parsed.projectHash : parsed.projectHash,

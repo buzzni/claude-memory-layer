@@ -30,6 +30,29 @@ afterEach(() => {
 });
 
 describe('SharedCanonicalMemoryAssetReadService', () => {
+  it('isolates team grants for identical block ids and checks lifecycle even for owners', async () => {
+    const { store, blocks, permissions, service } = await createFixture();
+    try {
+      const assetId = 'core_memory_block:project';
+      for (const projectHash of ['a', 'b']) {
+        await blocks.upsert({ projectHash, blockKey: 'project', content: projectHash, updatedBy: 'owner', sourceEventIds: [] });
+        await permissions.create({ projectHash, requesterActorId: 'owner', assetId, assetType: 'memory',
+          title: 'Block', visibility: 'team', sourceRefs: [assetId] });
+      }
+      const owner = { projectHash: 'a', requesterActorId: 'owner', assetId };
+      const read = (projectHash: string, actorId: string) =>
+        service.get({ projectHash, actorId, canonicalType: 'core_memory_block', canonicalId: 'project' });
+      await permissions.setGrant({ ...owner, actorId: 'member', permissions: ['read'] });
+      await expect(read('a', 'member')).resolves.toMatchObject({ value: { content: 'a' } });
+      await expect(read('b', 'member')).resolves.toBeNull();
+      await expect(read('b', 'owner')).resolves.toMatchObject({ value: { content: 'b' } });
+      await permissions.update({ ...owner, status: 'archived' });
+      await expect(read('a', 'owner')).resolves.toBeNull();
+    } finally {
+      await store.close();
+    }
+  });
+
   it('returns only active, shared, valid canonical source records', async () => {
     const { store, lessons, permissions, service } = await createFixture();
     try {

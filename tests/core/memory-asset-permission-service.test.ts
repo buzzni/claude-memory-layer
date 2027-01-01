@@ -23,6 +23,29 @@ afterEach(() => {
 });
 
 describe('MemoryAssetPermissionService', () => {
+  it('requires grant as well as write for policy changes and rejects mixed patches atomically', async () => {
+    const { store, service } = await createFixture();
+    try {
+      const owner = { projectHash: 'p', requesterActorId: 'owner', assetId: 'a' };
+      const editor = { ...owner, requesterActorId: 'editor' };
+      await service.create({ ...owner, title: 'Original', assetType: 'memory' });
+      await service.setGrant({ ...owner, actorId: 'editor', permissions: ['write'] });
+      const audit = () => sqliteAll(store.getDatabase(), 'SELECT * FROM memory_governance_audit');
+      const before = audit();
+      for (const patch of [{ visibility: 'shared' }, { status: 'archived' }, { sourceRefs: ['new'] as string[] }] as const) {
+        await expect(service.update({ ...editor, title: 'Mixed', ...patch })).rejects.toThrow(MemoryAssetPermissionDeniedError);
+      }
+      expect(audit()).toEqual(before);
+      expect(await service.get(owner)).toMatchObject({ version: 1, title: 'Original', visibility: 'private' });
+      await service.setGrant({ ...owner, actorId: 'editor', permissions: ['grant'] });
+      await expect(service.update({ ...editor, visibility: 'team' })).rejects.toThrow(MemoryAssetPermissionDeniedError);
+      await service.setGrant({ ...editor, actorId: 'editor', permissions: ['write', 'grant'] });
+      await expect(service.update({ ...editor, visibility: 'team' })).resolves.toMatchObject({ version: 2 });
+    } finally {
+      await store.close();
+    }
+  });
+
   it('creates a private owner asset and hides it from unauthorized reads and lists', async () => {
     const { store, service } = await createFixture();
     try {

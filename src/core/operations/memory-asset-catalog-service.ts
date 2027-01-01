@@ -166,7 +166,18 @@ export class MemoryAssetCatalogService {
       }
     }
 
-    return this.buildResult(parsed.apply, parsed.projectHash, totalCandidates, planned, items);
+    const result = this.buildResult(parsed.apply, parsed.projectHash, totalCandidates, planned, items);
+    // Preserve scan and conflict counts, but never disclose unreadable registrations.
+    result.items = items.filter(item => {
+      if (item.action === 'create') return true;
+      // Even the owner of a conflicting ID has no rights over the canonical record.
+      if (item.action === 'conflict') return false;
+      return this.permissionService.check({
+        projectHash: parsed.projectHash, assetId: item.candidate.assetId,
+        requesterActorId: parsed.requesterActorId, permission: 'read'
+      }).decision.allowed;
+    });
+    return result;
   }
 
   private countCanonicalCandidates(projectHash: string, lessonProjectHash: string): number {

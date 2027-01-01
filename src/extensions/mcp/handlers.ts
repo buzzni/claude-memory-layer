@@ -1347,7 +1347,9 @@ async function handleLessonSave(context: MemoryOperationContext, args: Record<st
     operation: 'mem-lesson-save',
     projectHash: context.lessonProjectHash,
     permissionMode: access.mode,
-    lesson: formatLesson(lesson)
+    ...(access.mode === 'legacy' || access.check({
+      projectHash: context.projectHash, canonicalType: 'lesson', canonicalId: lesson.lessonId, requesterActorId, permission: 'read'
+    }).allowed ? { lesson: formatLesson(lesson) } : { updated: true })
   };
 }
 
@@ -1480,9 +1482,11 @@ async function handleMemoryAssetUpdate(
   context: MemoryOperationContext,
   args: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  const asset = await new MemoryAssetPermissionService(context.db).update({
+  const service = new MemoryAssetPermissionService(context.db);
+  const requesterActorId = requesterActorIdArg(args);
+  const asset = await service.update({
     projectHash: context.projectHash,
-    requesterActorId: requesterActorIdArg(args),
+    requesterActorId,
     assetId: requiredOperationString(args.assetId, 'assetId'),
     expectedVersion: args.expectedVersion as number | undefined,
     title: optionalString(args.title),
@@ -1496,7 +1500,9 @@ async function handleMemoryAssetUpdate(
   return {
     operation: 'mem-asset-update',
     projectHash: context.projectHash,
-    asset: formatMemoryAsset(asset)
+    ...(service.check({
+      projectHash: context.projectHash, assetId: asset.assetId, requesterActorId, permission: 'read'
+    }).decision.allowed ? { asset: formatMemoryAsset(asset) } : { updated: true })
   };
 }
 
@@ -1778,7 +1784,9 @@ async function handleCoreMemoryBlockUpdate(context: MemoryOperationContext, args
     operation: 'mem-core-block-update',
     projectHash: context.projectHash,
     permissionMode: access.mode,
-    block: formatCoreMemoryBlock(block)
+    ...(access.mode === 'legacy' || access.check({
+      projectHash: context.projectHash, canonicalType: 'core_memory_block', canonicalId: blockKey, requesterActorId, permission: 'read'
+    }).allowed ? { block: formatCoreMemoryBlock(block) } : { updated: true })
   };
 }
 

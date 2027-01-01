@@ -1,8 +1,18 @@
 # Memory asset permissions
 
-The first permission layer is intentionally project-local and actor-based. It
-does not introduce users, teams, sessions, or a second identity provider. It
-reuses the existing perspective-memory actor id as its principal.
+Asset permissions use project-local actor IDs. A team is the set of actors
+selected for an individual asset. There is no separate team directory.
+
+## Deployment boundary
+
+Use a trusted host to authenticate callers, enforce project paths and supply
+actor IDs. Reserve actor linking, relinking, unlinking, asset creation and
+catalog sync (including preview) for trusted administrators. Registration can
+claim an unregistered canonical ID and assign ownership to the caller.
+A client allowed to choose arbitrary IDs or access the database directly can
+bypass these controls. Use `CLAUDE_MEMORY_ASSET_PERMISSION_MODE=strict` after
+registration for local canonical handlers. The default `legacy` mode leaves
+those handlers unrestricted. Neither mode authenticates MCP arguments.
 
 ## Policy order
 
@@ -18,11 +28,31 @@ There are no implicit write permissions and no deny ACLs in this phase. An
 empty explicit grant replaces the previous set and acts as an auditable
 revocation. A disabled binding likewise removes binding-based read access.
 
+Bindings and grants must match the asset's project, asset ID and actor.
+Treat `grant` as administrative authority. Its holder can grant permissions to
+themselves or delegate them to others. An update that supplies `visibility`,
+`status` or `sourceRefs` requires both `write` and `grant`, even in a mixed
+patch. Title and metadata edits require only `write`. Without read access,
+MCP updates report `updated: true` and omit the record.
+
+`team` has the same local read rules as `private`. To share with one person,
+set visibility to `team`, give their source actor an explicit `read` grant
+and link their source and destination actors to the same principal. Replacing
+the grant with an empty list stops their cross-project access even if a local
+binding remains. Review existing grants before switching visibility.
+
 `shared` makes a canonical asset eligible for the explicit
 `mem-shared-asset-get` flow described below. It does not by itself bypass
 project isolation: the requester and named source actor must share an explicit
 principal mapping, and the source project's registration, lifecycle, and read
 policy are revalidated for every cross-project read.
+
+## Compatibility
+
+Upgrade every installation that reads the store and restart MCP servers
+before setting `team`. Older versions reject that value during validation,
+which can interrupt listing, catalog sync or injection. Before rolling back,
+change team assets to `private` using the newer version.
 
 ## Storage
 
@@ -65,7 +95,13 @@ Deterministic ids keep reruns idempotent:
 Each registered asset stores only that canonical id in `sourceRefs`. Evidence
 event ids and core-memory text remain exclusively in their canonical tables.
 If a deterministic id is already used for a different source, sync reports a
-conflict and does not overwrite it.
+conflict and does not overwrite it. Aggregate counts include inaccessible
+registrations and conflicts. Preview and apply omit details for both, even
+when the caller owns the conflicting ID. For a nonzero conflict count, a
+trusted administrator should compare deterministic IDs against the registry
+using authorized asset reads. Earlier title edits could clear `sourceRefs`.
+After verifying ownership, type and the original source, restore the correct
+canonical ID with `mem-asset-update`. There is no automatic backfill.
 
 ## Canonical handler enforcement
 
@@ -158,9 +194,10 @@ closed unless all of these conditions hold at lookup time:
 
 1. The source asset has the deterministic canonical registration for the
    requested lesson/block.
-2. Its lifecycle status is `active` and its visibility is `shared`.
-3. The named source actor has `read` access under the source project's asset
-   policy.
+2. Its lifecycle status is `active` and its visibility is `shared` or `team`.
+3. For `team`, the named source actor owns the asset or holds an explicit
+   `read` grant. A binding alone is insufficient. For `shared`, visibility
+   grants read access to any linked source actor.
 4. The referenced canonical lesson/block still exists in that same project.
 
 The response intentionally does not perform an automatic bind or injection.

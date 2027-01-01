@@ -21,10 +21,11 @@ import { tools as compatibilityTools } from '../../src/extensions/mcp/tools.js';
 // reimport keeps and that a session the message limit could cut short is
 // skipped (#227).
 // Re-pinned for the optional mem-context-pack tokenEncoding and maxTokens description.
+// Re-pinned for team visibility and the asset update and shared read policies.
 const ALL_BASELINE = {
   count: 45,
-  bytes: 49_657,
-  sha256: '12e22b9df47742e2bdea3ab53b9e39c0f2a002f674efb58b359f97c8147bc382',
+  bytes: 49_737,
+  sha256: '0580a8d8d51af608579b4be04516db4fea7db72f99e5f1239914b3b152b0b595',
   names: [
     'external-market-context',
     'mem-search',

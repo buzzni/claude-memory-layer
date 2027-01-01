@@ -43,6 +43,21 @@ const grant: MemoryAssetGrant = {
 };
 
 describe('checkMemoryAssetPermission', () => {
+  it('requires matching project scope for grants and bindings, including unscoped records', () => {
+    for (const [assetProject, ruleProject] of [['project-1', 'project-2'], ['project-1', undefined], [undefined, 'project-1']]) {
+      const scoped = { ...asset, projectHash: assetProject };
+      expect(checkMemoryAssetPermission({
+        asset: scoped, actorId: 'reader', permission: 'read', binding: { ...binding, projectHash: ruleProject }
+      }).allowed).toBe(false);
+      for (const permission of ['read', 'write', 'bind', 'grant'] as const) {
+        expect(checkMemoryAssetPermission({
+          asset: scoped, actorId: 'editor', permission, grant: { ...grant, projectHash: ruleProject, permissions: [permission] }
+        }).allowed).toBe(false);
+      }
+    }
+  });
+
+
   it('gives the owner every permission', () => {
     for (const permission of ['read', 'write', 'bind', 'grant'] as const) {
       expect(checkMemoryAssetPermission({ asset, actorId: 'owner', permission })).toMatchObject({

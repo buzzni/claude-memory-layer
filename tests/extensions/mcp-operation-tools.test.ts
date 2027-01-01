@@ -843,6 +843,7 @@ describe('MCP memory operation handlers', () => {
 
   it('checks write permission before updating an existing curated lesson', async () => {
     mocks.canonicalMemoryAccessService.mode = 'registered';
+    mocks.canonicalMemoryAccessService.check.mockReturnValue({ allowed: false, mode: 'registered', registered: true, source: 'none' });
     mocks.lessonRepository.getByProjectAndName.mockReturnValue({ lessonId: 'lesson-existing' });
 
     const payload = jsonOf(await handleToolCall('mem-lesson-save', {
@@ -861,7 +862,12 @@ describe('MCP memory operation handlers', () => {
     expect(mocks.canonicalMemoryAccessService.require.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.lessonService.saveCurated.mock.invocationCallOrder[0]
     );
-    expect(payload).toMatchObject({ operation: 'mem-lesson-save', permissionMode: 'registered' });
+    expect(payload).toMatchObject({ operation: 'mem-lesson-save', permissionMode: 'registered', updated: true });
+    expect(mocks.canonicalMemoryAccessService.check).toHaveBeenLastCalledWith({
+      projectHash: 'deadbeef', canonicalType: 'lesson', canonicalId: '33333333-3333-4333-8333-333333333333',
+      requesterActorId: 'editor', permission: 'read'
+    });
+    expect(payload).not.toHaveProperty('lesson');
   });
 
   it('rejects audit actor spoofing before an enforced canonical write', async () => {
@@ -906,7 +912,12 @@ describe('MCP memory operation handlers', () => {
     expect(mocks.canonicalMemoryAccessService.require.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.coreMemoryBlockRepository.upsert.mock.invocationCallOrder[0]
     );
-    expect(updated).toMatchObject({ operation: 'mem-core-block-update', permissionMode: 'registered' });
+    expect(updated).toMatchObject({ operation: 'mem-core-block-update', permissionMode: 'registered', updated: true });
+    expect(mocks.canonicalMemoryAccessService.check).toHaveBeenLastCalledWith({
+      projectHash: 'deadbeef', canonicalType: 'core_memory_block', canonicalId: 'project',
+      requesterActorId: 'editor', permission: 'read'
+    });
+    expect(updated).not.toHaveProperty('block');
   });
 
   it('routes state-changing tools with actor, projectHash, bounded evidence, and sanitized note metadata', async () => {

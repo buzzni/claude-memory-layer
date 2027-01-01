@@ -154,7 +154,9 @@ describe('MemoryAssetCatalogService', () => {
         projectHash: 'project-1', requesterActorId: 'catalog-owner', apply: true
       });
       expect(result).toMatchObject({ planned: 0, created: 0, existing: 0, conflicts: 1 });
-      expect(result.items[0]).toMatchObject({ action: 'conflict' });
+      expect(result.items).toEqual([]);
+      const conflictingOwner = await catalog.sync({ projectHash: 'project-1', requesterActorId: 'existing-owner' });
+      expect(conflictingOwner).toMatchObject({ conflicts: 1, items: [] });
 
       const unchanged = await permissions.get({
         projectHash: 'project-1', requesterActorId: 'existing-owner', assetId
