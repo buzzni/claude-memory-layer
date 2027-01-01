@@ -265,6 +265,9 @@ describe('MCP project context tools', () => {
       maximum: 12500,
       description: expect.stringContaining('estimated at ~4 chars/token')
     });
+    expect(contextPackProperties.tokenEncoding).toMatchObject({
+      type: 'string', enum: ['o200k_base', 'cl100k_base']
+    });
     const maxTokensDescription = String((contextPackProperties.maxTokens as { description?: unknown }).description ?? '');
     expect(maxTokensDescription).toContain('selected compression mode');
     expect(maxTokensDescription).toContain('final assembly');
@@ -706,6 +709,9 @@ describe('MCP project context tools', () => {
       [{ maxChars: 999 }, 'Invalid maxChars'],
       [{ maxChars: 50001 }, 'Invalid maxChars'],
       [{ maxChars: 'many' }, 'Invalid maxChars'],
+      [{ tokenEncoding: 'o200k_base' }, 'tokenEncoding requires maxTokens'],
+      [{ tokenEncoding: 'other', maxTokens: 250 }, 'Invalid tokenEncoding'],
+      [{ tokenEncoding: 'cl100k_base', maxTokens: 249 }, 'Invalid maxTokens'],
       [{ maxTokens: 249 }, 'Invalid maxTokens'],
       [{ maxTokens: 12501 }, 'Invalid maxTokens'],
       [{ maxTokens: 'many' }, 'Invalid maxTokens'],
@@ -1217,6 +1223,28 @@ describe('MCP project context tools', () => {
     expect(text).toContain(`ids=['${citation}']`);
     expect(text).toContain('[context-pack truncated to fit maxChars; expand with source refs for full content]');
     expect(text).not.toContain('Compression telemetry:');
+  });
+
+  it.each([[250, 50000], [1000, 1000]])('checks the sanitized response at %i tokens and %i characters', async (maxTokens, maxChars) => {
+    const { encode } = await import('gpt-tokenizer/encoding/cl100k_base');
+    const tag = '<system-reminder>';
+    const relevant = event({
+      content: 'Gateway recovery ' + tag.repeat(18),
+      eventType: 'agent_response', metadata: { source: 'hermes', projectPath: '/repo/app' }
+    });
+    mocks.projectService.getRecentEvents.mockResolvedValue([relevant]);
+    mocks.projectService.retrieveMemories.mockResolvedValue({ memories: [{ event: relevant, score: 0.98 }] });
+    const result = await handleToolCall('mem-context-pack', {
+      query: 'gateway ' + tag.repeat(8), projectPath: '/repo/app',
+      tokenEncoding: 'cl100k_base', compression: 'off', maxTokens, maxChars
+    });
+    const text = textOf(result);
+    expect(result.isError).not.toBe(true);
+    expect(text).toContain('&lt;system-reminder>');
+    expect(text).not.toContain(tag);
+    expect(text).toContain(`ids=['${generateCitationId(relevant.id)}']`);
+    expect(text.length).toBeLessThanOrEqual(maxChars);
+    expect(encode(text).length).toBeLessThanOrEqual(maxTokens);
   });
 
   it('applies approximate maxTokens budgeting and uses the stricter maxChars bound', async () => {

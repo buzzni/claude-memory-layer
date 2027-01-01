@@ -117,6 +117,7 @@ import type {
   PerspectiveObservation,
   PerspectiveObservationLevel
 } from '../../core/types.js';
+import { fitTokenBudget, loadTokenBudget, type TokenBudget } from './context-token-budget.js';
 import { retrieveSemanticMemories } from '../../adapters/claude/hooks/semantic-daemon-client.js';
 import {
   extractLessonWithLlm,
@@ -327,9 +328,9 @@ async function dispatchToolCall(
       validateMemContextPackPerspectiveArgs(args);
     }
 
-    if (name === 'mem-context-pack') {
-      validateMemContextPackBudgetArgs(args);
-    }
+    const tokenBudget = name === 'mem-context-pack'
+      ? await validateMemContextPackBudgetArgs(args)
+      : undefined;
 
     if (MEMORY_OPERATION_TOOL_NAMES.has(name)) {
       return await handleMemoryOperationTool(name, args);
@@ -374,7 +375,7 @@ async function dispatchToolCall(
         return await handleMemDetails(memoryService, args);
 
       case 'mem-context-pack':
-        return await handleMemContextPack(memoryService, args);
+        return await handleMemContextPack(memoryService, args, tokenBudget);
 
       case 'mem-import-latest':
         return await handleMemImportLatest(memoryService, args);
@@ -2749,7 +2750,9 @@ async function handleMemDetails(memoryService: MemoryService, args: Record<strin
   };
 }
 
-async function handleMemContextPack(memoryService: MemoryService, args: Record<string, unknown>): Promise<ToolResult> {
+async function handleMemContextPack(
+  memoryService: MemoryService, args: Record<string, unknown>, tokenBudget?: TokenBudget
+): Promise<ToolResult> {
   const query = stringArg(args.query, 'recent project context');
   const topK = numberArg(args.topK, 5, 1, 12);
   const recentLimit = numberArg(args.recentLimit, 30, 1, 200);
@@ -2852,8 +2855,9 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
   }
 
   if (compression !== 'off' || maxContextChars !== undefined) {
-    const budgetLabel = maxContextChars !== undefined ? `; maxChars=${maxContextChars}` : '';
-    lines.push(`- Compression: ${compression}${budgetLabel}`);
+    const budgetLabel = maxContextChars !== undefined && (!tokenBudget || args.maxChars != null) ? `; maxChars=${maxContextChars}` : '';
+    const tokenLabel = tokenBudget ? `; maxTokens=${tokenBudget.limit} (${tokenBudget.encoding})` : '';
+    lines.push(`- Compression: ${compression}${budgetLabel}${tokenLabel}`);
   }
 
   if (search.warning) {
@@ -2873,7 +2877,9 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     lines.push('### Compression Notice', '');
     lines.push('- Context-pack compression is applied only to LLM-facing previews; original events remain available through source refs.');
     lines.push('- Privacy filters run before compression and final preview sanitization runs after compression.');
-    if (maxContextChars !== undefined) {
+    if (tokenBudget) {
+      lines.push(`- Hard output budget: ${tokenBudget.limit} tokens including follow-up lookups.`);
+    } else if (maxContextChars !== undefined) {
       lines.push(`- Hard output budget: ${maxContextChars} characters; use follow-up lookups to expand trimmed sources.`);
     }
     lines.push('');
@@ -2917,11 +2923,14 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     appendPerspectiveContext(lines, perspectiveBundle);
   }
 
-  appendCompressionTelemetry(lines, compressionTelemetry, maxContextChars);
+  if (!tokenBudget || tokenBudget.limit >= 450) {
+    appendCompressionTelemetry(lines, compressionTelemetry, maxContextChars);
+  }
 
   const sourceIds = relevantMemories
     .slice(0, 5)
     .map((match) => generateCitationId(match.event.id));
+  const followUpStart = lines.length;
   if (sourceIds.length > 0) {
     lines.push('### Follow-up Lookups', '');
     lines.push(`- Source refs: mem-source-ref ids=[${sourceIds.map((id) => `'${id}'`).join(', ')}]`);
@@ -2929,8 +2938,14 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     lines.push('');
   }
 
+  // Capture the actual lookup section before shortening the notice. A heading
+  // in user content cannot replace these references.
+  const suffix = tokenBudget && sourceIds.length ? '\n' + lines.slice(followUpStart).join('\n') : '';
+  const fit = (value: string) => tokenBudget
+    ? fitTokenBudget(value, suffix, maxContextChars ?? CONTEXT_PACK_MAX_CHARS_CAP, tokenBudget)
+    : applyContextPackBudget(value, maxContextChars);
   const full = lines.join('\n');
-  const { text: originalText, retainedPrefixLength } = applyContextPackBudget(full, maxContextChars);
+  const { text: originalText, retainedPrefixLength } = fit(full);
   let text = originalText;
   let returnedCount = memoryBlockEnds.filter(end => end <= retainedPrefixLength).length;
   // Compare only complete blocks. A follow-up link or the truncation
@@ -2941,7 +2956,7 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     const lookup = sourceIds.length ? 'mem-source-ref' : 'mem-project-timeline';
     lines.splice(noticeStart, noticeEnd - noticeStart, `- Filtered previews. Expand via ${lookup}.`, '');
     const compact = lines.join('\n');
-    const candidate = applyContextPackBudget(compact, maxContextChars);
+    const candidate = fit(compact);
     // Both sets of offsets follow the notice. Compare in the original coordinates.
     const compactPrefix = candidate.retainedPrefixLength + (full.length - compact.length);
     const compactCount = memoryBlockEnds.filter(end => end <= compactPrefix).length;
@@ -4013,15 +4028,22 @@ function contextPackRetrievalModeArg(value: unknown): RetrievalMode | undefined 
   throw new Error('Invalid retrievalMode: expected session-event-hybrid or event');
 }
 
-function validateMemContextPackBudgetArgs(args: Record<string, unknown>): void {
+async function validateMemContextPackBudgetArgs(args: Record<string, unknown>): Promise<TokenBudget | undefined> {
   const maxContextChars = contextPackMaxCharsArg(args);
   contextCompressionModeArg(args.compression, maxContextChars !== undefined);
   contextPackRetrievalModeArg(args.retrievalMode);
+  if (args.tokenEncoding === undefined) return undefined;
+  return loadTokenBudget(args.tokenEncoding, contextPackTokenLimit(args));
+}
+
+function contextPackTokenLimit(args: Record<string, unknown>): number | undefined {
+  return optionalNumberArg(args.maxTokens, 'maxTokens', 250, Math.floor(CONTEXT_PACK_MAX_CHARS_CAP / 4));
 }
 
 function contextPackMaxCharsArg(args: Record<string, unknown>): number | undefined {
   const maxChars = optionalNumberArg(args.maxChars, 'maxChars', CONTEXT_PACK_MIN_HARD_BUDGET_CHARS, CONTEXT_PACK_MAX_CHARS_CAP);
-  const maxTokens = optionalNumberArg(args.maxTokens, 'maxTokens', 250, Math.floor(CONTEXT_PACK_MAX_CHARS_CAP / 4));
+  if (args.tokenEncoding !== undefined) return maxChars ?? CONTEXT_PACK_MAX_CHARS_CAP;
+  const maxTokens = contextPackTokenLimit(args);
   const tokenChars = maxTokens === undefined ? undefined : maxTokens * 4;
   if (maxChars !== undefined && tokenChars !== undefined) return Math.min(maxChars, tokenChars);
   return maxChars ?? tokenChars;

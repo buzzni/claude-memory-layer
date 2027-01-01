@@ -27,6 +27,7 @@ export const commonOptions: esbuild.BuildOptions = {
     '@huggingface/transformers',
     'duckdb',
     'better-sqlite3',
+    'gpt-tokenizer',
     'commander',
     'mongodb',
     'zod',

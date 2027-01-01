@@ -270,6 +270,35 @@ describe('MCP context-pack delivery on SQLite', () => {
     expect(await store.getRecentRetrievalTraces()).toHaveLength(0);
   });
 
+  it.each(['cl100k_base', 'o200k_base'])('budgets final cited output using %s', async tokenEncoding => {
+    const tokenizer = tokenEncoding === 'cl100k_base'
+      ? await import('gpt-tokenizer/encoding/cl100k_base')
+      : await import('gpt-tokenizer/encoding/o200k_base');
+    const args = { tokenEncoding, maxTokens: 250, compression: 'safe' };
+    const text = await pack(args);
+    const [body, refs] = text.split('### Follow-up Lookups');
+    expect(tokenizer.encode(text).length).toBeLessThanOrEqual(250);
+    expect(text).toContain('context-pack truncated');
+    expect(text).toContain(tokenEncoding);
+    expect(refs).toContain(primaryRef);
+    expect(refs).toContain(secondaryRef);
+    expectNoScopeLeak(text);
+    expect(text).not.toContain(privateText);
+    expect(text).not.toContain('maxChars=50000');
+    expect(body).toContain('verify the second gateway and record the recovery result.');
+    expect(body).toContain(`sourceRef=mem:${secondaryRef}`);
+    expect(body).not.toContain(signal);
+    expect(await store.getRecentRetrievalTraces()).toMatchObject([{
+      selectedCount: 2, outcomeDiagnostics: { contextPackDelivery: { returnedCount: 1 } }
+    }]);
+    const readOnly = await pack({ ...args, maxChars: 1000, refreshLatest: false });
+    expect(readOnly.length).toBeLessThanOrEqual(1000);
+    expect(tokenizer.encode(readOnly).length).toBeLessThanOrEqual(250);
+    expect(readOnly).toContain('Read-only retrieval:');
+    expectNoScopeLeak(readOnly);
+    expect(await store.getRecentRetrievalTraces()).toHaveLength(1);
+  });
+
   it('recovers the first source without losing the read-only warning at 250 tokens', async () => {
     const text = await pack({ maxTokens: 250, refreshLatest: false, compression: 'safe' });
     expect(text.length).toBeLessThanOrEqual(1000);
