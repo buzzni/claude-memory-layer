@@ -1083,6 +1083,79 @@ describe('MCP project context tools', () => {
     }));
   });
 
+  it.each(['continue', '그거 고쳐줘', 'gateway decision'])('budgets recent work by intent for "%s"', async query => {
+    const sessions = [1, 2].map(index => event({
+      id: `44444444-4444-4444-8444-44444444446${index}`,
+      sessionId: `route-${index}`,
+      eventType: 'agent_response',
+      timestamp: new Date(`2026-05-05T04:0${index}:00.000Z`),
+      content: `Gateway ${index} routing validation ${'passed '.repeat(11)}for standby region ${index}.`,
+      metadata: { source: 'hermes', projectPath: '/repo/app' }
+    }));
+    mocks.projectService.getRecentEvents.mockResolvedValue(sessions);
+    const result = await handleToolCall('mem-context-pack', {
+      projectPath: '/repo/app', sessionId: query === 'continue' ? 'route-2' : undefined, query, maxChars: 1000, compression: 'off'
+    });
+    const text = textOf(result);
+    expect(result.isError).not.toBe(true);
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expect(mocks.hermesImporter.importProject).not.toHaveBeenCalled();
+    expect(mocks.codexImporter.importProject).not.toHaveBeenCalled();
+    if (query === 'gateway decision') {
+      expect(text).toContain('### Compression Notice');
+    } else {
+      expect(text).toContain('for standby region 2.');
+      expect(text).toContain('for standby region 1.');
+    }
+    expect(mocks.projectService.getRecentEvents).toHaveBeenCalledTimes(1);
+    expect(mocks.projectService.recordQueryTrace).toHaveBeenCalledTimes(1);
+    expect(mocks.projectService.recordQueryTrace).toHaveBeenCalledWith(expect.objectContaining({
+      outcomeDiagnostics: expect.objectContaining({ contextPackDelivery: { returnedCount: 0 } })
+    }));
+  });
+
+  it('does not lose cited evidence when the full notice starts fitting a resumed session', async () => {
+    const recent = event({
+      sessionId: 'routing-session-' + 'x'.repeat(100),
+      content: 'Resume the last deployment after validating the gateway routing table.',
+      eventType: 'agent_response'
+    });
+    const evidence = ['First gateway check passed.', 'Second gateway check passed.']
+      .map((content, index) => event({ id: `route-${index}`, content, eventType: 'agent_response', sessionId: 'history' }));
+    mocks.projectService.getRecentEvents.mockResolvedValue([recent]);
+    mocks.projectService.retrieveMemories.mockResolvedValue({
+      memories: evidence.map(item => ({ event: item, score: 0.99 }))
+    });
+    let previous = 0;
+    for (const maxChars of [1000, 1100, 1140, 1159, 1160, 1161, 1200, 1600]) {
+      const result = await handleToolCall('mem-context-pack', {
+        projectPath: '/repo/app', sessionId: 'routing', query: 'continue', compression: 'off', maxChars
+      });
+      const text = textOf(result);
+      expect(text.length).toBeLessThanOrEqual(maxChars);
+      expect(text).toContain(recent.content);
+      const count = evidence.filter(item => text.includes(item.content)).length;
+      expect(count, `lost search evidence at ${maxChars}`).toBeGreaterThanOrEqual(previous);
+      expect(mocks.projectService.recordQueryTrace).toHaveBeenLastCalledWith(expect.objectContaining({
+        outcomeDiagnostics: expect.objectContaining({ contextPackDelivery: { returnedCount: count } })
+      }));
+      previous = count;
+    }
+    expect(previous).toBe(2);
+  });
+
+  it.each(['continue', 'fix it'])('keeps the full notice for an incomplete %s timeline', async query => {
+    const recent = event({ sessionId: 'long-session-'.repeat(80), content: 'Gateway recovery confirmed.' });
+    mocks.projectService.getRecentEvents.mockResolvedValue([recent]);
+    const result = await handleToolCall('mem-context-pack', {
+      projectPath: '/repo/app', sessionId: recent.sessionId, query, maxChars: 1000
+    });
+    const text = textOf(result);
+    expect(text).toContain('### Compression Notice');
+    expect(text).toContain('context-pack truncated');
+    expect(text).not.toContain(recent.content);
+  });
+
   it('keeps the full notice when shortening it cannot recover a complete search result', async () => {
     const relevant = event({
       id: '44444444-4444-4444-8444-444444444449',
@@ -1771,7 +1844,13 @@ describe('MCP project context tools', () => {
       projectPath: '/repo/app', query: '다음 추천작업은 뭐야?', maxChars: 1000,
       topK: 3, recentLimit: 10, sessionLimit: 2
     });
-    expect(textOf(limited)).toContain('context-pack truncated');
+    expect(textOf(limited).length).toBeLessThanOrEqual(1000);
+    expect(mocks.hermesImporter.importProject).toHaveBeenCalledTimes(2);
+    expect(mocks.codexImporter.importProject).toHaveBeenCalledTimes(2);
+    expect(textOf(limited)).toContain('### Freshness Refresh');
+    expect(textOf(limited)).toContain('next recommended task is generic context quality hardening.');
+    expect(textOf(limited)).toContain('No relevant memories found.');
+    expect(textOf(limited)).not.toContain('context-pack truncated');
     expect(mocks.projectService.recordQueryTrace).toHaveBeenLastCalledWith(expect.objectContaining({
       outcomeDiagnostics: expect.objectContaining({ contextPackDelivery: { returnedCount: 0 } })
     }));

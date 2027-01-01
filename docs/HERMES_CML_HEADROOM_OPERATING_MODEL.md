@@ -124,6 +124,7 @@ CML compression is native and source-ref preserving:
 
 - `compression: "off" | "safe" | "aggressive"` controls LLM-facing preview compaction.
 - `maxChars` and `maxTokens` bound final context-pack output.
+- Under a hard limit, CML shortens the compression notice when this preserves more complete search results. For continuations such as `continue` and short repair follow-ups such as `fix it`, it also shortens the notice if doing so restores a complete recent session summary. Neither path sacrifices complete search results or changes the caller’s limit. Only generic continuation can trigger automatic refresh.
 - Raw CML events remain unchanged in storage.
 - Source refs, citation IDs, session hints, and follow-up lookup instructions must survive compression.
 - Privacy filtering runs before compression and final preview sanitization runs after compression.
