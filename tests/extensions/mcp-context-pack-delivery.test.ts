@@ -183,12 +183,80 @@ describe('MCP context-pack delivery on SQLite', () => {
     }
   });
 
+  // Measure useful evidence in its intended section. A timeline duplicate
+  // or a link in Follow-up Lookups cannot rescue a missing search preview.
+  it.each([1000, 1200, 2400])('compares search and continuation at %i characters', async (maxChars) => {
+    const options = { maxChars, compression: 'safe' };
+    const measure = async (task: 'search' | 'resume', query: string) => {
+      const start = performance.now();
+      const text = await pack({
+        ...options, query, requestId: `fixture-${task}-${maxChars}`,
+        // Disable external session imports only for continuation. This
+        // selects the read-only snapshot path, which cannot write traces.
+        ...(task === 'resume' ? { refreshLatest: false } : {})
+      });
+      const latencyMs = Math.round(performance.now() - start);
+      expect(text.length).toBeLessThanOrEqual(maxChars);
+      expectNoScopeLeak(text);
+      expect(text).not.toContain(privateText);
+      return { text, chars: text.length, latencyMs };
+    };
+
+    const search = await measure('search', 'cobalt routing 복구');
+    const memories = search.text.split('### Relevant Memories')[1]?.split('### ')[0] ?? '';
+    const evidence = [
+      [secondaryRef, 'verify the second gateway and record the recovery result.'],
+      [primaryRef, signal]
+    ];
+    const followUp = search.text.split('### Follow-up Lookups')[1] ?? '';
+    for (const [ref] of evidence) expect(followUp).toContain(ref);
+    const delivered = evidence.filter(([ref, preview]) =>
+      memories.split('\n').some(line => line.includes(`sourceRef=mem:${ref}`) && line.includes(preview))
+    ).length;
+    const traces = await store.getRecentRetrievalTraces();
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toMatchObject({
+      selectedCount: 2,
+      outcomeDiagnostics: { contextPackDelivery: { returnedCount: delivered } }
+    });
+    // Floors allow later renderers to recover more evidence at smaller budgets.
+    expect(delivered).toBeGreaterThanOrEqual(maxChars >= 1200 ? 2 : 1);
+
+    const resume = await measure('resume', '이어서');
+    const timeline = resume.text.split('### Recent Project Timeline')[1]?.split('### ')[0] ?? '';
+    expect(timeline).toContain(`sourceRef=mem:${primaryRef}`);
+    expect(timeline).toContain(signal);
+    expect(await store.getRecentRetrievalTraces()).toHaveLength(1);
+    if (process.env.CML_REPORT_BUDGET === '1') {
+      process.stdout.write(JSON.stringify({
+        maxChars,
+        search: { chars: search.chars, latencyMs: search.latencyMs, delivered },
+        resume: { chars: resume.chars, latencyMs: resume.latencyMs, latestSignal: timeline.includes(signal) }
+      }) + '\n');
+    }
+  });
+
+  it('recovers the first source without losing the read-only warning at 250 tokens', async () => {
+    const text = await pack({ maxTokens: 250, refreshLatest: false, compression: 'safe' });
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expectNoScopeLeak(text);
+    expect(text).not.toContain(privateText);
+    expect(text).toContain('Read-only retrieval:');
+    const [body, followUp] = text.split('### Follow-up Lookups');
+    expect(body).toContain(`sourceRef=mem:${secondaryRef}`);
+    expect(body).toContain('verify the second gateway and record the recovery result.');
+    expect(followUp).toContain(primaryRef);
+    expect(followUp).toContain(secondaryRef);
+    expect(await store.getRecentRetrievalTraces()).toHaveLength(0);
+  });
+
   it('keeps follow-up refs but counts only complete blocks under a small budget', async () => {
-    const args = { requestId: 'fixture-budgeted', maxChars: 1200, compression: 'safe' };
+    const args = { requestId: 'fixture-budgeted', maxChars: 1000, compression: 'safe' };
     await pack(args);
     const text = await pack(args);
     expectNoScopeLeak(text);
-    expect(text.length).toBeLessThanOrEqual(1200);
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expect(text).toContain('Filtered previews.');
     expect(text).toContain('context-pack truncated');
     const [body, followUp] = text.split('### Follow-up Lookups');
     expect(body).toContain('verify the second gateway and record the recovery result.');

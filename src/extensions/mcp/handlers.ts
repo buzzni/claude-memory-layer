@@ -2867,6 +2867,7 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
   }
   lines.push('');
 
+  const noticeStart = lines.length;
   if (compression !== 'off' || maxContextChars !== undefined) {
     lines.push('### Compression Notice', '');
     lines.push('- Context-pack compression is applied only to LLM-facing previews; original events remain available through source refs.');
@@ -2876,6 +2877,8 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     }
     lines.push('');
   }
+
+  const noticeEnd = lines.length;
 
   if (freshnessRun) {
     lines.push('### Freshness Refresh', '');
@@ -2920,7 +2923,24 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     lines.push('');
   }
 
-  const { text, retainedPrefixLength } = applyContextPackBudget(lines.join('\n'), maxContextChars);
+  const full = lines.join('\n');
+  const { text: originalText, retainedPrefixLength } = applyContextPackBudget(full, maxContextChars);
+  let text = originalText;
+  let returnedCount = memoryBlockEnds.filter(end => end <= retainedPrefixLength).length;
+  // Shorten only the notice, and only for a gain in complete search results.
+  // Checking every cut avoids losing a second result when a larger budget
+  // happens to fit the first one with the full notice.
+  if (!genericContinuationQuery && maxContextChars !== undefined && returnedCount < memoryBlockEnds.length) {
+    lines.splice(noticeStart, noticeEnd - noticeStart, '- Filtered previews. Expand via mem-source-ref.', '');
+    const compact = lines.join('\n');
+    const saved = full.length - compact.length;
+    const candidate = applyContextPackBudget(compact, maxContextChars);
+    const compactCount = memoryBlockEnds.filter(end => end - saved <= candidate.retainedPrefixLength).length;
+    if (compactCount > returnedCount) {
+      text = candidate.text;
+      returnedCount = compactCount;
+    }
+  }
   await recordMcpContextPackTrace(memoryService, {
     query,
     sessionId,
@@ -2928,7 +2948,7 @@ async function handleMemContextPack(memoryService: MemoryService, args: Record<s
     selected: relevantMemories,
     diagnostics: {
       ...contextPackOutcomeDiagnostics(search.diagnostics, search.memories, relevantMemories),
-      contextPackDelivery: { returnedCount: memoryBlockEnds.filter((end) => end <= retainedPrefixLength).length }
+      contextPackDelivery: { returnedCount }
     },
     // One id per tool invocation: a caller-supplied id when present, otherwise
     // a generated one, so this client's request volume is countable and a
