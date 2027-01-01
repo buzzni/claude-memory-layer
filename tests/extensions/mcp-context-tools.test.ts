@@ -1021,6 +1021,92 @@ describe('MCP project context tools', () => {
     expect(text).not.toContain('api_key=fixture');
   });
 
+  it.each(['off', 'safe'])('retains multiple short sources as the budget grows (%s)', async compression => {
+    const memories = Array.from({ length: 5 }, (_, index) => ({
+      score: 0.95,
+      event: event({
+        id: `44444444-4444-4444-8444-44444444445${index}`,
+        sessionId: 'route',
+        eventType: 'agent_response',
+        timestamp: new Date('2026-05-05T04:12:00.000Z'),
+        content: `Gateway recovery confirmed for region ${index}.`,
+        metadata: { source: 'hermes', projectPath: '/repo/app' }
+      })
+    }));
+    mocks.projectService.retrieveMemories.mockResolvedValue({ memories });
+    mocks.projectService.getRecentEvents.mockResolvedValue([]);
+    let previous = 0;
+    for (const maxChars of [1000, 1050, 1100, 1200, 1300, 1500]) {
+      const result = await handleToolCall('mem-context-pack', {
+        projectPath: '/repo/app', query: 'gateway recovery', maxChars, compression, topK: 5
+      });
+      const text = textOf(result);
+      expect(text.length).toBeLessThanOrEqual(maxChars);
+      const [body, refs] = text.split('### Follow-up Lookups');
+      const count = memories.filter(({ event }) => body.includes(event.content)).length;
+      for (const { event } of memories) expect(refs).toContain(generateCitationId(event.id));
+      expect(count).toBeGreaterThanOrEqual(previous);
+      expect(mocks.projectService.recordQueryTrace).toHaveBeenLastCalledWith(expect.objectContaining({
+        outcomeDiagnostics: expect.objectContaining({ contextPackDelivery: { returnedCount: count } })
+      }));
+      previous = count;
+    }
+    expect(previous).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps refresh failures visible when reclaiming space for evidence', async () => {
+    const relevant = event({
+      id: '44444444-4444-4444-8444-444444444448',
+      sessionId: 'route',
+      eventType: 'agent_response',
+      timestamp: new Date('2026-05-05T04:12:00.000Z'),
+      content: 'Gateway recovery confirmed.',
+      metadata: { source: 'hermes', projectPath: '/repo/app' }
+    });
+    mocks.hermesImporter.importProject.mockRejectedValueOnce(new Error('cannot read /tmp/private/state.db'));
+    mocks.projectService.retrieveMemories.mockResolvedValue({ memories: [{ event: relevant, score: 0.95 }] });
+    mocks.projectService.getRecentEvents.mockResolvedValue([]);
+    const result = await handleToolCall('mem-context-pack', {
+      projectPath: '/repo/app', query: 'gateway recovery', maxChars: 1100, topK: 1,
+      refreshLatest: true, refreshSources: ['hermes']
+    });
+    const text = textOf(result);
+    expect(text.length).toBeLessThanOrEqual(1100);
+    expect(text).toContain('Filtered previews.');
+    expect(text).toContain('1 refresh source(s) failed');
+    expect(text).not.toContain('/tmp/private');
+    expect(text).toContain(relevant.content);
+    expect(mocks.hermesImporter.importProject).toHaveBeenCalledTimes(1);
+    expect(mocks.projectService.recordQueryTrace).toHaveBeenCalledTimes(1);
+    expect(mocks.projectService.recordQueryTrace).toHaveBeenCalledWith(expect.objectContaining({
+      outcomeDiagnostics: expect.objectContaining({ contextPackDelivery: { returnedCount: 1 } })
+    }));
+  });
+
+  it('keeps the full notice when shortening it cannot recover a complete search result', async () => {
+    const relevant = event({
+      id: '44444444-4444-4444-8444-444444444449',
+      sessionId: 'long-session-'.repeat(42),
+      eventType: 'agent_response',
+      timestamp: new Date('2026-05-05T04:12:00.000Z'),
+      content: 'Gateway recovery procedure for a long session.',
+      metadata: { source: 'hermes', projectPath: '/repo/app' }
+    });
+    mocks.projectService.retrieveMemories.mockResolvedValue({ memories: [{ event: relevant, score: 0.95 }] });
+    mocks.projectService.getRecentEvents.mockResolvedValue([]);
+    const result = await handleToolCall('mem-context-pack', {
+      projectPath: '/repo/app', query: 'gateway recovery', maxChars: 1000, topK: 1
+    });
+    const text = textOf(result);
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expect(text).toContain('### Compression Notice');
+    expect(text).toContain(`ids=['${generateCitationId(relevant.id)}']`);
+    expect(text).not.toContain(relevant.content);
+    expect(mocks.projectService.recordQueryTrace).toHaveBeenLastCalledWith(expect.objectContaining({
+      outcomeDiagnostics: expect.objectContaining({ contextPackDelivery: { returnedCount: 0 } })
+    }));
+  });
+
   it('honors compression off with a hard budget while keeping follow-up source refs', async () => {
     const relevant = event({
       id: '44444444-4444-4444-8444-444444444445',

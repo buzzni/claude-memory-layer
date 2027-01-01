@@ -220,7 +220,7 @@ describe('MCP context-pack delivery on SQLite', () => {
       outcomeDiagnostics: { contextPackDelivery: { returnedCount: delivered } }
     });
     // Floors allow later renderers to recover more evidence at smaller budgets.
-    expect(delivered).toBeGreaterThanOrEqual(maxChars === 2400 ? 2 : maxChars === 1200 ? 1 : 0);
+    expect(delivered).toBeGreaterThanOrEqual(maxChars >= 1200 ? 2 : 1);
 
     const resume = await measure('resume', '이어서');
     const timeline = resume.text.split('### Recent Project Timeline')[1]?.split('### ')[0] ?? '';
@@ -236,12 +236,27 @@ describe('MCP context-pack delivery on SQLite', () => {
     }
   });
 
+  it('recovers the first source without losing the read-only warning at 250 tokens', async () => {
+    const text = await pack({ maxTokens: 250, refreshLatest: false, compression: 'safe' });
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expectNoScopeLeak(text);
+    expect(text).not.toContain(privateText);
+    expect(text).toContain('Read-only retrieval:');
+    const [body, followUp] = text.split('### Follow-up Lookups');
+    expect(body).toContain(`sourceRef=mem:${secondaryRef}`);
+    expect(body).toContain('verify the second gateway and record the recovery result.');
+    expect(followUp).toContain(primaryRef);
+    expect(followUp).toContain(secondaryRef);
+    expect(await store.getRecentRetrievalTraces()).toHaveLength(0);
+  });
+
   it('keeps follow-up refs but counts only complete blocks under a small budget', async () => {
-    const args = { requestId: 'fixture-budgeted', maxChars: 1200, compression: 'safe' };
+    const args = { requestId: 'fixture-budgeted', maxChars: 1000, compression: 'safe' };
     await pack(args);
     const text = await pack(args);
     expectNoScopeLeak(text);
-    expect(text.length).toBeLessThanOrEqual(1200);
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expect(text).toContain('Filtered previews.');
     expect(text).toContain('context-pack truncated');
     const [body, followUp] = text.split('### Follow-up Lookups');
     expect(body).toContain('verify the second gateway and record the recovery result.');
