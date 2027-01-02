@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- fix(codex): leave long setup text out of stored requests, and keep the request that follows it
+
 ## [2.8.1] - 2026-12-31
 
 ### Fixed

@@ -151,6 +151,10 @@ interface CodexExtractedContent {
   truncated: boolean;
 }
 
+function cutAt(text: string, maxChars: number): string {
+  return text.length > maxChars ? `${text.slice(0, maxChars)}...[truncated]` : text;
+}
+
 function extractCodexContentText(
   content: unknown,
   maxContentChars = CODEX_VALIDATION_DEFAULT_MAX_CONTENT_CHARS
@@ -178,14 +182,18 @@ function extractCodexContentText(
   const merged = texts.join('\n');
   const truncated = merged.length > maxContentChars;
   return {
-    text: truncated ? `${merged.slice(0, maxContentChars)}...[truncated]` : merged,
+    text: cutAt(merged, maxContentChars),
     originalLength: merged.length,
     truncated
   };
 }
 
+/**
+ * The whole text. Client blocks and credentials are recognized by both of
+ * their ends, so the length cap applies only to what is stored.
+ */
 function extractTextFromContent(content: unknown): string | null {
-  return extractCodexContentText(content).text;
+  return extractCodexContentText(content, Infinity).text;
 }
 
 export function getDefaultCodexSessionsDir(): string {
@@ -1105,7 +1113,7 @@ export class CodexSessionHistoryImporter {
 
               const appendResult = await this.memoryService.storeUserPrompt(
                 sessionId,
-                plan.storedText,
+                cutAt(plan.storedText, CODEX_VALIDATION_DEFAULT_MAX_CONTENT_CHARS),
                 {
                   importedFrom: filePath,
                   originalTimestamp: entry.timestamp,
