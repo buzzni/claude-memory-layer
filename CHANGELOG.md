@@ -10,7 +10,7 @@
 
 ### Fixed
 
-- fix(codex): leave long setup text out of stored requests, and keep the request that follows it
+- fix(codex): leave long setup text out of stored requests, and keep the request that follows it ([#386](https://github.com/buzzni/claude-memory-layer/pull/386))
 
 ## [2.8.1] - 2026-12-31
 
