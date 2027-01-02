@@ -101,7 +101,7 @@ const sensitivePatterns = (stop: boolean, json: boolean): RegExp[] => [
   // But `accessToken: "eyJhbGciOi…"` is a real credential, and the difference
   // is the value, not the key. A quoted, long, secret-shaped literal is the
   // one camelCase form worth redacting.
-  /[A-Za-z0-9_.-]*(?:password|secret|token|api[-_]?key)\s*[:=]\s*['"][A-Za-z0-9._\-+/=]{12,}['"]/gi,
+  /(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:password|secret|token|api[-_]?key)\s*[:=]\s*['"][A-Za-z0-9._\-+/=]{12,}['"]/gi,
   // "Bearer token", "Bearer JWT" and friends are how documentation names the
   // scheme, not a secret. On a real store the loose form matched 29 such
   // phrases against a single actual token, so the word after Bearer must not be

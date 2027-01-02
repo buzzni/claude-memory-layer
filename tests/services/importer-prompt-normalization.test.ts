@@ -458,6 +458,76 @@ describe('importer prompt normalization', () => {
     expect(second.importedPrompts).toBe(0);
   });
 
+  describe('Codex: a message longer than the storage cap', () => {
+    const CAP = 10_000;
+    const credential = `ghp_${'A1b2C3d4E5'.repeat(3)}abcdef`;
+    const message = (role: string, text: string) => ({
+      type: 'response_item', timestamp: '2026-10-01T00:00:00.000Z',
+      payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] }
+    });
+    async function importMessages(service: MemoryService, records: unknown[], times = 1) {
+      const sessionsDir = tempDir();
+      const file = join(sessionsDir, 'rollout-2026-10-01T00-00-00-long.jsonl');
+      writeJsonl(file, [{ type: 'session_meta', payload: { id: 'long', cwd: sessionsDir } }, ...records]);
+      const importer = createCodexSessionHistoryImporter(service, { sessionsDir });
+      for (let i = 0; i < times; i++) expect((await importer.importSessionFile(file)).errors).toEqual([]);
+      const { prompts, responses } = await sessionEvents(service, 'long');
+      return { prompts: prompts.map((event) => event.content), responses: responses.map((event) => event.content) };
+    }
+
+    it('does not store long AGENTS.md instructions as a request', async () => {
+      const setup = `# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n${'Follow the rule.\n'.repeat(800)}</INSTRUCTIONS>\n<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>`;
+      expect(setup.length).toBeGreaterThan(CAP);
+
+      expect((await importMessages(realService(), [message('user', setup), message('user', 'fix the build')])).prompts)
+        .toEqual(['fix the build']);
+    });
+
+    it('stores the request that follows a long block of recalled memory', async () => {
+      const memory = `<recalled-project-memory>\n${'- an earlier answer\n'.repeat(600)}</recalled-project-memory>`;
+      expect(memory.length).toBeGreaterThan(CAP);
+
+      expect((await importMessages(realService(), [message('user', `${memory}\n\nfix the build`)])).prompts)
+        .toEqual(['fix the build']);
+    });
+
+    it('still cuts a long request, in the form earlier versions stored, and imports it once', async () => {
+      const request = 'log line of a failing build\n'.repeat(500);
+
+      expect((await importMessages(realService(), [message('user', request)], 2)).prompts)
+        .toEqual([`${request.slice(0, CAP)}...[truncated]`]);
+    });
+
+    it('counts the memories cited at the end of a long answer', async () => {
+      const service = realService();
+      const store = vi.spyOn(service, 'storeAgentResponse');
+
+      await importMessages(service, [message('user', 'why does it fail'), message('assistant', `${'The build log says so. '.repeat(500)}\n\n📎 Recalled: [2] build fix`)]);
+
+      expect(store.mock.calls[0][3]).toEqual([2]);
+    });
+
+    it('imports a pasted image in text form without a long wait', async () => {
+      const startedAt = performance.now();
+
+      const { prompts } = await importMessages(realService(), [message('user', `look at this ${'iVBORw0KGgo'.repeat(10_000)}`)]);
+
+      expect(prompts).toHaveLength(1);
+      // Took minutes while the credential pattern retried at every character of a word.
+      expect(performance.now() - startedAt).toBeLessThan(15_000);
+    }, 120_000);
+
+    it('masks a credential that crosses the cap in a request and in an answer', async () => {
+      const text = `${'x'.repeat(CAP - 20)} ${credential} tail`;
+
+      const stored = await importMessages(realService(), [message('user', text), message('assistant', text)]);
+
+      expect(stored.prompts).toHaveLength(1);
+      expect(stored.responses).toHaveLength(1);
+      expect(JSON.stringify(stored)).not.toContain('ghp_');
+    });
+  });
+
   it('Hermes: normalizes before the trivial and privacy filters and checks legacy content', async () => {
     const dir = tempDir();
     const stateDbPath = join(dir, 'state.db');
